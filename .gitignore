@@ -1,0 +1,67 @@
+# Dependencies & build outputs
+desktop/node_modules/
+desktop/out/
+desktop/release/
+*.apk
+*.zip
+
+# Secrets & local config
+cookie.txt
+cookie-safe.txt
+config.json
+.env
+mcp.json
+mcp-tools-cache.json
+credentials_export*.json
+
+# Databases, logs & backups
+*.log
+*.db
+*.sqlite
+*.sqlite3
+*.json.bak
+
+# Images (whitelist app icons & assets)
+*.png
+!desktop/build/icon-1024.png
+!desktop/build/icons/*.png
+!.github/assets/*.png
+*.jpg
+
+# Media & test files
+*.mp3
+*.wav
+
+# Python / editor / tooling caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+venv/
+.venv/
+.vscode/
+.agents/
+.claude/
+skills-lock.json
+
+# Local archives & parked experiments
+_archive/
+_saved_inkworks/
+
+# Legacy / local workspace projects
+legacy/
+TAV-TEST/
+TAVERN/
+grok2api/
+glm2api/
+ClaudeCodeAndroid/
+REA/
+Laya/
+laya/
+niste-sing/
+Janitor-Bio-Stuff*/
+Domcord-Cards/
+Tempest-Engine*/
+threejs-playground/

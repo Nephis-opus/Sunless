@@ -1,0 +1,123 @@
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import type { Hit } from '../../shared/types'
+import { IconSearch } from '../ui/icons'
+import { still } from '../ui/bits'
+import { desk } from '../lib/desk'
+
+const OPEN = 'cubic-bezier(.32,.72,0,1)'
+const SHUT = 'cubic-bezier(.4,0,.2,1)'
+
+// The search palette enters and leaves using only compositor properties (transform and opacity)
+// so slower GPUs never rasterize per-frame clip paths or multiple staggered row layers.
+function morph(box: HTMLElement, glow: HTMLElement, rows: HTMLElement, from: DOMRect | undefined, back: boolean) {
+  if (still()) return Promise.resolve()
+  const to = box.getBoundingClientRect()
+  const dx = from ? Math.max(-160, Math.min(160, from.left - to.left)) : 0
+  const dy = from ? Math.max(-120, Math.min(120, from.top - to.top)) : -12
+  const small = `translate3d(${dx}px, ${dy}px, 0) scale(.94)`
+  const large = 'translate3d(0px, 0px, 0) scale(1)'
+  const time = back ? 180 : 240
+  const runs = [
+    box.animate(
+      [{ opacity: 0, transform: small }, { opacity: 1, transform: large }],
+      { duration: time, easing: back ? SHUT : OPEN, fill: 'both', direction: back ? 'reverse' : 'normal' },
+    ),
+    glow.animate(
+      [{ opacity: 0 }, { opacity: 1 }],
+      { duration: back ? 120 : 200, delay: back ? 0 : 40, easing: 'linear', fill: 'both', direction: back ? 'reverse' : 'normal' },
+    ),
+    rows.animate(
+      back ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 0, transform: 'translate3d(0, 6px, 0)' }, { opacity: 1, transform: 'translate3d(0, 0, 0)' }],
+      { duration: back ? 100 : 180, delay: back ? 0 : 50, easing: 'cubic-bezier(.23,1,.32,1)', fill: 'both' },
+    ),
+  ]
+  return Promise.all(runs.map((r) => r.finished)).then(() => {})
+}
+
+export type Command = { label: string; hint: string; group: 'Rooms' | 'Go to' | 'Actions' | 'Skills'; run: () => void }
+type Item = { key: string; label: string; hint: string; group: string; run: () => void }
+
+const GROUPS = ['Rooms', 'Messages', 'Skills', 'Go to', 'Actions']
+
+export function Palette({ commands, close, openHit, anchor }: { commands: Command[]; close: () => void; openHit: (h: Hit) => void; anchor?: RefObject<HTMLElement | null> }) {
+  const [q, setQ] = useState('')
+  const [at, setAt] = useState(0)
+  const [hits, setHits] = useState<Hit[]>([])
+  const [leaving, setLeaving] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const list = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLDivElement>(null)
+  const glow = useRef<HTMLElement>(null)
+  const from = () => anchor?.current?.getBoundingClientRect()
+  const parts = () => [box.current!, glow.current!, list.current!] as const
+  const dismiss = () => {
+    if (leaving) return
+    setLeaving(true)
+    morph(...parts(), from(), true).then(close, close)
+  }
+
+  // While the field is out, the button it came from is empty.
+  useLayoutEffect(() => {
+    const button = anchor?.current
+    if (button) button.style.opacity = '0'
+    morph(...parts(), from(), false).catch(() => {})
+    return () => { if (button) button.style.opacity = '' }
+  }, [])
+  useEffect(() => { input.current?.focus() }, [])
+  useEffect(() => {
+    if (q.trim().length < 2) return setHits([])
+    // A slow answer to an older query must not replace the answer to the newer one.
+    let current = true
+    const t = setTimeout(() => desk.call('search', q).then((h: Hit[]) => { if (current) setHits((h ?? []).filter((x) => x.event)) }, () => {}), 120)
+    return () => { current = false; clearTimeout(t) }
+  }, [q])
+
+  const needle = q.trim().toLowerCase()
+  const match = (s: string) => !needle || needle.split(/\s+/).every((w) => s.toLowerCase().includes(w))
+  const items: Item[] = [
+    ...commands.filter((c) => match(`${c.label} ${c.hint}`)).map((c, i) => ({ key: `c${i}`, label: c.label, hint: c.hint, group: c.group, run: c.run })),
+    ...hits.slice(0, 8).map((h) => ({ key: `h${h.event}`, label: h.text, hint: h.roomName, group: 'Messages', run: () => openHit(h) })),
+  ]
+  const shown = needle ? items : items.filter((i) => i.group !== 'Rooms' || items.filter((x) => x.group === 'Rooms').indexOf(i) < 6)
+  const ordered = GROUPS.flatMap((g) => shown.filter((i) => i.group === g))
+  const sel = ordered.length ? ((at % ordered.length) + ordered.length) % ordered.length : 0
+
+  useEffect(() => setAt(0), [q])
+  useEffect(() => { list.current?.querySelector('.on')?.scrollIntoView({ block: 'nearest' }) }, [sel])
+
+  const pick = (i: Item) => { close(); i.run() }
+  let group = ''
+  return (
+    <div className={`scrim${leaving ? ' leaving' : ''}`} onPointerDown={(e) => { if (e.target === e.currentTarget) dismiss() }}>
+      <div className="palette" role="dialog" aria-label="Search" ref={box}>
+        <i className="pglow" ref={glow} aria-hidden="true" />
+        <div className="pbody">
+        <div className="pinput">
+          <IconSearch />
+          <input ref={input} value={q} placeholder="Search rooms, messages and actions" onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowDown') { e.preventDefault(); setAt(sel + 1) }
+              if (e.key === 'ArrowUp') { e.preventDefault(); setAt(sel - 1) }
+              if (e.key === 'Enter' && ordered[sel]) pick(ordered[sel])
+              if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k')) { e.preventDefault(); e.stopPropagation(); dismiss() }
+            }} />
+          <button className="pclose" onClick={dismiss} title="Close" aria-label="Close search"><kbd>esc</kbd></button>
+        </div>
+        <div className="plist" ref={list}>
+          {ordered.map((c, i) => {
+            const head = c.group !== group ? <div className="pgroup" key={`g${c.group}`}>{c.group}</div> : null
+            group = c.group
+            return [
+              head,
+              <button key={c.key} className={`${i === sel ? 'on' : ''}${c.group === 'Messages' ? ' hit' : ''}`} onMouseMove={() => i !== sel && setAt(i)} onClick={() => pick(c)}>
+                <span>{c.label}</span><small>{c.hint}</small>
+              </button>,
+            ]
+          })}
+          {!ordered.length && <div className="empty">{needle.length >= 2 ? `Nothing matches “${q.trim()}”` : 'Type to search'}</div>}
+        </div>
+        </div>
+      </div>
+    </div>
+  )
+}

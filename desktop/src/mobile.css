@@ -1,0 +1,573 @@
+/* ==========================================================================
+   Singularity Phone Layout (1 codebase, 2 layouts)
+   Scoped strictly to html[data-platform="android"] so PC layout is 100% untouched.
+   ========================================================================== */
+
+html[data-platform="android"],
+html[data-platform="android"] body,
+html[data-platform="android"] #root {
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
+  overscroll-behavior-x: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html[data-platform="android"] .app {
+  grid-template-columns: 1fr !important;
+  padding: 0 !important;
+  gap: 0 !important;
+  width: 100% !important;
+  max-width: 100vw !important;
+}
+
+html[data-platform="android"] .sidebar {
+  display: none !important;
+}
+
+html[data-platform="android"] .sheet {
+  border-radius: 0 !important;
+  border: none !important;
+  width: 100% !important;
+  height: 100% !important;
+  max-width: 100vw !important;
+  overflow-x: hidden !important;
+}
+
+/* ---- Page & Container Padding ---- */
+html[data-platform="android"] .page.orbit-page {
+  padding: 10px 12px 32px !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+html[data-platform="android"] .pagebody.orbit-wide {
+  max-width: 100% !important;
+  padding: 0 !important;
+  gap: 12px !important;
+}
+
+html[data-platform="android"] .orbit-hero {
+  flex-direction: column !important;
+  align-items: stretch !important;
+  gap: 8px !important;
+  margin-bottom: 4px !important;
+}
+
+html[data-platform="android"] .orbit-hero h1 {
+  font-size: 22px !important;
+  line-height: 1.2 !important;
+}
+
+html[data-platform="android"] .orbit-hero p {
+  display: none !important;
+}
+
+/* ---- Discover / Library / Following Toolbar & 2-Column Grid ---- */
+html[data-platform="android"] .orbit-toolbar,
+html[data-platform="android"] .orbit-controls,
+html[data-platform="android"] .orbit-filter-bar {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+  align-items: center !important;
+}
+
+html[data-platform="android"] .orbit-search-wrap,
+html[data-platform="android"] .orbit-jump-wrap {
+  width: 100% !important;
+  flex: 1 1 100% !important;
+  min-width: 0 !important;
+}
+
+html[data-platform="android"] .orbit-tags-row,
+html[data-platform="android"] .orbit-sort-row {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  overflow-x: auto !important;
+  scrollbar-width: none !important;
+  gap: 6px !important;
+  width: 100% !important;
+  padding-bottom: 2px !important;
+}
+
+html[data-platform="android"] .orbit-tags-row::-webkit-scrollbar,
+html[data-platform="android"] .orbit-sort-row::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-platform="android"] .orbit-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 10px !important;
+  padding: 4px 0 24px !important;
+}
+
+html[data-platform="android"] .orbit-card {
+  border-radius: 10px !important;
+}
+
+/* ---- Bot Detail: FIX STICKY POSTER OVERLAP + CLEAN SCROLLING ---- */
+html[data-platform="android"] .orbit-detail-shell {
+  height: auto !important;
+  min-height: 100% !important;
+  overflow: visible !important;
+  gap: 12px !important;
+}
+
+html[data-platform="android"] .orbit-detail-shell > .orbit-crumb {
+  position: relative !important;
+  top: auto !important;
+  z-index: 2 !important;
+  background: transparent !important;
+  display: flex !important;
+  flex-wrap: wrap !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 2px 0 8px !important;
+  margin: 0 !important;
+  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.08)) !important;
+}
+
+html[data-platform="android"] .orbit-detail-grid {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 14px !important;
+  height: auto !important;
+  overflow: visible !important;
+  margin-top: 2px !important;
+}
+
+html[data-platform="android"] .orbit-poster-col {
+  position: static !important;
+  top: auto !important;
+  height: auto !important;
+  overflow: visible !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  padding-bottom: 0 !important;
+}
+
+html[data-platform="android"] .orbit-poster {
+  width: 100% !important;
+  height: 420px !important;
+  aspect-ratio: auto !important;
+  border-radius: 12px !important;
+  overflow: hidden !important;
+}
+
+html[data-platform="android"] .orbit-poster img,
+html[data-platform="android"] .orbit-poster-col .orbit-poster-img,
+html[data-platform="android"] .orbit-poster-frame {
+  width: 100% !important;
+  height: 100% !important;
+  max-height: none !important;
+  object-fit: cover !important;
+  object-position: top center !important;
+  border-radius: 12px !important;
+}
+
+html[data-platform="android"] .orbit-main-col {
+  height: auto !important;
+  overflow: visible !important;
+  padding-right: 0 !important;
+  padding-bottom: 48px !important;
+  min-width: 0 !important;
+  width: 100% !important;
+}
+
+/* Keep custom HTML bot bios cleanly contained inside 392px phone width */
+html[data-platform="android"] .orbit-bio-html,
+html[data-platform="android"] .orbit-bio-render,
+html[data-platform="android"] .orbit-detail-bio {
+  max-width: 100% !important;
+  overflow-x: hidden !important;
+  word-break: break-word !important;
+}
+
+html[data-platform="android"] .orbit-bio-html img,
+html[data-platform="android"] .orbit-bio-render img,
+html[data-platform="android"] .orbit-detail-bio img {
+  max-width: 100% !important;
+  height: auto !important;
+}
+
+html[data-platform="android"] .orbit-detail-tabs {
+  overflow-x: auto !important;
+  scrollbar-width: none !important;
+  flex-wrap: nowrap !important;
+  gap: 14px !important;
+}
+
+html[data-platform="android"] .orbit-detail-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---- Chats List: Clean 2-Row Mobile Header ---- */
+html[data-platform="android"] .my-chats-view-wrapper {
+  padding: 0 !important;
+  gap: 10px !important;
+}
+
+html[data-platform="android"] .my-chats-header-row {
+  display: grid !important;
+  grid-template-columns: 1fr auto !important;
+  gap: 8px !important;
+  align-items: center !important;
+  width: 100% !important;
+}
+
+html[data-platform="android"] .my-chats-stat-pill {
+  grid-column: 1 / -1 !important;
+  justify-self: start !important;
+  font-size: 11px !important;
+  padding: 4px 10px !important;
+}
+
+html[data-platform="android"] .my-chats-search-box,
+html[data-platform="android"] .my-chats-search {
+  grid-column: 1 / -1 !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+}
+
+html[data-platform="android"] .my-chats-card,
+html[data-platform="android"] .my-chats-bot-row {
+  border-radius: 10px !important;
+}
+
+/* ---- Orbit RP Chat: Full-Width Thread + Slide-Over Inspector ---- */
+html[data-platform="android"] .orbit-chat-shell,
+html[data-platform="android"] .orbit-chat-root {
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100% !important;
+  width: 100% !important;
+  max-width: 100vw !important;
+  overflow: hidden !important;
+}
+
+html[data-platform="android"] .orbit-chat-header,
+html[data-platform="android"] .orbit-chat-bar {
+  padding: 8px 10px !important;
+  gap: 8px !important;
+  flex-wrap: nowrap !important;
+}
+
+html[data-platform="android"] .orbit-chat-messages,
+html[data-platform="android"] .orbit-chat-feed {
+  padding: 12px 12px 20px !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+html[data-platform="android"] .orbit-chat-composer,
+html[data-platform="android"] .orbit-chat-input-bar {
+  padding: 8px 10px 10px !important;
+}
+
+/* ---- Modals -> Slide-Up Bottom Sheets on Phone ---- */
+html[data-platform="android"] .orbit-modal-backdrop,
+html[data-platform="android"] .modal-backdrop {
+  align-items: flex-end !important;
+  padding: 0 !important;
+}
+
+html[data-platform="android"] .orbit-modal,
+html[data-platform="android"] .orbit-modal-card,
+html[data-platform="android"] .modal-card {
+  width: 100% !important;
+  max-width: 100vw !important;
+  max-height: 88dvh !important;
+  border-radius: 16px 16px 0 0 !important;
+  margin: 0 !important;
+  overflow-y: auto !important;
+}
+
+/* ---- Personas & Options Mobile Polish ---- */
+html[data-platform="android"] .orbit-personas-grid,
+html[data-platform="android"] .orbit-options-grid {
+  grid-template-columns: 1fr !important;
+  gap: 10px !important;
+}
+
+html[data-platform="android"] .orbit-gate-wrap {
+  padding: 16px 4px !important;
+}
+
+html[data-platform="android"] .orbit-gate h1 {
+  font-size: 24px !important;
+}
+
+/* Touch targets: comfortable 40px+ tap area on buttons & inputs */
+html[data-platform="android"] button.orbit-btn,
+html[data-platform="android"] .orbit-detail-tab,
+html[data-platform="android"] input,
+html[data-platform="android"] select {
+  min-height: 38px;
+}
+
+/* ---- Creator Hub / My Characters: Kill 320px flex-basis gap & tighten toolbar ---- */
+html[data-platform="android"] .orbit-resolve-bar {
+  flex: 0 0 auto !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: 100% !important;
+}
+
+html[data-platform="android"] .orbit-resolve-input {
+  height: 38px !important;
+}
+
+html[data-platform="android"] .orbit-hero-left {
+  gap: 2px !important;
+}
+
+/* Tighten Creator Hub / My Characters filter toolbar */
+html[data-platform="android"] .orbit-toolbar,
+html[data-platform="android"] .my-chars-bar,
+html[data-platform="android"] .orbit-subbar,
+html[data-platform="android"] .orbit-chars-toolbar,
+html[data-platform="android"] .orbit-editor-toolbar {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  gap: 6px !important;
+  align-items: center !important;
+  padding: 0 !important;
+  width: 100% !important;
+}
+
+html[data-platform="android"] .orbit-toolbar .seg.small {
+  max-width: 100% !important;
+  overflow-x: auto !important;
+  scrollbar-width: none !important;
+}
+
+html[data-platform="android"] .orbit-toolbar .seg.small button {
+  padding: 0 10px !important;
+  font-size: 11.5px !important;
+  white-space: nowrap !important;
+}
+
+html[data-platform="android"] .orbit-toolbar .btn.small {
+  padding: 0 10px !important;
+  font-size: 11.5px !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+/* ---- Creator Hub Editors (Scripts, Templates, Bio, Create Character) ---- */
+html[data-platform="android"] .orbit-editor-shell {
+  width: 100% !important;
+  max-width: 100vw !important;
+  height: 100% !important;
+  overflow: hidden !important;
+}
+
+html[data-platform="android"] .orbit-editor-workspace {
+  display: flex !important;
+  flex-direction: column !important;
+  grid-template-columns: 1fr !important;
+  gap: 0 !important;
+  padding: 0 !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+}
+
+html[data-platform="android"] .orbit-editor-body {
+  width: 100% !important;
+  min-width: 0 !important;
+  border-radius: 0 !important;
+  border: none !important;
+  padding: 10px 12px 24px !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ---- LoreGate (Anime-only on Android): Hide desktop sidebar, Wiki, sun toggle ---- */
+html[data-platform="android"] .loregate-shell .orbit-editor-side,
+html[data-platform="android"] .loregate-shell .loregate-side,
+html[data-platform="android"] .loregate-shell .orbit-editor-topbar-left,
+html[data-platform="android"] .loregate-shell .orbit-editor-topbar-right,
+html[data-platform="android"] .loregate-shell .loregate-ambi-wrap {
+  display: none !important;
+}
+
+html[data-platform="android"] .loregate-shell .orbit-editor-topbar {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: stretch !important;
+  padding: 8px 12px !important;
+  height: auto !important;
+  min-height: 0 !important;
+  gap: 8px !important;
+}
+
+html[data-platform="android"] .loregate-shell .orbit-editor-topbar-center {
+  flex: 1 1 100% !important;
+  width: 100% !important;
+  max-width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+html[data-platform="android"] .loregate-shell .loregate-search-wrap,
+html[data-platform="android"] .loregate-shell .loregate-search-box {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+
+html[data-platform="android"] .loregate-shell .orbit-editor-body.loregate-workspace-scroll,
+html[data-platform="android"] .loregate-shell .orbit-editor-body.loregate-sources-scroll {
+  padding: 8px 12px 28px !important;
+  width: 100% !important;
+  max-width: 100vw !important;
+  overflow-x: hidden !important;
+}
+
+/* Full-width LoreGate hero spotlight without clipping */
+html[data-platform="android"] .lg-hero-stage {
+  margin: 0 0 12px !important;
+  border-radius: 14px !important;
+  overflow: hidden !important;
+}
+
+html[data-platform="android"] .lg-hero {
+  min-height: 240px !important;
+  border-radius: 14px !important;
+  -webkit-mask-image: none !important;
+  mask-image: none !important;
+}
+
+html[data-platform="android"] .lg-hero-scrim {
+  background:
+    linear-gradient(180deg, rgba(8, 8, 10, 0.35) 0%, rgba(8, 8, 10, 0.15) 35%, rgba(8, 8, 10, 0.88) 100%) !important;
+}
+
+html[data-platform="android"] .lg-hero-mode-switch {
+  top: 10px !important;
+  left: 10px !important;
+  right: auto !important;
+  transform: none !important;
+}
+
+html[data-platform="android"] .lg-hero-arrows {
+  top: 10px !important;
+  right: 10px !important;
+  gap: 5px !important;
+}
+
+html[data-platform="android"] .lg-hero-body {
+  max-width: 100% !important;
+  width: 100% !important;
+  padding: 16px 14px 18px !important;
+  gap: 8px !important;
+}
+
+html[data-platform="android"] .lg-hero-title {
+  font-size: 20px !important;
+  line-height: 1.2 !important;
+  white-space: normal !important;
+  display: -webkit-box !important;
+  -webkit-line-clamp: 2 !important;
+  -webkit-box-orient: vertical !important;
+}
+
+html[data-platform="android"] .lg-hero-actions {
+  gap: 8px !important;
+  flex-wrap: nowrap !important;
+}
+
+html[data-platform="android"] .lg-hero-btn {
+  height: 36px !important;
+  padding: 0 14px !important;
+  font-size: 12px !important;
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+html[data-platform="android"] .lg-hero-dots {
+  bottom: 8px !important;
+  right: 12px !important;
+}
+
+/* Continue Watching horizontal shelf */
+html[data-platform="android"] .lg-section-head {
+  flex-wrap: wrap !important;
+  gap: 8px !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+}
+
+html[data-platform="android"] .lg-section-controls {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  flex-shrink: 0 !important;
+}
+
+html[data-platform="android"] .lg-continue-row {
+  display: flex !important;
+  flex-wrap: nowrap !important;
+  overflow-x: auto !important;
+  gap: 10px !important;
+  padding-bottom: 4px !important;
+  scrollbar-width: none !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+html[data-platform="android"] .lg-continue-row::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-platform="android"] .lg-continue-card {
+  flex: 0 0 185px !important;
+  width: 185px !important;
+  min-width: 185px !important;
+}
+
+/* Single-column main/rail split + crisp 2-column anime grid */
+html[data-platform="android"] .lg-ws-columns {
+  display: flex !important;
+  flex-direction: column !important;
+  grid-template-columns: 1fr !important;
+  gap: 18px !important;
+  width: 100% !important;
+}
+
+html[data-platform="android"] .lg-ws-main,
+html[data-platform="android"] .lg-ws-rail {
+  width: 100% !important;
+  min-width: 0 !important;
+  position: static !important;
+}
+
+html[data-platform="android"] .lg-anime-grid {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  gap: 10px !important;
+  width: 100% !important;
+}
+
+html[data-platform="android"] .lg-anime-card {
+  width: 100% !important;
+  min-width: 0 !important;
+}
+
+/* LoreGate anime detail page single-column */
+html[data-platform="android"] .lg-ws-root {
+  padding: 0 !important;
+  width: 100% !important;
+}
+
+html[data-platform="android"] .lg-orbit-detail-title {
+  font-size: 22px !important;
+  line-height: 1.2 !important;
+}
+
+/* LoreGate video player fits cleanly */
+html[data-platform="android"] .loregate-video-wrap {
+  width: 100% !important;
+  border-radius: 10px !important;
+}

@@ -1,0 +1,1081 @@
+import { randomUUID } from 'node:crypto'
+import { sentence } from '../../shared/steps'
+import type { Access, Act, AgentInfo, Block, Event, Hit, Live, LiveRun, LiveTurn, Pack, RoomMeta, RoomSummary, Skill, TurnPart, Waiting } from '../../shared/types'
+import { asks, plan } from '../../shared/plan'
+import { classify } from '../../shared/route'
+import { detect, persistKeyUpdate, run, syncAgents, type Result } from '../agents'
+import { plain, type TurnImage } from '../agents/parse'
+import type { Hands, Tool } from '../hands'
+import { kit, type Host } from './kit'
+import { clearMemory, writeMemory } from './project'
+import { execute, kill, type Ran } from '../shell'
+import type { Snapshots } from '../snap'
+import type { Store } from '../store'
+import { briefing, line, prompt, protocol } from './context'
+import { check, suggest } from './proof'
+import { workspaceTools } from './worktools'
+
+function appendActs(parts: TurnPart[], acts: Act[]) {
+  const clean = acts.filter((a) => a.t !== 'agent')
+  if (!clean.length) return
+  const last = parts[parts.length - 1]
+  if (last?.t === 'acts') last.acts.push(...clean)
+  else parts.push({ t: 'acts', acts: [...clean] })
+}
+
+function appendText(parts: TurnPart[], delta: string) {
+  if (!delta) return
+  const last = parts[parts.length - 1]
+  if (last?.t === 'text') {
+    last.text += delta
+    return
+  }
+  const clean = delta.replace(/^\n+/, '')
+  if (!clean) return
+  parts.push({ t: 'text', text: clean })
+}
+
+function compactParts(parts?: TurnPart[]): TurnPart[] | undefined {
+  if (!parts?.length) return undefined
+  const out: TurnPart[] = []
+  for (const p of parts) {
+    if (p.t === 'text') {
+      const txt = p.text.trim()
+      if (!txt) continue
+      const prev = out[out.length - 1]
+      if (prev?.t === 'text') prev.text += `\n\n${txt}`
+      else out.push({ t: 'text', text: txt })
+    } else if (p.acts.length) {
+      const prev = out[out.length - 1]
+      if (prev?.t === 'acts') prev.acts.push(...p.acts)
+      else out.push({ t: 'acts', acts: [...p.acts] })
+    }
+  }
+  return out.length ? out : undefined
+}
+
+type Hooks = {
+  emit(channel: string, payload: unknown): void
+  notify(title: string, body: string, room: string): void
+  packs(): Pack[]
+  // Tools from outside the room: the built-in browser and any MCP servers the person connected.
+  tools?(who: string, workspace: string, access: Access, room?: RoomMeta): Tool[]
+}
+
+// cut carries what an agent wrote before a usage limit stopped it, for whoever takes the task over.
+type Task = (
+  | { kind: 'reply' }
+  | { kind: 'answer'; from: string; ask: string; via?: 'tool'; quiet?: boolean; label?: string; size?: string }
+  | { kind: 'continue'; skipped?: { to: string; ask: string }[] }
+  | { kind: 'retry'; tools: string[] }
+  | { kind: 'job'; from: string; job: string; context?: string }
+) & { cut?: { who: string; text: string } }
+
+// tried holds who already failed on this message, so a failure everyone shares is not handed round in circles.
+// main is who follows the conversation for this message: the room's main agent, or its stand-in.
+// Everyone else who takes part gets a briefing instead of the log.
+type Ctx = { gen: number; hops: { n: number }; arena?: string; allow?: string[]; depth?: number; models?: Record<string, string>; tried?: Set<string>; main?: string; allowHandoffs?: boolean }
+type Said = { who: string; text: string; asks: { to: string; ask: string }[]; images?: TurnImage[] }
+
+// Failures of one command in one turn before the loop guard stops it.
+const LOOP = 3
+const MAX_HOPS = 24
+// Agents without MCP config hooks run without external room tools.
+const BORROWS = new Set<string>()
+const uid = () => randomUUID().replace(/-/g, '').slice(0, 14)
+type Draft<E = Event> = E extends Event ? Omit<E, 'id' | 'at'> : never
+
+export class Engine {
+  agents: AgentInfo[] = []
+  private lives = new Map<string, Live>()
+  private procs = new Map<string, Set<{ stop(): void; done: Promise<unknown> }>>()
+  private queues = new Map<string, Promise<unknown>>()
+  private gens = new Map<string, number>()
+  private flushed = new Set<string>()
+  // The protocol last sent to each resumed session, so an unchanged one is not sent again.
+  private protos = new Map<string, string>()
+  private allowed = new Map<string, Set<string>>()
+  private liveTimers = new Map<string, NodeJS.Timeout>()
+  private listTimer: NodeJS.Timeout | null = null
+  private projectTimers = new Map<string, NodeJS.Timeout>()
+  private agentGen = 0
+
+  constructor(private store: Store, private hooks: Hooks, private hands?: Hands, private snaps?: Snapshots) {}
+
+  private updateKey = (k: string, v: string) => persistKeyUpdate(this.store.keys(), k, v, (p, s) => this.store.setKey(p, s))
+
+  private reconcileSelectedModels(_agents: AgentInfo[]) {}
+
+  async refresh() {
+    const gen = ++this.agentGen
+    const next = await detect(this.store.keys(), this.store.settings.models, this.store.health, (k, v) => {
+      if (gen === this.agentGen) this.updateKey(k, v)
+    })
+    if (gen !== this.agentGen) return this.agents
+    this.agents = next
+    this.reconcileSelectedModels(next)
+    this.reconcileSpent(next)
+    this.hooks.emit('agents', this.agents)
+    return this.agents
+  }
+
+  async sync() {
+    if (!this.agents.length) return this.refresh()
+    const gen = ++this.agentGen
+    const next = await syncAgents(this.agents, this.store.keys(), this.store.settings.models, this.store.health, (k, v) => {
+      if (gen === this.agentGen) this.updateKey(k, v)
+    })
+    if (gen !== this.agentGen) return this.agents
+    this.agents = next
+    this.reconcileSelectedModels(next)
+    this.reconcileSpent(next)
+    this.hooks.emit('agents', this.agents)
+    return this.agents
+  }
+
+  private reconcileSpent(agents: AgentInfo[]) {
+    const now = Date.now()
+    let changed = false
+    for (const a of agents) {
+      if (a.via !== 'oauth') continue
+      const spent = this.store.spent[a.id]
+      if (!spent) continue
+      if (spent.until <= now || a.ready) {
+        delete this.store.spent[a.id]
+        changed = true
+      }
+    }
+    if (changed) this.store.saveState()
+  }
+
+  private agent = (id: string) => this.agents.find((a) => a.id === id)
+  private name = (id: string) => this.agent(id)?.short ?? id
+
+  why(id: string): string | null {
+    const a = this.agent(id)
+    if (!a) return 'is not set up'
+    if (this.store.settings.disabled.includes(id)) return 'is turned off'
+    if (!a.ready) return a.note ?? 'is not ready'
+    const spent = this.store.spent[id]
+    if (spent && spent.until > Date.now()) return 'is out until it resets'
+    return null
+  }
+
+  // The next crewmate who can take the work, in crew order, preferring one with the same hands.
+  // The next one in the crew who can take the work. When the whole crew is out, anyone else that
+  // is set up and ready takes it, so a wall never ends the task. The asker never answers itself.
+  private fallback(meta: RoomMeta, from: string, asker?: string, tried?: Set<string>) {
+    const needTools = this.agent(from)?.tools
+    const order = [...meta.crew.slice(meta.crew.indexOf(from) + 1), ...meta.crew.slice(0, Math.max(0, meta.crew.indexOf(from)))]
+    const outside = this.agents.filter((a) => !meta.crew.includes(a.id) && a.ready).map((a) => a.id)
+    const ok = [...order, ...outside].filter((id) => id !== from && id !== asker && !tried?.has(id) && !this.why(id))
+    return ok.find((id) => !needTools || this.agent(id)?.tools) ?? ok[0] ?? null
+  }
+
+  live(room: string): Live {
+    let l = this.lives.get(room)
+    if (!l) this.lives.set(room, (l = { turns: [], runs: [], doing: '', active: null, waiting: false }))
+    return l
+  }
+
+  private changed(room: string) {
+    if (this.liveTimers.has(room)) return
+    this.liveTimers.set(room, setTimeout(() => {
+      this.liveTimers.delete(room)
+      const live = this.live(room)
+      live.waiting = this.waiting(room)
+      this.hooks.emit('room:live', { room, live })
+    }, 40))
+    this.list()
+  }
+
+  private list() {
+    this.listTimer ??= setTimeout(() => {
+      this.listTimer = null
+      this.hooks.emit('rooms', this.summaries())
+    }, 120)
+  }
+
+  private waiting(room: string) {
+    if (this.live(room).runs.some((r) => r.state === 'asking')) return true
+    const events = this.store.events(room)
+    const chosen = new Set(events.filter((e) => e.kind === 'chose').map((e) => (e as { ref: string }).ref))
+    return events.some((e) => e.kind === 'decide' && !chosen.has(e.id))
+  }
+
+  summaries(): RoomSummary[] {
+    return this.store.list().map((m) => {
+      const l = this.live(m.id)
+      return { id: m.id, name: m.name, created: m.created, updated: m.updated, crew: m.crew, workspace: m.workspace, pack: m.pack, pinned: m.pinned, archived: m.archived, busy: l.turns.length + l.runs.length > 0, waiting: this.waiting(m.id) }
+    })
+  }
+
+  private add(room: string, draft: Draft): Event {
+    const event = { ...draft, id: uid(), at: Date.now() } as Event
+    this.store.append(room, event)
+    this.hooks.emit('room:event', { room, event })
+    this.list()
+    return event
+  }
+
+  private block(room: string, id: string, title: string, text: string, by?: string) {
+    this.store.update(room, (m) => {
+      const b = m.blocks.find((x) => x.id === id)
+      if (b) {
+        if (b.text === text && b.title === title) return
+        Object.assign(b, { title, text, v: b.v + 1, at: Date.now(), by })
+      } else m.blocks.push({ id, title, text, v: 1, at: Date.now(), by } satisfies Block)
+    })
+    this.hooks.emit('room:meta', this.store.room(room))
+    this.syncProject(room)
+  }
+
+  // The room's memory, mirrored into AGENTS.md so it stays readable outside Sunless.
+  private syncProject(room: string) {
+    if (!this.store.room(room)?.project) return
+    clearTimeout(this.projectTimers.get(room))
+    this.projectTimers.set(room, setTimeout(() => {
+      this.projectTimers.delete(room)
+      const meta = this.store.room(room)
+      if (meta?.project) try { writeMemory(meta) } catch (e) { this.add(room, { kind: 'note', text: `Could not update AGENTS.md: ${(e as Error).message}`, tone: 'warn' }) }
+    }, 600))
+  }
+
+  setProject(room: string, on: boolean) {
+    const meta = this.store.room(room)
+    if (!meta || !!meta.project === on) return []
+    this.store.update(room, (m) => { m.project = on || undefined })
+    this.hooks.emit('room:meta', this.store.room(room))
+    if (!on) { clearMemory(meta.workspace); return [] }
+    return writeMemory(meta)
+  }
+
+  private async checkpoint(room: string, event: string, access: Access) {
+    const meta = this.store.room(room)
+    if (!meta || !this.snaps || access === 'plan' || this.store.settings.snapshots === false) return
+    const live = this.live(room)
+    live.doing = 'Saving a checkpoint of the folder'
+    this.changed(room)
+    const text = this.store.events(room).find((e) => e.id === event)
+    const snap = await this.snaps.take(meta.workspace, `Before: ${text?.kind === 'you' ? text.text.slice(0, 120) : event}`)
+    if (!snap) return
+    this.store.update(room, (m) => { m.checkpoints = [...(m.checkpoints ?? []), { ref: snap.ref, event, at: Date.now() }].slice(-60) })
+    this.hooks.emit('room:meta', this.store.room(room))
+  }
+
+  async changedSince(room: string, event: string) {
+    const meta = this.store.room(room)
+    const cp = meta?.checkpoints?.find((c) => c.event === event)
+    if (!meta || !cp || !this.snaps) return []
+    return this.snaps.changed(meta.workspace, cp.ref)
+  }
+
+  async changedDiffSince(room: string, event: string) {
+    const meta = this.store.room(room)
+    const cp = meta?.checkpoints?.find((c) => c.event === event)
+    if (!meta || !cp || !this.snaps) return []
+    return this.snaps.diff(meta.workspace, cp.ref)
+  }
+
+  // What the crew changed in answer to one message: from its checkpoint to the next message's,
+  // or to the folder as it is now when it is the latest.
+  async changesFor(room: string, event: string) {
+    const meta = this.store.room(room)
+    const list = meta?.checkpoints ?? []
+    const i = list.findIndex((c) => c.event === event)
+    if (!meta || i < 0 || !this.snaps) return []
+    return this.snaps.diff(meta.workspace, list[i].ref, list[i + 1]?.ref)
+  }
+
+  async rewind(room: string, target: { event?: string; ref?: string }) {
+    const meta = this.store.room(room)
+    if (!meta || !this.snaps) throw new Error('Checkpoints are not available')
+    const ref = target.ref ?? meta.checkpoints?.find((c) => c.event === target.event)?.ref
+    if (!ref) throw new Error('There is no checkpoint for that message')
+    const busy = [...(this.procs.get(room) ?? [])].map((p) => p.done)
+    this.stop(room)
+    // A killed agent or command can still write for a moment, and restoring under it would leave a
+    // mix of old and new files. Give them a while to exit, but never hang the rewind on one.
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([Promise.allSettled([...busy, this.idle(room)]), new Promise((ok) => { timer = setTimeout(ok, 10000) })])
+    clearTimeout(timer)
+    const r = await this.snaps.restore(meta.workspace, ref)
+    const said = this.store.events(room).find((e) => e.id === target.event)
+    const what = said?.kind === 'you' ? `before “${title(said.text)}”` : 'where it was before the rewind'
+    this.add(room, { kind: 'note', text: `Put the folder back ${what}.${r.removed ? ` ${r.removed} new file${r.removed > 1 ? 's were' : ' was'} removed.` : ''}`, undo: r.undo })
+    return r
+  }
+
+  async undo(room: string, eventId: string, opts?: { revertFiles?: boolean }) {
+    const meta = this.store.room(room)
+    if (!meta) throw new Error('Room not found')
+    const events = this.store.events(room)
+    const idx = events.findIndex((e) => e.id === eventId && e.kind === 'you')
+    if (idx < 0) throw new Error('Message not found')
+    const target = events[idx] as Extract<Event, { kind: 'you' }>
+
+    const busy = [...(this.procs.get(room) ?? [])].map((p) => p.done)
+    this.stop(room)
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([Promise.allSettled([...busy, this.idle(room)]), new Promise((ok) => { timer = setTimeout(ok, 10000) })])
+    clearTimeout(timer)
+
+    let revertedFiles = false
+    let removedFiles = 0
+    if (opts?.revertFiles && this.snaps) {
+      const ref = meta.checkpoints?.find((c) => c.event === eventId)?.ref
+      if (ref) {
+        const r = await this.snaps.restore(meta.workspace, ref)
+        revertedFiles = true
+        removedFiles = r.removed
+      }
+    }
+
+    const kept = events.slice(0, idx)
+    const keptIds = new Set(kept.map((e) => e.id))
+    this.store.replaceEvents(room, kept)
+    this.store.update(room, (m) => {
+      m.sessions = {}
+      m.seen = {}
+      m.heard = {}
+      if (m.checkpoints) m.checkpoints = m.checkpoints.filter((c) => keptIds.has(c.event))
+    })
+    const updatedMeta = this.store.room(room)
+    if (updatedMeta) this.hooks.emit('room:meta', updatedMeta)
+    this.list()
+    return { ok: true, text: target.text, files: target.files, quotes: target.quotes, revertedFiles, removedFiles }
+  }
+
+  private enqueue(room: string, job: (gen: number) => Promise<unknown>) {
+    const gen = this.gens.get(room) ?? 0
+    const next = (this.queues.get(room) ?? Promise.resolve()).then(() => ((this.gens.get(room) ?? 0) === gen ? job(gen) : null)).catch((e) => {
+      this.add(room, { kind: 'note', text: `Something broke: ${e instanceof Error ? e.message : String(e)}`, tone: 'bad' })
+      // The job never reached settle, so the room would keep saying someone is working.
+      const live = this.live(room)
+      if (!live.turns.length) {
+        live.active = null
+        live.doing = ''
+        this.changed(room)
+      }
+    })
+    this.queues.set(room, next)
+    return next
+  }
+
+  idle(room: string) {
+    return this.queues.get(room) ?? Promise.resolve()
+  }
+
+  create(opts: { crew: string[]; workspace: string; pack?: string; name?: string }): RoomMeta {
+    const workspace = opts.workspace
+    const meta: RoomMeta = {
+      id: uid(), name: opts.name || 'New room', created: Date.now(), updated: Date.now(), crew: opts.crew, workspace, pack: opts.pack,
+      sessions: {}, seen: {}, heard: {}, blocks: [], saved: { full: 0, sent: 0 },
+    }
+    this.store.create(meta)
+    this.list()
+    return meta
+  }
+
+  mark(room: string, patch: { pinned?: boolean; archived?: boolean }) {
+    this.store.update(room, (m) => {
+      if (patch.pinned !== undefined) m.pinned = patch.pinned || undefined
+      // An archived room leaves the list; pinning it again would only hide it twice.
+      if (patch.archived !== undefined) { m.archived = patch.archived || undefined; if (patch.archived) m.pinned = undefined }
+    })
+    this.list()
+  }
+
+  // Every decision and command waiting for a person, across all rooms, newest room first.
+  inbox(): Waiting[] {
+    return this.store.list().flatMap((m) => {
+      const events = this.store.events(m.id)
+      const chosen = new Set(events.filter((e) => e.kind === 'chose').map((e) => (e as { ref: string }).ref))
+      const items: Waiting['items'] = [
+        ...events.flatMap((e) => (e.kind === 'decide' && !chosen.has(e.id) ? [{ kind: 'decide' as const, ref: e.id, text: e.text, options: e.options.map((o) => o.label) }] : [])),
+        ...this.live(m.id).runs.filter((r) => r.state === 'asking').map((r) => ({ kind: 'run' as const, id: r.id, command: r.command, reason: r.verdict?.reason ?? '' })),
+      ]
+      return items.length ? [{ room: m.id, name: m.name, items }] : []
+    })
+  }
+
+  rename(room: string, name: string) {
+    this.store.update(room, (m) => { m.name = name.trim() || m.name })
+    this.list()
+  }
+
+  remove(room: string) {
+    this.stop(room)
+    this.store.remove(room)
+    this.lives.delete(room)
+    this.list()
+  }
+
+  setCrew(room: string, crew: string[]) {
+    const meta = this.store.room(room)
+    if (!meta || !crew.length || crew.join() === meta.crew.join()) return
+    this.store.update(room, (m) => { m.crew = crew })
+    this.add(room, { kind: 'crew', crew })
+    this.hooks.emit('room:meta', this.store.room(room))
+  }
+
+  setWorkspace(room: string, workspace: string) {
+    this.store.update(room, (m) => { m.workspace = workspace; m.sessions = {} })
+    this.hooks.emit('room:meta', this.store.room(room))
+    this.list()
+  }
+
+  fork(room: string, at: string) {
+    const meta = this.store.room(room)
+    if (!meta) return null
+    const events = this.store.events(room)
+    const cut = events.findIndex((e) => e.id === at)
+    const copy: RoomMeta = {
+      ...structuredClone(meta), id: uid(), name: `${meta.name}, fork`, created: Date.now(), updated: Date.now(),
+      sessions: {}, seen: {}, heard: {}, forkedFrom: { room, event: at }, project: undefined,
+    }
+    this.store.create(copy, events.slice(0, cut < 0 ? events.length : cut + 1))
+    this.list()
+    return copy
+  }
+
+  // Quitting the app stops every agent and command, so nothing keeps editing files afterwards.
+  stopAll() {
+    for (const room of this.lives.keys()) this.stop(room)
+  }
+
+  // Stopping is instant from the user's side: what each agent wrote so far lands in the room now
+  // and the live turns clear, while the processes are killed and exit in their own time.
+  stop(room: string, why?: string) {
+    this.gens.set(room, (this.gens.get(room) ?? 0) + 1)
+    for (const p of this.procs.get(room) ?? []) p.stop()
+    this.procs.get(room)?.clear()
+    const live = this.live(room)
+    // Commands too: a running one is killed and one waiting for approval is refused, so the
+    // room's queue never hangs on a question nobody will answer.
+    for (const r of live.runs) kill(r.id)
+    for (const lt of live.turns) {
+      this.flushed.add(lt.id)
+      if (lt.text.trim()) {
+        const parts = compactParts(lt.parts)
+        this.add(room, { kind: 'say', who: lt.who, text: lt.text.trim(), acts: lt.acts, ...(parts ? { parts } : {}), error: 'Stopped' })
+      }
+    }
+    live.turns = []
+    live.doing = ''
+    live.active = null
+    if (why) this.add(room, { kind: 'note', text: why, tone: 'warn' })
+    this.hooks.emit('room:live', { room, live })
+    this.list()
+  }
+
+  pin(room: string, eventId: string) {
+    const e = this.store.events(room).find((x) => x.id === eventId)
+    if (!e) return
+    const text = e.kind === 'say' ? e.text : e.kind === 'hands' ? e.answer : e.kind === 'you' ? e.text : e.kind === 'run' ? `${e.command}\n${e.out}` : ''
+    const by = e.kind === 'say' ? e.who : e.kind === 'hands' ? e.to : 'you'
+    if (text) this.block(room, `pin-${e.id}`, `Pinned from ${by === 'you' ? 'you' : this.name(by)}`, text, by)
+  }
+
+  editBlock(room: string, id: string, text: string) {
+    const b = this.store.room(room)?.blocks.find((x) => x.id === id)
+    if (b) this.block(room, id, b.title, text, 'you')
+  }
+
+  dropBlock(room: string, id: string) {
+    this.store.update(room, (m) => { m.blocks = m.blocks.filter((b) => b.id !== id) })
+    this.hooks.emit('room:meta', this.store.room(room))
+  }
+
+  send(room: string, text: string, access: Access, opts: boolean | { arena?: boolean; files?: string[]; quotes?: import('../../shared/types').QuoteRef[] } = {}) {
+    const { arena = false, files, quotes } = typeof opts === 'boolean' ? { arena: opts } : opts
+    const meta = this.store.room(room)
+    if (!meta || (!text.trim() && !files?.length && !quotes?.length)) return
+    if (text.startsWith('!')) {
+      const command = text.slice(1).trim()
+      if (command) this.enqueue(room, () => this.shell(room, 'you', command, access))
+      return
+    }
+    const mentioned = this.detectAddressedCrew(text, meta)
+    const joining = mentioned.filter((id) => !meta.crew.includes(id))
+    if (joining.length) this.setCrew(room, [...meta.crew, ...joining])
+    const first = !this.store.events(room).some((e) => e.kind === 'you')
+    const cat = classify(text)
+    // The main agent, first in the crew, takes every message the person does not address to someone.
+    const main = this.main(meta)
+    const lead = mentioned[0] ?? main
+    const cleanQuotes = quotes?.filter((q) => q && typeof q.text === 'string' && q.text.trim()).map((q) => ({
+      text: q.text.trim().slice(0, 4000),
+      ...(q.from ? { from: q.from } : {}),
+      ...(q.who ? { who: q.who } : {}),
+    }))
+    const said = this.add(room, { kind: 'you', text, to: mentioned.length ? mentioned : undefined, arena: arena || undefined, cat, lead: arena ? undefined : lead, files: files?.length ? files : undefined, quotes: cleanQuotes?.length ? cleanQuotes : undefined })
+    if (first) {
+      this.block(room, 'brief', 'Brief', text, 'you')
+      if (meta.name === 'New room') this.rename(room, title(text))
+    }
+    return this.enqueue(room, async (gen) => {
+      const live = this.live(room)
+      const cpTurnId = `cp-${said.id}`
+      if (lead) {
+        live.turns.push({ id: cpTurnId, who: lead, kind: 'say', text: '', acts: [], started: Date.now(), now: 'Saving checkpoint…' })
+        live.active = lead
+        live.doing = 'Saving checkpoint…'
+        this.changed(room)
+      }
+      try {
+        await this.checkpoint(room, said.id, access)
+      } finally {
+        const idx = live.turns.findIndex((t) => t.id === cpTurnId)
+        if (idx >= 0) live.turns.splice(idx, 1)
+        if (live.doing === 'Saving checkpoint…') live.doing = ''
+        if (!live.turns.length) live.active = null
+        this.changed(room)
+      }
+      if ((this.gens.get(room) ?? 0) !== gen) return
+      const multiTarget = mentioned.length > 1
+      const ctx: Ctx = { gen, hops: { n: 0 }, main, allowHandoffs: !multiTarget }
+      if (arena) {
+        const id = uid()
+        const crew = meta.crew.filter((c) => !this.why(c))
+        if (!crew.length) this.add(room, { kind: 'note', tone: 'warn', text: 'Nobody in the crew can answer right now. Each agent is out or turned off.' })
+        await Promise.all(crew.map((who) => this.turn(room, who, { kind: 'reply' }, access, { ...ctx, arena: id })))
+      } else {
+        await this.conversation(room, lead, { kind: 'reply' }, access, ctx)
+        // Everyone else named answers in turn, each seeing what came before.
+        for (const who of mentioned.slice(1)) {
+          if ((this.gens.get(room) ?? 0) !== gen) break
+          await this.conversation(room, who, { kind: 'reply' }, access, ctx)
+        }
+      }
+      this.settle(room)
+    })
+  }
+
+  private detectAddressedCrew(text: string, meta: RoomMeta): string[] {
+    return resolveAddressedCrew(text, this.agents.filter((a) => a.ready), meta.crew)
+  }
+
+  // The first crewmate that is still set up; a removed connector does not keep the role.
+  private main(meta: RoomMeta): string
+  private main(meta: RoomMeta | undefined): string | undefined
+  private main(meta: RoomMeta | undefined) {
+    return meta && (meta.crew.find((id) => this.agent(id)) ?? meta.crew[0])
+  }
+
+  pick(room: string, arena: string, who: string) {
+    const events = this.store.events(room)
+    if (events.some((e) => e.kind === 'pick' && e.arena === arena)) return
+    const answers = events.filter((e) => e.kind === 'say' && e.arena === arena)
+    const first = events.indexOf(answers[0])
+    const asked = events.slice(0, first).findLast((e) => e.kind === 'you')
+    const cat = (asked?.kind === 'you' && asked.cat) || classify(asked?.kind === 'you' ? asked.text : '')
+    this.add(room, { kind: 'pick', arena, who })
+    this.store.win(who, cat, answers.map((e) => (e as { who: string }).who))
+    this.decision(room, `Picked ${this.name(who)}'s answer in a side by side`)
+  }
+
+  private decision(room: string, line: string) {
+    const prev = this.store.room(room)?.blocks.find((b) => b.id === 'decisions')?.text
+    this.block(room, 'decisions', 'Decisions', [prev, `- ${line}`].filter(Boolean).join('\n'), 'you')
+  }
+
+  decide(room: string, ref: string, index: number, access: Access) {
+    const events = this.store.events(room)
+    const e = events.find((x) => x.id === ref)
+    if (!e || e.kind !== 'decide' || events.some((x) => x.kind === 'chose' && x.ref === ref)) return
+    const opt = e.options[index]
+    if (!opt) return
+    this.add(room, { kind: 'chose', ref, label: opt.label })
+    this.decision(room, `${e.text} Chose: ${opt.label}`)
+    const a = opt.action
+    if (a.type === 'run') {
+      this.enqueue(room, async () => {
+        const ran = await this.shell(room, 'you', a.command, access)
+        const ok = ran.code === 0
+        this.add(room, { kind: 'note', text: ok ? `Proved: ${a.claim}. \`${a.command}\` exited 0.` : `Still not proved: \`${a.command}\` ${ran.code === null ? ran.how : `exited ${ran.code}`}.`, tone: ok ? undefined : 'bad' })
+      })
+    } else if (a.type === 'ask') {
+      this.add(room, { kind: 'you', text: a.text, to: [a.who] })
+      this.enqueue(room, async (gen) => { await this.conversation(room, a.who, { kind: 'reply' }, access, { gen, hops: { n: 0 }, main: this.main(this.store.room(room)) }); this.settle(room) })
+    } else if (a.type === 'retry') {
+      this.enqueue(room, async (gen) => { await this.conversation(room, a.who, { kind: 'retry', tools: a.tools }, access, { gen, hops: { n: 0 }, allow: a.tools, main: this.main(this.store.room(room)) }); this.settle(room) })
+    }
+    this.changed(room)
+  }
+
+  private settle(room: string) {
+    const live = this.live(room)
+    live.active = null
+    live.doing = ''
+    this.changed(room)
+    const meta = this.store.room(room)
+    if (!meta) return
+    if (this.waiting(room)) this.hooks.notify(meta.name, 'Needs you', room)
+    else this.hooks.notify(meta.name, 'Done', room)
+  }
+
+  private async conversation(room: string, who: string, task: Task, access: Access, ctx: Ctx) {
+    let res = await this.turn(room, who, task, access, ctx)
+    let rounds = 0
+    // Asks over the limits are not sent, but they are said out loud so nobody waits on an answer.
+    const skipped: { to: string; ask: string }[] = []
+    while (res && res.asks.length) {
+      if (ctx.hops.n >= MAX_HOPS || rounds++ >= 3) { skipped.push(...res.asks); break }
+      const asker = res.who
+      const now: { to: string; ask: string }[] = []
+      let answered = 0
+      for (const [i, a] of res.asks.entries()) {
+        if (i >= 2 || ctx.hops.n >= MAX_HOPS) { now.push(a); continue }
+        ctx.hops.n++
+        if (await this.turn(room, a.to, { kind: 'answer', from: asker, ask: a.ask }, access, ctx)) answered++
+      }
+      skipped.push(...now)
+      if (!answered) break
+      ctx.hops.n++
+      res = await this.turn(room, asker, { kind: 'continue', skipped: now.length ? now : undefined }, access, ctx)
+    }
+    if (skipped.length && (this.gens.get(room) ?? 0) === ctx.gen) {
+      this.add(room, { kind: 'note', tone: 'warn', text: `Not asked, to keep one message from running on: ${skipped.map((a) => `${this.name(a.to)} (“${title(a.ask)}”)`).join(', ')}. Ask again if it still matters.` })
+    }
+  }
+
+  private task(t: Task) {
+    if (!t.cut) return this.what(t)
+    const so = t.cut.text.length > 2000 ? `…${t.cut.text.slice(-2000)}` : t.cut.text
+    return `${this.what(t)}\n\n${this.name(t.cut.who)} started on this and hit its usage limit partway. It got this far:\n${so}\n\nCarry on from there. Do not redo what is already done.`
+  }
+
+  private what(t: Task) {
+    switch (t.kind) {
+      case 'reply': return 'You are up. Reply to the person\'s latest message, and do the work it asks for.'
+      case 'answer': return `${this.name(t.from)} asks you: ${t.ask}\n\nAnswer ${this.name(t.from)} directly and completely. Your answer goes straight back to them, so do not ask anyone else.`
+      case 'continue': return `Your crewmates answered above. Carry on with the work and reply to the person.${t.skipped ? ` These asks were not sent, to keep the message from running on, so do that part yourself: ${t.skipped.map((a) => `@${a.to} ${title(a.ask)}`).join('; ')}.` : ''}`
+      case 'retry': return `You now have permission for: ${t.tools.join(', ')}. Carry on where you stopped.`
+      case 'job': return `${this.name(t.from)} brought you in for this: ${t.job}${t.context ? `\n\nWhat ${this.name(t.from)} passed you:\n${t.context}` : ''}\n\nDo it, then end with a few lines on what you did and anything ${this.name(t.from)} needs to know. Your reply goes back to ${this.name(t.from)}, so do not ask anyone else.`
+    }
+  }
+
+  private host(room: string, me: AgentInfo, crew: AgentInfo[], access: Access, ctx: Ctx): Host {
+    return {
+      me,
+      crew,
+      ready: this.agents.filter((a) => !this.why(a.id)),
+      nested: (ctx.depth ?? 0) > 0,
+      allowHandoffs: ctx.allowHandoffs !== false,
+      canWrite: access === 'workspace' || access === 'full',
+      consult: (to, ask) => this.consult(room, me.id, to, ask, access, ctx),
+      bring: (to, job, context) => this.bring(room, me.id, to, job, context, access, ctx),
+      image: (prompt, file, size) => this.image(room, me.id, prompt, access, ctx, file, size),
+      memory: () => this.store.room(room)?.blocks ?? [],
+      remember: (title, text) => this.block(room, `note-${uid()}`, title, text, me.id),
+    }
+  }
+
+  private async consult(room: string, from: string, to: string, ask: string, access: Access, ctx: Ctx, models?: Record<string, string>, quiet = false, label?: string, size?: string) {
+    if (++ctx.hops.n > MAX_HOPS) throw new Error('This message has used all its handoffs. Finish with what you have.')
+    const r = await this.turn(room, to, { kind: 'answer', from, ask, via: 'tool', quiet, label, size }, access, { ...ctx, arena: undefined, depth: (ctx.depth ?? 0) + 1, models })
+    if (!r?.text) throw new Error(`${this.name(to)} could not answer right now.`)
+    return r.text
+  }
+
+  // A crewmate joins for one piece of work: a line says so, it works in the room as itself, and it
+  // steps out when done. Its report goes back to the agent that brought it in.
+  private async bring(room: string, from: string, to: string, job: string, context: string | undefined, access: Access, ctx: Ctx) {
+    if (++ctx.hops.n > MAX_HOPS) throw new Error('This message has used all its handoffs. Finish with what you have.')
+    this.add(room, { kind: 'joined', who: to, by: from, task: job.slice(0, 200) })
+    const r = await this.turn(room, to, { kind: 'job', from, job, context }, access, { ...ctx, arena: undefined, depth: (ctx.depth ?? 0) + 1 })
+    this.add(room, { kind: 'left', who: r?.who ?? to })
+    if (!r?.text) throw new Error(`${this.name(to)} could not take this on right now.`)
+    return r.text
+  }
+
+  private async image(_room: string, _from: string, _prompt: string, _access: Access, _ctx: Ctx, _file?: string, _size?: string): Promise<import('../hands').ToolOutput> {
+    throw new Error('Image generation is not available in Sunless.')
+  }
+
+  private async turn(room: string, who: string, task: Task, access: Access, ctx: Ctx): Promise<Said | null> {
+    const meta = this.store.room(room)
+    if (!meta || (this.gens.get(room) ?? 0) !== ctx.gen) return null
+    const blocked = this.why(who)
+    if (blocked) {
+      const next = ctx.arena ? null : this.fallback(meta, who, task.kind === 'answer' || task.kind === 'job' ? task.from : undefined, ctx.tried)
+      if (next && ctx.main === who) ctx.main = next
+      this.add(room, { kind: 'wall', from: who, to: next ?? '', arena: ctx.arena, reason: blocked, until: this.store.spent[who]?.until })
+      if (!next || ++ctx.hops.n > MAX_HOPS) return null
+      return this.turn(room, next, task, access, ctx)
+    }
+    const me = this.agent(who)!
+    const crew = meta.crew.map((id) => this.agent(id)).filter((a): a is AgentInfo => !!a)
+    if (!crew.some((a) => a.id === who)) crew.unshift(me)
+    const pack = this.hooks.packs().find((p) => p.id === meta.pack)
+    const session = meta.sessions[who]
+    // Only the CLIs Singularity knows how to resume get a delta; a connector always gets the whole room.
+    const resumed = false
+    const events = this.store.events(room)
+    // The log is live and grows while the agent works; only what it was sent counts as heard.
+    const upto = events.length
+    // Crewmates who are out right now are named in the request, not the protocol, so the cached
+    // protocol stays the same when someone hits a limit and comes back.
+    const out = meta.crew.filter((id) => id !== who && this.why(id)).map(this.name)
+    const ask = this.task(task) + (out.length ? `\n(Out right now, so do not ask them: ${out.join(', ')}.)` : '')
+    // Only the agent following the conversation reads it. Anyone joining for a task, a question
+    // or because the person named them gets a briefing, which costs a fraction of the log.
+    const briefed = !ctx.arena && !!ctx.main && who !== ctx.main
+    // Someone the person named, or who is carrying on after crewmates answered, also gets the last
+    // few lines of the room, so a follow-up makes sense; a job or a question does not need them.
+    const recent = briefed && (task.kind === 'reply' || task.kind === 'continue') ? events.slice(-12).map((e) => line(e, this.name)).filter((l): l is string => !!l).slice(-8) : []
+    const a2uiEnabled = this.store.settings.a2ui !== false
+    const p = briefed ? briefing(meta, events, who, ask, resumed, recent) : prompt(meta, events, who, ask, this.name, resumed, a2uiEnabled)
+
+    const live = this.live(room)
+    const lt: LiveTurn = { id: uid(), who, kind: task.kind === 'answer' ? 'hands' : 'say', from: task.kind === 'answer' ? task.from : undefined, ask: task.kind === 'answer' ? task.ask : undefined, arena: ctx.arena, text: '', acts: [], parts: [], started: Date.now(), image: task.kind === 'answer' && task.quiet ? true : undefined, label: task.kind === 'answer' ? task.label : undefined, size: task.kind === 'answer' ? task.size : undefined }
+    live.turns.push(lt)
+    live.active = who
+    live.doing = task.kind === 'answer' ? `${me.short} is answering ${this.name(task.from)}` : task.kind === 'continue' ? `${me.short} is reading the answers` : `${me.short} is working`
+    if (task.kind === 'answer') live.cable = { from: task.from, to: who, at: Date.now() }
+    this.changed(room)
+
+    const http = me.via !== 'cli'
+    let pushHttpAct: ((act: Act) => void) | undefined
+    const tools = http
+      ? [
+          ...workspaceTools({
+            workspace: meta.workspace,
+            access,
+            runShell: (command, timeoutMs) => this.shell(room, who, command, access, timeoutMs),
+            onAct: (act) => pushHttpAct?.(act),
+          }),
+          ...kit(this.host(room, me, crew, access, ctx)),
+          ...(this.hooks.tools?.(who, meta.workspace, access, meta) ?? []),
+        ]
+      : this.hands && BORROWS.has(who)
+        ? [...kit(this.host(room, me, crew, access, ctx)), ...(this.hooks.tools?.(who, meta.workspace, access, meta) ?? [])]
+        : []
+    const grant = !http && tools.length && this.hands ? this.hands.grant(tools) : null
+    const fails = new Map<string, number>()
+    let looped = ''
+    const turnImages: TurnImage[] = []
+    let emittedImages = 0
+    const imagePrompt =
+      task.kind === 'answer'
+        ? task.ask.trim()
+        : ([...events].reverse().find((e) => e.kind === 'you')?.text?.trim() || '')
+    const saveAndEmitImage = (_img: TurnImage) => {
+      emittedImages++
+    }
+    const system = protocol(meta, me, crew, access, pack, tools.map((t) => t.name), this.store.settings.habits, ctx.main ?? this.main(meta), this.store.settings.a2ui !== false)
+    const handleUpdate = (u: import('../agents/parse').Update) => {
+      if (u.delta) {
+        lt.text += u.delta
+        appendText(lt.parts ?? (lt.parts = []), u.delta)
+      }
+      if (u.images?.length) {
+        turnImages.push(...u.images)
+        for (const img of u.images) saveAndEmitImage(img)
+      }
+      if (u.acts) {
+        lt.acts.push(...u.acts)
+        appendActs(lt.parts ?? (lt.parts = []), u.acts)
+        lt.now = undefined
+        live.doing = `${me.short} is thinking`
+        // The loop guard: the same command failing three times means the agent is going round in
+        // circles, spending the plan. Stop the turn and let the person decide.
+        for (const a of u.acts) {
+          // An edit in between means the agent is fixing, not looping; a pass clears the count.
+          if (a.t === 'edit') { fails.clear(); continue }
+          if (a.t !== 'cmd' || a.exit === null) continue
+          if (a.exit === 0) { fails.delete(a.command); continue }
+          const n = (fails.get(a.command) ?? 0) + 1
+          fails.set(a.command, n)
+          if (n >= LOOP && !looped) { looped = a.command; running.stop() }
+        }
+      }
+      for (const s of u.agents ?? []) {
+        const at = lt.acts.findIndex((a) => a.t === 'agent' && a.id === s.id)
+        if (at >= 0) lt.acts[at] = s
+        else lt.acts.push(s)
+      }
+      if (u.working) { live.doing = sentence(me.short, u.working); lt.now = u.working.slice(0, 120) }
+      this.changed(room)
+    }
+    pushHttpAct = (act) => handleUpdate({ acts: [act] })
+    const running = run(who, {
+      prompt: http ? p.tail : p.text, history: http ? p.history : undefined, imagePrompt: imagePrompt || undefined, cacheKey: `${room}:${who}`, system, fresh: !resumed || this.protos.get(`${room}:${who}`) !== system, cwd: meta.workspace, access,
+      model: ctx.models?.[who] || this.store.settings.models[who] || me.model, session: resumed ? session : undefined, allow: ctx.allow, hands: grant?.url, tools: http ? tools : undefined,
+    }, this.store.keys(), handleUpdate, this.updateKey)
+    const procs = this.procs.get(room) ?? new Set()
+    this.procs.set(room, procs)
+    procs.add(running)
+    let r: Result
+    // A launch can throw, a full disk while writing the prompt file say. The turn still ends here,
+    // and the room's queue reports what broke.
+    try {
+      r = await running.done
+    } finally {
+      grant?.revoke()
+      procs.delete(running)
+      live.turns = live.turns.filter((t) => t !== lt)
+      if (live.active === who) live.active = live.turns[live.turns.length - 1]?.who ?? null
+      this.changed(room)
+    }
+    if (http && lt.acts.length) r = { ...r, acts: [...lt.acts] }
+    if (looped) {
+      if (r.session && me.via === 'cli') this.store.update(room, (m) => { m.sessions[who] = r.session! })
+      this.flushed.delete(lt.id)
+      const parts = compactParts(lt.parts)
+      this.add(room, { kind: 'say', who, text: lt.text.trim(), acts: r.acts.length ? r.acts : lt.acts, ...(parts ? { parts } : {}), usage: r.usage, ms: r.ms })
+      const other = this.fallback(meta, who)
+      this.add(room, {
+        kind: 'decide',
+        text: `${me.short} ran \`${looped}\` ${LOOP} times and it failed each time, so Sunless paused it before it spends more of your quota.`,
+        options: [
+          { label: 'Try another way', action: { type: 'ask', who, text: `@${who} \`${looped}\` failed ${LOOP} times. Step back, find the cause first, and try a different approach. Say what you changed.` } },
+          ...(other ? [{ label: `Hand it to ${this.name(other)}`, action: { type: 'ask' as const, who: other, text: `@${other} ${me.short} got stuck: \`${looped}\` failed ${LOOP} times. Look at why and fix it.` } }] : []),
+          { label: 'Leave it', action: { type: 'accept' } },
+        ],
+      })
+      return null
+    }
+
+    if (resumed && r.error && !r.text && !r.limit && /session|resume|conversation|thread|not found|unexpected|no such|invalid/i.test(r.error)) {
+      this.store.update(room, (m) => { delete m.sessions[who] })
+      return this.turn(room, who, task, access, ctx)
+    }
+    const stopped = (this.gens.get(room) ?? 0) !== ctx.gen || r.error === 'Stopped'
+    if (stopped) {
+      const already = this.flushed.delete(lt.id)
+      if (lt.text.trim() && !already) {
+        const parts = compactParts(lt.parts)
+        this.add(room, { kind: 'say', who, text: lt.text.trim(), acts: r.acts, ...(parts ? { parts } : {}), error: 'Stopped' })
+      }
+      return null
+    }
+    if (r.session && me.via === 'cli') this.store.update(room, (m) => { m.sessions[who] = r.session! })
+
+    // A reply that got partway before the limit is kept, and the limit still counts.
+    if (r.text && r.limit) {
+      this.store.spent[who] = { until: r.limit.until, reason: 'limit' }
+      this.store.saveState()
+    }
+    if (!r.text && (r.limit || r.error)) {
+      if (r.error) r.error = plain(r.error)
+      if (r.limit) this.store.spent[who] = { until: r.limit.until, reason: r.error ?? 'limit' }
+      else this.store.health[who] = r.error!
+      this.store.saveState()
+      if (!r.limit) this.refresh()
+      // Edits and commands from before the failure stay on the record, so whoever takes over and
+      // the proof check know about them.
+      if (r.acts.length) this.add(room, { kind: 'say', who, text: '', acts: r.acts, usage: r.usage, arena: ctx.arena, ms: r.ms })
+      return this.handOn(room, meta, who, task, access, ctx, r.limit ? 'hit its limit' : r.error!, r.limit?.until)
+    }
+    if (this.store.health[who]) {
+      delete this.store.health[who]
+      this.store.saveState()
+      this.refresh()
+    }
+
+    while (emittedImages < (r.images?.length ?? 0)) {
+      const img = r.images![emittedImages]
+      turnImages.push(img)
+      saveAndEmitImage(img)
+    }
+
+    const handles = crew.filter((a) => a.id !== who).map((a) => a.id)
+    const parsed = task.kind === 'answer' || task.kind === 'job' || ctx.arena ? { asks: [], text: r.text } : asks(r.text, handles)
+    if (task.kind === 'answer') {
+      const parts = compactParts(lt.parts)
+      const hands = { kind: 'hands' as const, from: task.from, to: who, ask: task.ask, answer: r.text, acts: r.acts, ...(parts ? { parts } : {}), usage: r.usage, ms: r.ms, via: task.via }
+      if (!task.quiet) {
+        // Crewmate answers stay in the conversation event log rather than permanent shared memory
+        // so stale refusals or outdated capability claims never poison future turns.
+        this.add(room, hands)
+      }
+    } else if (parsed.text || parsed.asks.length || r.acts.length || !turnImages.length) {
+      const parts = parsed.text === r.text ? compactParts(lt.parts) : undefined
+      const draft = { kind: 'say' as const, who, text: parsed.text || (parsed.asks.length ? `Asking ${parsed.asks.map((a) => this.name(a.to)).join(' and ')}.` : r.text), acts: r.acts, ...(parts ? { parts } : {}), usage: r.usage, arena: ctx.arena, ms: r.ms }
+      const proof = check(draft.text, [...events, { ...draft, id: '', at: 0 }])
+      this.add(room, proof.length ? { ...draft, proof } : draft)
+      const bad = proof.find((x) => !x.ok)
+      if (bad) {
+        const cmd = suggest(bad.claim, meta.workspace)
+        this.add(room, {
+          kind: 'decide',
+          text: `${me.short} says ${bad.claim}, but ${bad.text.replace(/`/g, '')}.`,
+          options: [
+            ...(cmd ? [{ label: `Run ${cmd}`, action: { type: 'run' as const, command: cmd, claim: bad.claim } }] : []),
+            { label: `Ask ${me.short} to prove it`, action: { type: 'ask' as const, who, text: `@${who} prove that ${bad.claim}: run the check and show the result.` } },
+            { label: 'Accept anyway', action: { type: 'accept' as const } },
+          ],
+        })
+      }
+    }
+    // Only a turn that happened counts as delivered: memory and savings move on success.
+    this.store.update(room, (m) => {
+      // A briefing is not the log: heard stays put, so an agent that later follows the room gets
+      // what it missed, and seen only counts the memory it was actually sent.
+      if (!briefed) m.heard[who] = upto
+      m.seen[who] = briefed ? { ...m.seen[who], ...p.seen } : p.seen
+      m.saved.full += p.full
+      m.saved.sent += p.sent
+    })
+    this.protos.set(`${room}:${who}`, system)
+
+    const edited = r.acts.filter((a) => a.t === 'edit').map((a) => (a as { path: string }).path)
+    if (edited.length) {
+      const prev = meta.blocks.find((b) => b.id === 'files')?.text.split('\n').filter(Boolean) ?? []
+      const all = [...new Set([...prev, ...edited])].sort()
+      if (all.length !== prev.length) this.block(room, 'files', 'Changed files', all.join('\n'), who)
+    }
+    if (access === 'ask' && r.denied.length) {
+      this.add(room, {
+        kind: 'decide',
+        text: `${me.short} was not allowed to use ${r.denied.join(', ')}.`,
+        options: [{ label: 'Allow and carry on', action: { type: 'retry', who, tools: r.denied } }, { label: 'Keep it read only', action: { type: 'accept' } }],
+      })
+    }
+    // A reply cut off by a limit is kept above, and the task carries on with someone else.
+    if (r.limit && !ctx.arena) return this.handOn(room, meta, who, { ...task, cut: { who, text: r.text } }, access, ctx, 'hit its limit', r.limit.until)
+    return { who, text: r.text, asks: parsed.asks, images: turnImages.length ? turnImages : undefined }
+  }
+
+  // Passes a task on after its agent stopped: to the next one in line, or to the person once the
+  // crew has handed it round too often.
+  private handOn(room: string, meta: RoomMeta, who: string, task: Task, access: Access, ctx: Ctx, reason: string, until?: number): Promise<Said | null> | null {
+    // In side by side everyone is already answering, so a failed slot stays empty and says why.
+    ctx.tried = (ctx.tried ?? new Set()).add(who)
+    const next = ctx.arena ? null : this.fallback(meta, who, task.kind === 'answer' || task.kind === 'job' ? task.from : undefined, ctx.tried)
+    if (next && ctx.main === who) ctx.main = next
+    this.add(room, { kind: 'wall', from: who, to: next ?? '', arena: ctx.arena, until, reason })
+    if (next && ++ctx.hops.n <= MAX_HOPS) return this.turn(room, next, task, access, ctx)
+    if (next) this.add(room, { kind: 'decide', text: `The crew handed this on ${MAX_HOPS} times in one go, so Sunless paused it here.`, options: [{ label: 'Keep going', action: { type: 'ask', who: next, text: `@${next} carry on from where the crew left off.` } }, { label: 'Leave it', action: { type: 'accept' } }] })
+    return null
+  }
+
+  shell(room: string, who: string, command: string, access: Access, timeoutMs?: number): Promise<Ran> {
+    const meta = this.store.room(room)!
+    const live = this.live(room)
+    const lr: LiveRun = { id: uid(), who, command, cwd: meta.workspace, state: 'checking', out: '', started: Date.now() }
+    live.runs.push(lr)
+    this.changed(room)
+    const memory = this.allowed.get(meta.workspace) ?? new Set<string>()
+    this.allowed.set(meta.workspace, memory)
+    return execute({ id: lr.id, command, cwd: meta.workspace, root: meta.workspace, access, memory, timeoutMs }, {
+      verdict: (v) => {
+        lr.verdict = v
+        lr.state = v.decision === 'ask' ? 'asking' : 'running'
+        if (v.decision === 'ask') this.hooks.notify(meta.name, `Allow \`${command}\`?`, room)
+        this.changed(room)
+      },
+      start: () => { lr.state = 'running'; this.changed(room) },
+      out: (t) => { lr.out = (lr.out + t).slice(-20000); this.changed(room) },
+    }).then((ran) => {
+      live.runs = live.runs.filter((x) => x !== lr)
+      this.add(room, { kind: 'run', who, command, cwd: meta.workspace, verdict: ran.verdict, code: ran.code, ms: ran.ms, out: ran.out.slice(-6000), how: ran.how })
+      this.changed(room)
+      return ran
+    })
+  }
+
+  skill(room: string): Skill | null {
+    const meta = this.store.room(room)
+    if (!meta) return null
+    const events = this.store.events(room)
+    const brief = events.find((e) => e.kind === 'you')
+    if (!brief || brief.kind !== 'you') return null
+    const steps = plan(events).map((s) => s.text)
+    if (!steps.length) {
+      for (const e of events) {
+        if (e.kind === 'hands') steps.push(`Ask ${this.name(e.to)}: ${e.ask}`)
+        if (e.kind === 'say') for (const a of e.acts) if (a.t === 'cmd' && a.exit === 0 && /test|build|lint|check|deploy/i.test(a.command)) steps.push(`Run \`${a.command}\``)
+      }
+    }
+    const skill: Skill = { id: uid(), name: meta.name, brief: brief.text, steps: [...new Set(steps)].slice(0, 12), crew: meta.crew, pack: meta.pack, from: room, created: Date.now() }
+    this.store.skills = [skill, ...this.store.skills.filter((s) => s.name !== skill.name)]
+    this.store.saveSkills()
+    this.hooks.emit('skills', this.store.skills)
+    return skill
+  }
+
+  search(q: string): Hit[] {
+    const needle = q.trim().toLowerCase()
+    if (needle.length < 2) return []
+    const hits: Hit[] = []
+    for (const m of this.store.list()) {
+      if (m.name.toLowerCase().includes(needle)) hits.push({ room: m.id, roomName: m.name, text: m.name })
+      for (const e of this.store.peek(m.id)) {
+        const text = e.kind === 'you' || e.kind === 'say' ? e.text : e.kind === 'hands' ? `${e.ask} ${e.answer}` : e.kind === 'run' ? e.command : ''
+        const at = text.toLowerCase().indexOf(needle)
+        if (at < 0) continue
+        hits.push({ room: m.id, roomName: m.name, event: e.id, text: (at > 40 ? '…' : '') + text.slice(Math.max(0, at - 40), at + 100).replace(/\s+/g, ' ') })
+        if (hits.length >= 40) return hits
+      }
+    }
+    return hits
+  }
+}
+
+function title(text: string) {
+  const first = text.split('\n')[0].replace(/^[!@]\S*\s*/, '').replace(/[.?!:;,]+$/, '').trim()
+  if (first.length <= 48) return first || 'New room'
+  return first.slice(0, 48).replace(/\s+\S*$/, '') + '…'
+}
+
+const ADDRESS_LEAD_RE = /(?:^|\b)(?:hey|yo|yoo|ayo|sup|wassup|hello|bro|gng|hi|ok|okay|please|pls|ask|tell|have|let|both|@)\s*$/i
+const CO_ADDRESS_BETWEEN_RE = /^\s*(?:,|&|\+|and|\/)\s*(?:and\s+|&\s+)?(?:@)?$/i
+
+export function resolveAddressedCrew(text: string, ready: Pick<AgentInfo, 'id' | 'short'>[], crewIds: string[]): string[] {
+  const head = text.match(/^\s*((?:@[\w-]+[\s,]*)+)/)?.[1] ?? ''
+  const named = (a: Pick<AgentInfo, 'id' | 'short'>) => [a.id, a.short.toLowerCase().replace(/[^a-z0-9]+/g, '-')]
+  const explicit = ready.filter((a) => named(a).some((h) => new RegExp(`@${h}(?![\\w-])`, 'i').test(head))).map((a) => a.id)
+  if (explicit.length) return explicit
+
+  const lower = text.toLowerCase()
+  const matches: { id: string; idx: number; end: number }[] = []
+  const codenameMap: [RegExp, (a: Pick<AgentInfo, 'id' | 'short'>) => boolean][] = [
+    [/\b(codex|gpt-?5|gpt-?6|chatgpt)\b/i, (a) => a.id === 'codex-oauth'],
+    [/\b(kimi|moonshot)\b/i, (a) => a.id === 'kimi'],
+  ]
+  const seen = new Set<string>()
+  for (const a of ready) {
+    const inCrew = crewIds.includes(a.id)
+    const shortEsc = a.short.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const m = new RegExp(`(?:^|\\b)(?:@?${shortEsc})(?=\\b|[,:])`, 'i').exec(text)
+    if (m && (inCrew || m.index < 64)) {
+      seen.add(a.id)
+      matches.push({ id: a.id, idx: m.index, end: m.index + m[0].length })
+    }
+  }
+  for (const [re, pred] of codenameMap) {
+    const m = re.exec(lower)
+    if (!m) continue
+    const target = ready.find((a) => crewIds.includes(a.id) && pred(a)) ?? ready.find(pred)
+    if (target && !seen.has(target.id)) {
+      seen.add(target.id)
+      matches.push({ id: target.id, idx: m.index, end: m.index + m[0].length })
+    }
+  }
+  matches.sort((a, b) => a.idx - b.idx)
+  if (!matches.length) return []
+
+  const first = matches[0]
+  const prefix = text.slice(0, first.idx)
+  const isAddressed = first.idx === 0 || (first.idx < 48 && ADDRESS_LEAD_RE.test(prefix))
+  if (!isAddressed) return []
+
+  // Only treat as multi-target when subsequent agents are explicitly co-addressed
+  // Only when multiple agents are explicitly addressed together, not when one is delegated to.
+  const result = [first.id]
+  let prevEnd = first.end
+  for (let i = 1; i < matches.length; i++) {
+    const next = matches[i]
+    const between = text.slice(prevEnd, next.idx)
+    if (CO_ADDRESS_BETWEEN_RE.test(between)) {
+      result.push(next.id)
+      prevEnd = next.end
+    } else {
+      break
+    }
+  }
+  return result
+}

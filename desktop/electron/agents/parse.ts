@@ -1,0 +1,382 @@
+import { cacheSaving, readSaving } from '../../shared/prices'
+import type { Act, Usage } from '../../shared/types'
+
+// Each CLI prints one JSON object per line. A parser folds those lines into a Turn and reports
+// what changed so the room can show text and activity while the agent is still working.
+
+export type TurnImage = {
+  prompt: string
+  b64?: string
+  savedPath?: string
+}
+
+export type Turn = {
+  text: string
+  final: string
+  acts: Act[]
+  images: TurnImage[]
+  usage: Usage
+  session?: string
+  error?: string
+  denied: string[]
+  working?: string
+}
+
+// agents carries subagents as they change; each replaces the one with the same id.
+export type Update = { delta?: string; acts?: Act[]; images?: TurnImage[]; working?: string; agents?: Extract<Act, { t: 'agent' }>[] }
+
+// Claude Code reports cache reads and writes per model, so the saving is priced per model at API
+// rates. A subscription pays nothing per token; this is what the same work would have cost. When a
+// result has no per model rows, the turn's usage is priced at the model the session started with.
+function claudeSaved(models: Record<string, any> | undefined, usage: any, model?: string) {
+  const rows: [string, any][] = Object.entries(models ?? {})
+  if (!rows.length && model && usage) {
+    const hour = usage.cache_creation?.ephemeral_1h_input_tokens ?? 0
+    rows.push([model, { inputTokens: usage.input_tokens, cacheReadInputTokens: usage.cache_read_input_tokens, cacheCreationInputTokens: usage.cache_creation_input_tokens, cacheCreationEphemeral1hInputTokens: hour }])
+  }
+  let net: number | undefined
+  let gross: number | undefined
+  for (const [m, r] of rows) {
+    // Claude Code reports writes by lifetime; an hour entry costs twice the input price, not 1.25.
+    const all = r.cacheCreationInputTokens ?? 0
+    const hour = r.cacheCreationEphemeral1hInputTokens ?? 0
+    const read = r.cacheReadInputTokens ?? 0
+    const prompt = (r.inputTokens ?? 0) + read + all
+    const n = cacheSaving(m, read, { short: Math.max(0, all - hour), hour }, prompt)
+    const g = readSaving(m, read, prompt)
+    if (n !== null) net = (net ?? 0) + n
+    if (g !== null) gross = (gross ?? 0) + g
+  }
+  return { saved: net, gross }
+}
+
+// A command-line agent with no structured output: everything it prints is the answer.
+export function textOut() {
+  const turn = newTurn()
+  return {
+    turn,
+    line: () => null,
+    raw: (s: string): Update => {
+      const delta = (turn.text ? '\n' : '') + s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+      turn.text += delta
+      return { delta }
+    },
+  }
+}
+
+export const newTurn = (): Turn => ({ text: '', final: '', acts: [], images: [], usage: { input: 0, output: 0, cached: 0, cost: 0 }, denied: [] })
+
+const SHELL_TOOLS = new Set(['Bash', 'run_terminal_command', 'run_shell_command', 'shell', 'exec_command'])
+const X_SEARCH = /^(x[ _-]?search:?|x_keyword_search|x_semantic_search|search_x)$/i
+const WEB_SEARCH = /^(websearch|web_search|google_web_search|search_web)$/i
+const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'search_replace', 'write_file', 'replace', 'edit_file', 'create_file'])
+
+const clip = (s: string, n = 4000) => (s.length > n ? '…' + s.slice(-n) : s)
+
+function detail(input: Record<string, unknown> = {}) {
+  const v = input.command ?? input.file_path ?? input.path ?? input.target_file ?? input.pattern ?? input.query ?? input.url ?? input.prompt ?? input.description
+  return typeof v === 'string' ? v.split('\n')[0].slice(0, 160) : ''
+}
+
+function toolText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) return content.map((c) => (typeof c === 'string' ? c : c?.text ?? '')).join('\n')
+  return ''
+}
+
+export function toAct(name: string, input: Record<string, unknown>, raw: string, failed: boolean): Act {
+  let output = raw
+  let exit: number | undefined
+  if (raw.startsWith('{')) {
+    try {
+      const j = JSON.parse(raw)
+      if (typeof j.exit_code === 'number') exit = j.exit_code
+      if (typeof j.output_for_prompt === 'string') output = j.output_for_prompt.replace(/^exit: -?\d+\n/, '')
+    } catch {}
+  }
+  if (SHELL_TOOLS.has(name)) {
+    const code = output.match(/exit(?:ed with)? code:?\s*(-?\d+)/i)
+    return { t: 'cmd', command: String(input.command ?? ''), exit: exit ?? (code ? Number(code[1]) : failed ? 1 : 0), out: clip(output, 1500) }
+  }
+  // Every CLI names its search differently. Grok only says "X search:" when it starts and puts the
+  // query in the result, so the act carries the query from wherever it is.
+  if (X_SEARCH.test(name) || WEB_SEARCH.test(name)) {
+    let query = detail(input)
+    let mode = ''
+    try {
+      const j = JSON.parse(raw)
+      const inner = typeof j.input === 'string' ? JSON.parse(j.input) : j.input ?? {}
+      query = inner.query ?? query
+      mode = inner.mode ? ` --${String(inner.mode).toLowerCase()}` : ''
+    } catch {}
+    return { t: 'tool', name: X_SEARCH.test(name) ? 'x_search' : 'web_search', detail: `${query}${mode}`.trim(), ok: !failed }
+  }
+  if (EDIT_TOOLS.has(name)) return { t: 'edit', path: String(input.file_path ?? input.path ?? input.target_file ?? ''), change: name === 'Write' || name === 'write_file' || name === 'create_file' ? 'write' : 'edit' }
+  return { t: 'tool', name, detail: detail(input), ok: !failed }
+}
+
+// Claude Code and Grok Build share this shape: system/init, stream_event deltas, assistant and
+// user messages carrying tool_use and tool_result, then a result line with usage.
+const SUBAGENT = /^(Task|Agent)$/
+
+export function claudeLike() {
+  const turn = newTurn()
+  const pending = new Map<string, { name: string; input: Record<string, unknown> }>()
+  const subs = new Map<string, Extract<Act, { t: 'agent' }>>()
+  let streamed = false
+  let model: string | undefined
+
+  // A subagent's own messages carry the id of the call that started it. They never reach the
+  // answer; they only move its row along.
+  function inside(o: any): Update | null {
+    const s = subs.get(o.parent_tool_use_id)
+    if (!s || o.type !== 'assistant') return null
+    for (const c of o.message?.content ?? []) {
+      if (c.type !== 'tool_use') continue
+      s.tools++
+      s.last = `${c.name} ${detail(c.input)}`.trim().slice(0, 140)
+    }
+    return { agents: [{ ...s }] }
+  }
+
+  function line(o: any): Update | null {
+    if (o.parent_tool_use_id) return inside(o)
+    switch (o.type) {
+      case 'system':
+        if (o.subtype === 'init' && o.session_id) turn.session = o.session_id
+        if (o.subtype === 'init' && typeof o.model === 'string') model = o.model
+        return null
+      case 'stream_event': {
+        const d = o.event?.delta
+        // A turn that writes, uses a tool, then writes again: keep the parts as paragraphs.
+        if (o.event?.type === 'content_block_start' && o.event.content_block?.type === 'text' && turn.text.trim() && !turn.text.endsWith('\n\n')) {
+          turn.text += '\n\n'
+          return { delta: '\n\n' }
+        }
+        if (o.event?.type === 'content_block_delta' && d?.type === 'text_delta' && d.text) {
+          streamed = true
+          turn.text += d.text
+          return { delta: d.text }
+        }
+        return null
+      }
+      case 'assistant': {
+        let delta = ''
+        for (const c of o.message?.content ?? []) {
+          if (c.type === 'text' && !streamed && c.text) delta += c.text
+          if (c.type === 'tool_use') pending.set(c.id, { name: c.name, input: c.input ?? {} })
+          if (c.type === 'tool_use' && SUBAGENT.test(c.name)) {
+            const i = c.input ?? {}
+            const task = String(i.description || String(i.prompt ?? '').split('\n')[0] || 'Subagent').slice(0, 140)
+            subs.set(c.id, { t: 'agent', id: c.id, task, kind: i.subagent_type || undefined, model: i.model || undefined, state: 'running', tools: 0, started: Date.now() })
+          }
+        }
+        streamed = false
+        const started = [...subs.values()].filter((s) => s.state === 'running' && s.tools === 0).map((s) => ({ ...s }))
+        const tool = [...pending.values()].filter((t) => !SUBAGENT.test(t.name)).pop()
+        const working = tool ? `${tool.name} ${detail(tool.input)}`.trim() : undefined
+        if (delta) turn.text += delta
+        return delta || working || started.length ? { delta: delta || undefined, working, agents: started.length ? started : undefined } : null
+      }
+      case 'user': {
+        const acts: Act[] = []
+        const ended: Extract<Act, { t: 'agent' }>[] = []
+        for (const c of o.message?.content ?? []) {
+          if (c.type !== 'tool_result') continue
+          const call = pending.get(c.tool_use_id)
+          if (!call) continue
+          pending.delete(c.tool_use_id)
+          const s = subs.get(c.tool_use_id)
+          if (s) {
+            s.state = c.is_error ? 'failed' : 'done'
+            s.ms = Date.now() - s.started
+            s.last = undefined
+            s.note = toolText(c.content).replace(/\s+/g, ' ').trim().slice(0, 200) || undefined
+            ended.push({ ...s })
+            turn.acts.push({ ...s })
+            continue
+          }
+          acts.push(toAct(call.name, call.input, toolText(c.content) || toolText(o.tool_use_result?.stdout), !!c.is_error))
+        }
+        turn.acts.push(...acts)
+        return acts.length || ended.length ? { acts: acts.length ? acts : undefined, agents: ended.length ? ended : undefined } : null
+      }
+      case 'result': {
+        const u = o.usage ?? {}
+        turn.usage = {
+          input: (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0),
+          output: u.output_tokens ?? 0,
+          cached: u.cache_read_input_tokens ?? 0,
+          cost: o.total_cost_usd ?? Object.values(o.modelUsage ?? {}).reduce((n: number, m: any) => n + (m.costUSD ?? 0), 0),
+          written: u.cache_creation_input_tokens ?? 0,
+          ...claudeSaved(o.modelUsage, o.usage, model),
+        }
+        if (typeof o.result === 'string') turn.final = o.result
+        if (o.session_id) turn.session = o.session_id
+        if (o.is_error) turn.error = typeof o.result === 'string' && o.result ? o.result : o.subtype || 'The agent stopped with an error'
+        for (const d of o.permission_denials ?? []) turn.denied.push(d.tool_name + (d.tool_input?.command ? `(${String(d.tool_input.command).split(' ').slice(0, 2).join(' ')}:*)` : ''))
+        return null
+      }
+    }
+    return null
+  }
+  return { turn, line }
+}
+
+const unwrap = (cmd: string) => cmd.match(/^\S*(?:zsh|bash|sh)\s+-l?c\s+'([\s\S]*)'$/)?.[1]?.replace(/'\\''/g, "'") ?? cmd
+
+// Codex prints thread and item lifecycle events. Warnings arrive as items of type "error", which
+// do not end the turn; only turn.failed and top level errors do.
+export function codex() {
+  const turn = newTurn()
+  function line(o: any): Update | null {
+    switch (o.type) {
+      case 'thread.started':
+        turn.session = o.thread_id
+        return null
+      case 'item.started':
+        if (o.item?.type === 'command_execution') return { working: `$ ${unwrap(o.item.command)}` }
+        if ((o.item?.type === 'Extension' || o.item?.type === 'extension') && o.item?.kind === 'image_gen.generation') {
+          return { working: 'making an image' }
+        }
+        return null
+      case 'item.completed': {
+        const it = o.item ?? {}
+        if (it.type === 'agent_message' && it.text) {
+          const delta = (turn.text ? '\n\n' : '') + it.text
+          turn.text += delta
+          turn.final = it.text
+          return { delta }
+        }
+        const acts: Act[] = []
+        const images: TurnImage[] = []
+        if (it.type === 'command_execution') acts.push({ t: 'cmd', command: unwrap(it.command ?? ''), exit: it.exit_code ?? null, out: clip(it.aggregated_output ?? '', 1500) })
+        if (it.type === 'file_change') for (const c of it.changes ?? []) acts.push({ t: 'edit', path: c.path, change: c.kind ?? 'edit' })
+        if (it.type === 'web_search' || it.type === 'mcp_tool_call') acts.push({ t: 'tool', name: it.type === 'web_search' ? 'web_search' : `${it.server}.${it.tool}`, detail: it.query ?? '', ok: it.status !== 'failed' })
+        if ((it.type === 'Extension' || it.type === 'extension') && it.kind === 'image_gen.generation') {
+          const promptText = String(it.revisedPrompt ?? it.revised_prompt ?? it.prompt ?? 'Generated image')
+          const savedPath = typeof (it.savedPath ?? it.saved_path) === 'string' ? (it.savedPath ?? it.saved_path) : undefined
+          const b64 = typeof it.result === 'string' && it.result ? it.result : undefined
+          if (it.status === 'failed' || it.failure) {
+            acts.push({ t: 'tool', name: 'image_gen', detail: clip(String(it.failure ?? 'failed'), 120), ok: false })
+          } else if (b64 || savedPath) {
+            const img: TurnImage = { prompt: promptText, b64, savedPath }
+            turn.images.push(img)
+            images.push(img)
+            acts.push({ t: 'tool', name: 'image_gen', detail: clip(promptText, 120), ok: true })
+          }
+        }
+        if (acts.length || images.length) {
+          turn.acts.push(...acts)
+          return { ...(acts.length ? { acts } : {}), ...(images.length ? { images } : {}) }
+        }
+        return null
+      }
+      case 'turn.completed': {
+        const u = o.usage ?? {}
+        turn.usage = { input: (u.input_tokens ?? 0) - (u.cached_input_tokens ?? 0), output: (u.output_tokens ?? 0) + (u.reasoning_output_tokens ?? 0), cached: u.cached_input_tokens ?? 0, cost: 0 }
+        return null
+      }
+      case 'turn.failed':
+        turn.error = o.error?.message ?? 'Codex stopped'
+        return null
+      case 'error':
+        turn.error = o.message ?? 'Codex stopped'
+        return null
+    }
+    return null
+  }
+  return { turn, line }
+}
+
+// Gemini CLI headless stream-json: init, message deltas, tool_use / tool_result pairs, result.
+export function gemini() {
+  const turn = newTurn()
+  const pending = new Map<string, { name: string; input: Record<string, unknown> }>()
+  function line(o: any): Update | null {
+    switch (o.type) {
+      case 'init':
+        return null
+      case 'message':
+        if (o.role === 'assistant' && o.content) {
+          turn.text += o.content
+          return { delta: o.content }
+        }
+        return null
+      case 'tool_use':
+        pending.set(o.tool_id, { name: o.tool_name, input: o.parameters ?? {} })
+        return { working: `${o.tool_name} ${detail(o.parameters)}`.trim() }
+      case 'tool_result': {
+        const call = pending.get(o.tool_id)
+        if (!call) return null
+        pending.delete(o.tool_id)
+        const act = toAct(call.name, call.input, toolText(o.output ?? o.error?.message ?? ''), o.status !== 'success')
+        turn.acts.push(act)
+        return { acts: [act] }
+      }
+      case 'error':
+        if (o.severity !== 'warning') turn.error = o.message
+        return null
+      case 'result': {
+        const s = o.stats ?? {}
+        // input_tokens counts the cached part too; `input` is what was billed in full.
+        const cached = s.cached ?? s.cached_tokens ?? 0
+        turn.usage = { input: s.input ?? Math.max(0, (s.input_tokens ?? 0) - cached), output: s.output_tokens ?? 0, cached, cost: 0 }
+        if (o.status && o.status !== 'success') turn.error ??= o.error?.message ?? 'Gemini stopped'
+        return null
+      }
+    }
+    return null
+  }
+  return { turn, line }
+}
+
+// Limits read differently in every CLI. Anything that says the plan or quota is used up counts,
+// and a reset time is kept when one is given.
+export function limitOf(text: string): { until: number } | null {
+  if (!/usage limit|rate.?limit|limit reached|hit your limit|quota|too many requests|\b429\b|credit balance|out of credits|resets? (at|in)/i.test(text)) return null
+  const epoch = text.match(/\|(\d{10})\b/)
+  if (epoch) return { until: Number(epoch[1]) * 1000 }
+  // The unit must end where it ends: "in 349ms" is not 349 minutes, and "in 20s" is not an hour.
+  const wait = text.match(/(?:in|after)\s+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)(?![a-z])/i)
+  if (wait) {
+    const unit = wait[2].toLowerCase()
+    return { until: Date.now() + Number(wait[1]) * (/^(ms|mil)/.test(unit) ? 1 : unit[0] === 's' ? 1e3 : unit[0] === 'h' ? 3600e3 : 60e3) }
+  }
+  const at = text.match(/resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i)
+  if (at) {
+    const d = new Date()
+    let h = Number(at[1])
+    const half = at[3]?.toLowerCase()
+    if (half === 'pm' && h < 12) h += 12
+    if (half === 'am' && h === 12) h = 0
+    d.setHours(h, Number(at[2] ?? 0), 0, 0)
+    if (d.getTime() < Date.now()) d.setDate(d.getDate() + 1)
+    return { until: d.getTime() }
+  }
+  // A request rate limit with no time given clears in about a minute; a used up plan does not.
+  if (/rate.?limit|too many requests|\b429\b/i.test(text) && !/usage limit|hit your limit|quota|credit/i.test(text)) return { until: Date.now() + 60e3 }
+  return { until: Date.now() + 3600e3 }
+}
+
+// Turn a wall of stderr into the one line a person needs.
+export function reason(stderr: string) {
+  const lines = stderr.split('\n').map((l) => l.trim()).filter(Boolean).filter((l) => !/^at\s|node:internal|^\s*\^/.test(l))
+  const hit = lines.find((l) => /not supported|no longer supported|migrate|sign ?in|log ?in|auth|api key|quota|limit|not found|permission|denied|error/i.test(l))
+  return plain((hit ?? lines.pop() ?? '').replace(/^(error|fatal):\s*/i, '')).slice(0, 300)
+}
+
+// CLIs often pass the provider's JSON error straight through. Keep the sentence a person needs.
+export function plain(text: string) {
+  const start = text.indexOf('{')
+  let message = text
+  if (start >= 0) {
+    try {
+      const o = JSON.parse(text.slice(start))
+      message = o.error?.message ?? o.message ?? (typeof o.error === 'string' ? o.error : text)
+    } catch {}
+  }
+  const model = message.match(/['"`]([\w.:-]+)['"`] model is not supported when using Codex with a ChatGPT account/)
+  if (model) return `its model ${model[1]} is not available on a ChatGPT plan. Pick another model for Codex in Agents, or change model in ~/.codex/config.toml`
+  return message.replace(/\s+/g, ' ').trim()
+}

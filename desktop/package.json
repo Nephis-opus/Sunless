@@ -1,0 +1,127 @@
+{
+  "name": "sunless",
+  "productName": "Sunless",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Kimi-powered desktop RP companion and OpenAI-compatible Access gateway.",
+  "author": {
+    "name": "InsomniacZero",
+    "url": "https://github.com/InsomniacZero"
+  },
+  "license": "UNLICENSED",
+  "repository": "github:Nephis-opus/Sunless",
+  "type": "module",
+  "main": "out/main.cjs",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "web": "vite --port 4420",
+    "build": "node scripts/build.mjs",
+    "start": "npm run build && electron .",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p electron",
+    "test": "node scripts/test.mjs",
+    "live": "node scripts/live.mjs",
+    "tour": "node test/tour.mjs",
+    "dist": "npm run build && electron-builder",
+    "dist:mac": "npm run build && electron-builder --mac",
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:linux": "npm run build && electron-builder --linux"
+  },
+  "devDependencies": {
+    "@fontsource/ibm-plex-mono": "^5.3.0",
+    "@types/node": "^26.6.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.2",
+    "electron": "^45.2.1",
+    "electron-builder": "^26.18.0",
+    "electron-updater": "^6.8.11",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.65.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.3.5"
+  },
+  "build": {
+    "appId": "app.sunless.desktop",
+    "productName": "Sunless",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**",
+      "build/icon-1024.png",
+      "package.json"
+    ],
+    "asar": true,
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon-1024.png",
+      "identity": null,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ]
+    },
+    "win": {
+      "icon": "build/icon-1024.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "Sunless-Setup-${version}.${ext}"
+    },
+    "linux": {
+      "executableName": "sunless",
+      "icon": "build/icons",
+      "category": "Development",
+      "maintainer": "InsomniacZero <InsomniacZero@users.noreply.github.com>",
+      "synopsis": "Kimi desktop RP companion and Access gateway",
+      "desktop": {
+        "entry": {
+          "Name": "Sunless",
+          "Comment": "Kimi desktop RP companion and Access gateway",
+          "StartupWMClass": "Sunless"
+        }
+      },
+      "target": [
+        "AppImage",
+        "deb"
+      ]
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Nephis-opus",
+        "repo": "Sunless",
+        "releaseType": "release"
+      }
+    ],
+    "artifactName": "Sunless-${version}-${os}-${arch}.${ext}"
+  },
+  "dependencies": {
+    "hls.js": "^1.7.5"
+  }
+}

@@ -1,0 +1,3055 @@
+import { randomUUID } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, extname, join, resolve, sep } from 'node:path'
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, safeStorage, session, shell } from 'electron'
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'bio-asset',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+])
+import { parseCredential } from '../shared/cookies'
+import { formatBaseModelName, getAgentThinkingState, type EffortKey } from '../shared/models'
+import type { Access, AccessProvider, CookieProvider, Report, Settings, Skill } from '../shared/types'
+import { modelsFor, testAgent } from './agents'
+import { checkKimiAccounts, cleanKimiToken, fetchKimiAvailableModels, parseKimiJwt, setKimiVault } from './auth/kimi'
+import { type CodexDeviceSession, exchangeCodexCode, importLocalCodexAuth, mergeCodexPoolUpdate, pollCodexDeviceTokenOnce, removeCodexAccount, requestCodexDeviceCode, setActiveCodexAccount, upsertCodexAccount } from './auth/codex'
+import { AccessTunnel } from './access'
+import { CookieVault } from './cookies'
+import { OpenAIGateway } from './gateway'
+import { markdown, replay } from './export'
+import { fetchPack, importPack, loadPacks, packJson, removePack } from './packs'
+import { Hands } from './hands'
+import { Engine } from './room/engine'
+import { answer, kill, type Answer } from './shell'
+import { finishStops, resetPath } from './system'
+import { Updates } from './updates'
+import { catchErrors, diagnostics, flush, logError, send } from './report'
+import { Snapshots } from './snap'
+import { Browser, bindZoom, type Device, type Placement } from './browser'
+import { Toolbox } from './tools'
+import { Store, type Cipher } from './store'
+import {
+  appendMessageSwipe,
+  buildOrbitChatTurns,
+  buildOrbitSummaryTurns,
+  DEFAULT_ORBIT_CHAT_SETTINGS,
+  JANI_WEB_URL,
+  ORBIT_EXTRACTION_SCRIPT,
+  ORBIT_INPAGE_SESSION_PROBE,
+  ORBIT_PROXY_MODELS,
+  parseJanitorSessionInput,
+  parseSillyTavernCardJson,
+  type OrbitCard,
+  type OrbitCharacterDraft,
+  type OrbitEditCharacterSession,
+  type OrbitCharacterSettingsPatch,
+  type OrbitChatMessage,
+  type OrbitChatSession,
+  type OrbitCreator,
+  type OrbitPersona,
+  type OrbitScript,
+  type OrbitSearchParams,
+} from '../shared/orbit'
+import type { RoomMeta } from '../shared/types'
+import { fetchSoundCloudAudio, matchMetadataToSoundCloud, resolveSoundCloudTrack, searchMusicCatalog } from './orbit/soundcloud'
+import {
+  disposeDatacatClient,
+  fetchDatacatCharacterMeta,
+  fetchDatacatRanking,
+  findDatacatCreatorRank,
+  openDatacatDownloadPopup,
+} from './orbit/datacat'
+import { extractPngTextChunk } from './orbit/png'
+import {
+  fetchHiAnimeEpisodes,
+  fetchLoregateAnimeDetail,
+  fetchLoregateDiscover,
+  fetchLoregateEpisodeMeta,
+  fetchLoregateSubtitles,
+  fetchReanimeComments,
+  killLoregateShell,
+  resolveHiAnimeStream,
+  runLoregateShell,
+  searchHiAnime,
+  searchHStream,
+} from './orbit/loregate'
+import {
+  deleteLoregateVault,
+  deleteVaultSections,
+  discoverWikis,
+  getActiveWikiExtractions,
+  importEpubToVault,
+  listLoregateVaults,
+  listVaultFiles,
+  probeCompanionMedia,
+  readMangaChapterPages,
+  readVaultFile,
+  scanWikiIndex,
+  searchVaultFiles,
+  startWikiExtraction,
+  stopWikiExtraction,
+  type MangaProvider,
+  type WikiPreset,
+} from './orbit/loregateWiki'
+import { buildWikiAiTools, getActiveWikiAiJobs, getWikiAiLiveForRoom, runWikiAiNormalization, stopWikiAiByRoom, stopWikiAiNormalization } from './orbit/loregateAi'
+import { creatorWorkerTools, type LoregateWatchState } from './orbit/workerTools'
+import { OrbitStore } from './orbit/store'
+import { OrbitClient } from './orbit/client'
+import { runScriptDebugTurn, type ScriptDebugTurnInput } from './orbit/scriptRunner'
+import { cancelWebpJob, convertVideoToWebp, saveBase64FileToDir } from './webpConvert'
+
+
+app.setName('Sunless')
+
+let appDark = nativeTheme.shouldUseDarkColors
+const mac = process.platform === 'darwin'
+const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
+const AUTH_PARTITION = 'persist:sunless-auth'
+const DEFAULT_ZOOM_LEVEL = 2.5
+const DEFAULT_ZOOM_FACTOR = Math.pow(1.2, DEFAULT_ZOOM_LEVEL)
+
+let win: BrowserWindow | null = null
+let kimiAuthWin: BrowserWindow | null = null
+let store: Store
+let cookies: CookieVault
+let engine: Engine
+let accessTunnel: AccessTunnel
+let gateway: OpenAIGateway
+let browser: Browser
+let toolbox: Toolbox
+let hands: Hands
+let orbitStore: OrbitStore
+let orbitClient: OrbitClient
+const orbitChatRuns = new Map<string, AbortController>()
+let runOrbitTurnRef: ((sessionId: string, modelOverride?: string, retryTargetMsgId?: string) => Promise<unknown>) | null = null
+let activeEditorScriptId: string | null = null
+const liveScriptDrafts = new Map<string, OrbitScript>()
+let loregateWatchState: LoregateWatchState = {
+  active: false,
+  anime: null,
+  episodes: [],
+  playing: null,
+  currentTime: 0,
+  duration: 0,
+  paused: true,
+  updatedAt: 0,
+}
+const loregatePendingCmds = new Map<
+  string,
+  { resolve: (res: Record<string, unknown>) => void; timer: ReturnType<typeof setTimeout> }
+>()
+const bioPendingCmds = new Map<
+  string,
+  { resolve: (res: Record<string, unknown>) => void; timer: ReturnType<typeof setTimeout> }
+>()
+
+function saveBioAssetLocal(opts: { filePath?: string; name?: string; mime?: string; base64?: string }) {
+  const assetsDir = join(orbitStore.rootDir, 'bio_assets')
+  mkdirSync(assetsDir, { recursive: true })
+  const rawName = String(opts?.name ?? (opts?.filePath ? basename(opts.filePath) : 'asset'))
+  const mime = String(opts?.mime ?? '').toLowerCase()
+  const extFromName = extname(rawName).toLowerCase()
+  const extFromMime =
+    mime === 'image/svg+xml' ? '.svg'
+      : mime === 'image/png' ? '.png'
+        : mime === 'image/jpeg' ? '.jpg'
+          : mime === 'image/webp' ? '.webp'
+            : mime === 'image/gif' ? '.gif'
+              : ''
+  const ext = ['.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(extFromName)
+    ? extFromName
+    : (extFromMime || '.png')
+  const fileId = `${Date.now().toString(36)}_${randomUUID().slice(0, 8)}${ext}`
+  const dest = join(assetsDir, fileId)
+  if (opts?.filePath && existsSync(opts.filePath)) {
+    copyFileSync(opts.filePath, dest)
+  } else if (opts?.base64) {
+    const b64 = opts.base64.includes(',') ? opts.base64.slice(opts.base64.indexOf(',') + 1) : opts.base64
+    writeFileSync(dest, Buffer.from(b64, 'base64'))
+  } else {
+    return { ok: false, error: 'Missing asset payload.' }
+  }
+  return {
+    ok: true,
+    url: `bio-asset://local/${fileId}`,
+    name: rawName.replace(/\.[^.]+$/, '') || 'Asset',
+  }
+}
+let updates: Updates
+
+const emit = (channel: string, payload: unknown) => {
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload)
+}
+
+const cipher: Cipher = {
+  seal: async (s) => {
+    const avail = await safeStorage.isAsyncEncryptionAvailable()
+    return avail ? (await safeStorage.encryptStringAsync(s)).toString('base64') : `plain:${Buffer.from(s, 'utf8').toString('base64')}`
+  },
+  open: async (s) => {
+    if (s.startsWith('plain:')) return { value: Buffer.from(s.slice(6), 'base64').toString('utf8') }
+    const res = await safeStorage.decryptStringAsync(Buffer.from(s, 'base64'))
+    return { value: res.result, shouldReEncrypt: res.shouldReEncrypt }
+  },
+}
+
+const slug = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9\s-]/g, '').trim().split(/\s+/).filter(Boolean).slice(0, 5).join('-').slice(0, 48) || 'room'
+const workspace = () => process.env.SUNLESS_WORKSPACE || process.env.HS_WORKSPACE || join(app.getPath('documents'), 'Sunless')
+const packs = () => {
+  const dir = join(store.dir, 'packs')
+  mkdirSync(dir, { recursive: true })
+  return loadPacks(readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => join(dir, f)))
+}
+
+function roomFolder(about: string) {
+  if (process.env.HS_FOLDER === 'shared') return workspace()
+  const base = slug(about)
+  let dir = join(workspace(), base)
+  for (let n = 2; existsSync(dir); n++) dir = join(workspace(), `${base}-${n}`)
+  return dir
+}
+
+async function saveAs(title: string, file: string, ext: string, contents: string | Buffer) {
+  if (!win) return null
+  const r = await dialog.showSaveDialog(win, { title, defaultPath: join(app.getPath('downloads'), file), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] })
+  if (r.canceled || !r.filePath) return null
+  writeFileSync(r.filePath, contents)
+  return r.filePath
+}
+
+function createWindow() {
+  const dark = appDark
+  win = new BrowserWindow({
+    width: 1440,
+    height: 900,
+    minWidth: 960,
+    minHeight: 640,
+    show: false,
+    backgroundColor: dark ? '#080807' : '#f4f3ef',
+    ...(mac
+      ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 18, y: 15 } }
+      : process.platform === 'win32' ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#00000000', symbolColor: dark ? '#f2f0ea' : '#0d0d0c', height: 52 } } : {}),
+    ...(mac ? {} : { icon: join(__dirname, '../build/icon-1024.png') }),
+    webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, zoomFactor: DEFAULT_ZOOM_FACTOR },
+  })
+  win.once('ready-to-show', () => {
+    win?.maximize()
+    win?.show()
+  })
+  win.webContents.once('did-finish-load', () => {
+    win?.webContents.setZoomLevel(DEFAULT_ZOOM_LEVEL)
+  })
+  if (!mac) win.removeMenu()
+  bindZoom(win.webContents, () => browser?.relayout(), DEFAULT_ZOOM_LEVEL)
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.type !== 'keyDown') return
+    if (input.key === 'F11' && !input.control && !input.alt && !input.meta) {
+      e.preventDefault()
+      win?.setFullScreen(!win.isFullScreen())
+    } else if (process.env.VITE_URL) {
+      if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
+        e.preventDefault()
+        win?.webContents.toggleDevTools()
+      } else if (input.control && !input.alt && !input.meta && input.key.toLowerCase() === 'r') {
+        e.preventDefault()
+        if (input.shift) win?.webContents.reloadIgnoringCache()
+        else win?.webContents.reload()
+      }
+    }
+  })
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('https://')) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  win.webContents.on('will-navigate', (e) => { if (!process.env.VITE_URL) e.preventDefault() })
+  if (process.env.VITE_URL) void win.loadURL(process.env.VITE_URL)
+  else void win.loadFile(join(__dirname, 'renderer/index.html'))
+  win.on('closed', () => { win = null })
+}
+
+function notify(title: string, body: string, room: string) {
+  if (!store.settings.notify || !Notification.isSupported() || win?.isFocused()) return
+  const n = new Notification({ title, body, silent: body === 'Done' })
+  n.on('click', () => {
+    if (!win) createWindow()
+    win?.show()
+    win?.focus()
+    emit('open-room', room)
+  })
+  n.show()
+}
+
+const verifyOrbitCharacterSave = (opts?: { mode?: 'create' | 'edit'; botId?: string }): Promise<string | null> => {
+  const mode = opts?.mode === 'edit' ? 'edit' : 'create'
+  const verb = mode === 'edit' ? 'update' : 'create'
+  const targetUrl =
+    mode === 'edit' && opts?.botId?.trim()
+      ? `${JANI_WEB_URL}/edit_character/${encodeURIComponent(opts.botId.trim())}`
+      : `${JANI_WEB_URL}/create_character`
+  return new Promise((resolve) => {
+    const authPartition = AUTH_PARTITION
+    let settled = false
+    let poll: NodeJS.Timeout | null = null
+    const finish = (token: string | null) => {
+      if (settled) return
+      settled = true
+      if (poll) clearInterval(poll)
+      try {
+        if (!verifyWin.isDestroyed()) verifyWin.close()
+      } catch {}
+      resolve(token)
+    }
+
+    const verifyWin = new BrowserWindow({
+      parent: win ?? undefined,
+      modal: Boolean(win),
+      width: 440,
+      height: 360,
+      resizable: false,
+      show: true,
+      backgroundColor: '#080807',
+      title: mode === 'edit' ? 'Verify to Update Character' : 'Verify to Save Character',
+      autoHideMenuBar: true,
+      webPreferences: {
+        partition: authPartition,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    })
+    const ua = verifyWin.webContents.getUserAgent().replace(/\s*Sunless\/\S+/gi, '').replace(/\s*Singularity\/\S+/gi, '').replace(/\s*Electron\/[^\s]+/g, '')
+    verifyWin.webContents.setUserAgent(ua)
+
+    verifyWin.webContents.on('did-finish-load', async () => {
+      if (settled || verifyWin.isDestroyed()) return
+      try {
+        await verifyWin.webContents.executeJavaScript(`(() => {
+          if (window.__orbitTurnstileInit) return;
+          window.__orbitTurnstileInit = true;
+          window.__orbitTurnstileToken = '';
+          document.documentElement.innerHTML = '<head><style>body{margin:0;background:#080807;color:#f2f0ea;font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;box-sizing:border-box}.card{width:100%;max-width:360px;background:#121211;border:1px solid rgba(255,255,255,.12);border-radius:12px;padding:20px;display:flex;flex-direction:column;gap:12px}h3{margin:0;font-size:15px}p{margin:0;font-size:12.5px;color:#a1a1aa;line-height:1.45}#cf-slot{min-height:66px;display:flex;align-items:center;justify-content:center}</style></head><body><div class="card"><h3>Verify to Save</h3><p>Complete the security check below to ${verb} your character on JanitorAI.</p><div id="cf-slot"></div></div></body>';
+          const s = document.createElement('script');
+          s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+          s.async = true;
+          s.onload = () => {
+            if (window.turnstile) {
+              window.turnstile.render('#cf-slot', {
+                sitekey: '0x4AAAAAAAMttfE31t8DPXZ8',
+                action: 'character-save',
+                theme: 'dark',
+                callback: (t) => { window.__orbitTurnstileToken = String(t || ''); }
+              });
+            }
+          };
+          document.head.appendChild(s);
+        })()`, true)
+      } catch {}
+    })
+
+    poll = setInterval(async () => {
+      if (settled || verifyWin.isDestroyed()) return
+      try {
+        const tok = (await verifyWin.webContents.executeJavaScript('window.__orbitTurnstileToken || ""', true)) as string
+        if (tok && tok.trim()) finish(tok.trim())
+      } catch {}
+    }, 450)
+
+    verifyWin.on('closed', () => finish(null))
+    void verifyWin.loadURL(targetUrl).catch(() => finish(null))
+  })
+}
+
+async function createOrbitCharacterWithTurnstile(input: Omit<OrbitCharacterDraft, 'updatedAt'>) {
+  const firstAttempt = await orbitClient.createCharacterUpstream(input)
+  if (firstAttempt.ok || !firstAttempt.needsTurnstile) return firstAttempt
+  const turnstileToken = await verifyOrbitCharacterSave({ mode: 'create' })
+  if (!turnstileToken) {
+    return {
+      ok: false,
+      error: 'Security verification was canceled. Your draft is saved so you can try again anytime.',
+      characters: orbitStore.listMyCards(''),
+    }
+  }
+  return orbitClient.createCharacterUpstream(input, turnstileToken)
+}
+
+async function updateOrbitCharacterWithTurnstile(
+  botId: string,
+  input: Omit<OrbitCharacterDraft, 'updatedAt'>,
+  notifyFollowers = false,
+) {
+  const firstAttempt = await orbitClient.updateCharacterUpstream(botId, input, { notifyFollowers })
+  if (firstAttempt.ok || !firstAttempt.needsTurnstile) return firstAttempt
+  const turnstileToken = await verifyOrbitCharacterSave({ mode: 'edit', botId })
+  if (!turnstileToken) {
+    return {
+      ok: false,
+      error: 'Security verification was canceled. Your edits are still saved in Updating Bot.',
+      characters: orbitStore.listMyCards(''),
+    }
+  }
+  const secondAttempt = await orbitClient.updateCharacterUpstream(botId, input, { notifyFollowers, turnstileToken })
+  // If a single-use Turnstile token expired mid-flight, give the user one clean retry prompt
+  if (!secondAttempt.ok && secondAttempt.needsTurnstile) {
+    const retryToken = await verifyOrbitCharacterSave({ mode: 'edit', botId })
+    if (!retryToken) {
+      return {
+        ok: false,
+        error: 'Security verification was canceled. Your edits are still saved in Updating Bot.',
+        characters: orbitStore.listMyCards(''),
+      }
+    }
+    return orbitClient.updateCharacterUpstream(botId, input, { notifyFollowers, turnstileToken: retryToken })
+  }
+  return secondAttempt
+}
+
+function wire() {
+  const h = (channel: string, fn: (...args: any[]) => unknown) => ipcMain.handle(channel, (_e, ...args) => fn(...args))
+  const clearSpent = (...ids: string[]) => {
+    let changed = false
+    for (const id of ids) {
+      if (store.spent[id]) { delete store.spent[id]; changed = true }
+    }
+    if (changed) store.saveState()
+  }
+
+  h('env', () => ({ home: homedir(), platform: process.platform, version: app.getVersion(), cwd: workspace(), data: store.dir }))
+  h('theme', (dark: boolean) => {
+    appDark = Boolean(dark)
+    nativeTheme.themeSource = appDark ? 'dark' : 'light'
+    if (win && !win.isDestroyed()) {
+      win.setBackgroundColor(appDark ? '#080807' : '#f4f3ef')
+      if (process.platform === 'win32') {
+        win.setTitleBarOverlay({ color: '#00000000', symbolColor: appDark ? '#f2f0ea' : '#0d0d0c', height: 52 })
+      }
+    }
+  })
+
+  // Agents (Kimi & Codex)
+  const saveKeyUpdate = (k: string, v: string) => {
+    if (k === 'codex-oauth') {
+      const merged = mergeCodexPoolUpdate(store.keys()[k] ?? '', v)
+      if (merged) store.setKey(k, merged)
+      return
+    }
+    store.setKey(k, v)
+  }
+  h('agents', () => engine.agents)
+  h('agents:refresh', () => { resetPath(); return engine.refresh() })
+  h('agents:models', (id: string) => modelsFor(id, store.keys(), saveKeyUpdate).catch((e: Error) => ({ error: e.message })))
+  h('agents:test', async (id: string) => {
+    try {
+      const r = await testAgent(id, store.keys(), store.settings.models, store.health, saveKeyUpdate)
+      clearSpent(id)
+      delete store.health[id]
+      store.saveState()
+      await engine.refresh()
+      return { ok: true, note: r.note, models: r.models }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      return { ok: false, error: msg }
+    }
+  })
+
+  // Rooms
+  h('rooms', () => engine.summaries())
+  h('room', (id: string) => ({ meta: store.room(id), events: store.events(id), live: getWikiAiLiveForRoom(id) ?? engine.live(id) }))
+  h('room:create', (opts: { crew: string[]; workspace: string; pack?: string; name?: string; about?: string }) => {
+    const dir = opts.workspace || roomFolder(opts.name || opts.about || 'room')
+    mkdirSync(dir, { recursive: true })
+    const crew = opts.crew?.length ? opts.crew : ['kimi']
+    return engine.create({ crew: crew.length ? crew : ['kimi'], workspace: dir, pack: opts.pack, name: opts.name || opts.about })
+  })
+  h('room:rename', (id: string, name: string) => engine.rename(id, name))
+  h('room:mark', (id: string, patch: { pinned?: boolean; archived?: boolean }) => engine.mark(id, patch))
+  h('inbox', () => engine.inbox())
+  h('room:remove', (id: string) => engine.remove(id))
+  h('room:fork', (id: string, at: string) => engine.fork(id, at))
+  h('room:crew', (id: string, crew: string[]) => engine.setCrew(id, crew.length ? crew : ['kimi']))
+  h('room:workspace', (id: string, path: string) => engine.setWorkspace(id, path))
+  h('room:send', (id: string, text: string, access: Access, arena: boolean, files?: string[], quotes?: import('../shared/types').QuoteRef[]) => {
+    engine.send(id, text, access, { arena, files, quotes })
+  })
+  h('room:project', (id: string, on: boolean) => engine.setProject(id, on))
+  h('room:rewind', (id: string, target: { event?: string; ref?: string }) => engine.rewind(id, target))
+  h('room:undo', (id: string, eventId: string, opts?: { revertFiles?: boolean }) => engine.undo(id, eventId, opts))
+  h('room:changed', (id: string, event: string) => engine.changedSince(id, event))
+  h('room:changed:diff', (id: string, event: string) => engine.changedDiffSince(id, event))
+  h('room:changes', (id: string, event: string) => engine.changesFor(id, event))
+  h('room:show', (id: string, rel: string) => {
+    const meta = store.room(id)
+    if (!meta) return null
+    const full = resolve(meta.workspace, rel)
+    if (!full.startsWith(resolve(meta.workspace) + sep)) return null
+    return existsSync(full) ? readFileSync(full, 'utf8').slice(0, 200_000) : null
+  })
+  h('room:file', (id: string, asked: string) => {
+    const meta = store.room(id)
+    if (!meta || !asked) return null
+    const root = resolve(meta.workspace)
+    let raw = String(asked).trim()
+    if (/^file:\/\//i.test(raw)) {
+      try { raw = decodeURIComponent(new URL(raw).pathname) } catch { raw = raw.replace(/^file:\/\//i, '') }
+    }
+    raw = raw.replace(/#L\d+(?:-L?\d+)?$/i, '').replace(/:\d+(?:-\d+)?$/, '').trim()
+    if (!raw) return null
+    let full = resolve(root, raw)
+    if (!full.startsWith(root + sep) || !existsSync(full) || statSync(full).isDirectory()) {
+      // Fallback: if given a bare filename (e.g. `Room.tsx`), find first match inside workspace.
+      const base = raw.split(/[\\/]/).filter(Boolean).pop() ?? ''
+      if (!base) return null
+      const skip = new Set(['.git', 'node_modules', 'dist', 'out', 'build', 'target', '.next', '.turbo', '__pycache__'])
+      let found: string | null = null
+      const walk = (dir: string, depth: number) => {
+        if (found || depth > 7) return
+        let entries: import('node:fs').Dirent[] = []
+        try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+        for (const e of entries) {
+          if (found) return
+          if (skip.has(e.name)) continue
+          const p = join(dir, e.name)
+          if (e.isDirectory()) walk(p, depth + 1)
+          else if (e.isFile() && (e.name === base || p.replace(/\\/g, '/').endsWith('/' + raw.replace(/\\/g, '/')))) {
+            found = p
+            return
+          }
+        }
+      }
+      walk(root, 0)
+      if (!found) return null
+      full = found
+    }
+    if (!full.startsWith(root + sep)) return null
+    try {
+      const content = readFileSync(full, 'utf8')
+      const relPath = full.slice(root.length + 1).replace(/\\/g, '/')
+      return { path: relPath, content: content.slice(0, 200_000), truncated: content.length > 200_000 }
+    } catch {
+      return null
+    }
+  })
+  h('room:export', async (id: string, kind: 'md' | 'html') => {
+    const meta = store.room(id)
+    if (!meta) return null
+    const events = store.events(id)
+    const names = (aid: string) => engine.agents.find((a) => a.id === aid)?.short ?? aid
+    const content = kind === 'md' ? markdown(meta, events, names) : replay(meta, events, names)
+    return saveAs('Export room', `${slug(meta.name)}.${kind}`, kind, content)
+  })
+  h('room:stop', (id: string) => {
+    stopWikiAiByRoom(id)
+    return engine.stop(id)
+  })
+  h('room:decide', (id: string, ref: string, index: number, access: Access) => { engine.decide(id, ref, index, access) })
+  h('room:pick', (id: string, arena: string, who: string) => engine.pick(id, arena, who))
+  h('room:pin', (id: string, event: string) => engine.pin(id, event))
+  h('room:block', (id: string, block: string, text: string | null) => (text === null ? engine.dropBlock(id, block) : engine.editBlock(id, block, text)))
+  h('room:skill', (id: string) => engine.skill(id))
+  h('run:answer', (id: string, a: Answer) => answer(id, a))
+  h('run:kill', (id: string) => kill(id))
+
+  // Files & attachments
+  h('save:png', (dataUrl: string, file: string) => {
+    const b64 = dataUrl.replace(/^data:image\/png;base64,/, '')
+    return saveAs('Save image', file, 'png', Buffer.from(b64, 'base64').toString('binary'))
+  })
+  h('attach', async () => {
+    if (!win) return []
+    const r = await dialog.showOpenDialog(win, { title: 'Attach files', properties: ['openFile', 'multiSelections'] })
+    return r.canceled ? [] : r.filePaths
+  })
+  h('attach:data', (dataUrl: string, ext = 'png', folder?: string) => {
+    const m = dataUrl.match(/^data:[^;]+;base64,(.+)$/)
+    if (!m) return null
+    const dir = folder && existsSync(folder) ? folder : join(store.dir, 'attachments')
+    mkdirSync(dir, { recursive: true })
+    const dest = join(dir, `${Date.now().toString(36)}-${randomUUID().slice(0, 6)}.${ext.replace(/[^a-z0-9]/gi, '') || 'png'}`)
+    writeFileSync(dest, Buffer.from(m[1], 'base64'))
+    return dest
+  })
+  h('pick', async () => {
+    if (!win) return null
+    const r = await dialog.showOpenDialog(win, { title: 'Choose a folder', properties: ['openDirectory', 'createDirectory'] })
+    return r.canceled ? null : r.filePaths[0]
+  })
+  h('reveal', (path: string) => (existsSync(path) ? shell.openPath(path) : 'missing'))
+  h('file:image', (path: string) => {
+    const type = IMAGE_TYPES[extname(path).toLowerCase()]
+    if (!type || !existsSync(path) || statSync(path).size > 12e6) return null
+    return `data:${type};base64,${readFileSync(path).toString('base64')}`
+  })
+
+  // Embedded browser
+  h('browser', () => browser.state())
+  h('browser:place', (b: Placement | null) => browser.place(b))
+  h('browser:open', (url: string, tabId?: number) => browser.open(url, tabId))
+  h('browser:nav', (kind: 'back' | 'forward' | 'reload' | 'stop' | 'home', tabId?: number) => browser.nav(kind, tabId))
+  h('browser:tab:new', (url?: string, background?: boolean) => browser.newTab(url, background))
+  h('browser:tab:switch', (id: number) => browser.switchTab(id))
+  h('browser:tab:close', (id: number) => browser.closeTab(id))
+  h('browser:device', (d: Device) => browser.setDevice(d))
+  h('browser:devtools', () => browser.devtools())
+  h('browser:local', () => browser.local())
+  h('browser:shot', async () => {
+    const file = join(store.dir, `shot-${Date.now()}.png`)
+    return browser.screenshot(file)
+  })
+
+  // Tools & settings
+  h('tools', () => toolbox.list())
+  h('tools:set', (id: string, patch: { on?: boolean; input?: string; secrets?: Record<string, string> }) => toolbox.configure(id, patch))
+  h('tools:secrets', (id: string) => Object.fromEntries(Object.keys(store.keys()).filter((k) => k.startsWith(`tool:${id}:`)).map((k) => [k.split(':')[2], true])))
+  h('settings', () => store.settings)
+  h('settings:set', async (patch: Partial<Settings>) => {
+    store.saveSettings(patch)
+    if (patch.autoUpdate !== undefined) updates?.setAuto(patch.autoUpdate)
+    if (patch.models) clearSpent(...Object.keys(patch.models))
+    if (patch.models || patch.disabled) await engine.sync()
+    return store.settings
+  })
+  h('keys', () => ({ 'codex-oauth': Boolean(store.keys()['codex-oauth']) }))
+  h('keys:set', async (_provider: string, _key: string) => engine.agents)
+  h('keys:secure', () => safeStorage.isAsyncEncryptionAvailable())
+
+  // Codex OAuth (ChatGPT subscription device-code flow + multi-account pool)
+  h('oauth:codex:start', async () => {
+    const session = await requestCodexDeviceCode()
+    await shell.openExternal(session.verifyUrl)
+    return session
+  })
+  h('oauth:codex:poll', async (session: CodexDeviceSession) => {
+    const res = await pollCodexDeviceTokenOnce(session)
+    if (res.status !== 'authorized') return res
+    const bundle = await exchangeCodexCode(res.authorizationCode, res.codeVerifier)
+    const current = store.keys()['codex-oauth'] ?? ''
+    store.setKey('codex-oauth', upsertCodexAccount(current, bundle))
+    clearSpent('codex-oauth')
+    gateway?.invalidate()
+    await engine.refresh()
+    return { status: 'authorized' as const }
+  })
+  h('oauth:codex:import', async () => {
+    const bundle = importLocalCodexAuth()
+    if (!bundle) return { ok: false }
+    const current = store.keys()['codex-oauth'] ?? ''
+    store.setKey('codex-oauth', upsertCodexAccount(current, bundle))
+    clearSpent('codex-oauth')
+    gateway?.invalidate()
+    await engine.refresh()
+    return { ok: true }
+  })
+  h('oauth:codex:use', async (accountId: string) => {
+    const current = store.keys()['codex-oauth'] ?? ''
+    store.setKey('codex-oauth', setActiveCodexAccount(current, accountId))
+    clearSpent('codex-oauth')
+    gateway?.invalidate()
+    await engine.refresh()
+    return { ok: true }
+  })
+  h('oauth:codex:remove', async (accountId: string) => {
+    const current = store.keys()['codex-oauth'] ?? ''
+    store.setKey('codex-oauth', removeCodexAccount(current, accountId))
+    clearSpent('codex-oauth')
+    gateway?.invalidate()
+    await engine.refresh()
+    return { ok: true }
+  })
+  h('oauth:signout', async (id: string) => {
+    if (id !== 'codex-oauth') return
+    store.setKey(id, '')
+    clearSpent(id)
+    gateway?.invalidate()
+    await engine.refresh()
+  })
+
+  // Kimi Cookie Vault
+  h('cookies:list', (provider?: CookieProvider) => cookies.list(provider))
+  h('cookies:stack', (provider: CookieProvider, raw: string) => {
+    const res = cookies.stack(provider, raw)
+    gateway?.invalidate()
+    void engine?.refresh()
+    return res
+  })
+  h('cookies:remove', (id: string) => {
+    const res = cookies.remove(id)
+    gateway?.invalidate()
+    void engine?.refresh()
+    return res
+  })
+  h('cookies:use', (id: string) => {
+    const res = cookies.setActive(id)
+    gateway?.invalidate()
+    void engine?.refresh()
+    return res
+  })
+  h('cookies:check', async () => {
+    const creds = cookies.credentials('kimi')
+    const checked = await checkKimiAccounts(
+      creds,
+      (id, status, warning) => cookies.markStatus(id, status, warning),
+      (id, nextToken) => cookies.updateToken(id, nextToken),
+      (id, patch) => cookies.updateMeta(id, patch),
+    )
+    gateway?.invalidate()
+    void engine?.refresh()
+    return { ...checked, accounts: cookies.list() }
+  })
+  h('kimi:models', async (forceRefresh = false) => {
+    const creds = cookies.credentials('kimi')
+    if (creds.length > 0) {
+      const checked = await checkKimiAccounts(
+        creds,
+        (id, status, warning) => cookies.markStatus(id, status, warning),
+        (id, nextToken) => cookies.updateToken(id, nextToken),
+        (id, patch) => cookies.updateMeta(id, patch),
+      ).catch(() => null)
+      if (checked?.liveModels?.length) return checked.liveModels
+    }
+    return fetchKimiAvailableModels({ forceRefresh: Boolean(forceRefresh) })
+  })
+  h('kimi:signin', async () => {
+    if (kimiAuthWin && !kimiAuthWin.isDestroyed()) {
+      kimiAuthWin.focus()
+      throw new Error('Kimi sign-in window is already open')
+    }
+
+    const authSession = session.fromPartition(AUTH_PARTITION)
+    authSession.setPermissionRequestHandler((_w, _p, done) => done(false))
+    authSession.setPermissionCheckHandler(() => false)
+
+    // Clear only Kimi cookies & origin storage so stacking multiple Kimi accounts always
+    // starts logged out of Kimi while keeping saved Google accounts inside persist:sunless-auth.
+    const clearKimiOriginData = async () => {
+      try {
+        const all = await authSession.cookies.get({})
+        await Promise.all(
+          all
+            .filter((c) => /(?:^|\.)kimi\.(?:ai|com)$/i.test(c.domain || ''))
+            .map((c) => {
+              const host = (c.domain || '').replace(/^\./, '')
+              const url = `${c.secure ? 'https' : 'http'}://${host}${c.path || '/'}`
+              return authSession.cookies.remove(url, c.name).catch(() => {})
+            }),
+        )
+      } catch {}
+      for (const origin of ['https://www.kimi.ai', 'https://kimi.ai', 'https://www.kimi.com', 'https://kimi.com', 'https://auth.kimi.com']) {
+        await authSession.clearStorageData({ origin }).catch(() => {})
+      }
+    }
+
+    return await new Promise<{ ok: boolean; email?: string; verified?: boolean; warning?: string; result: ReturnType<typeof cookies.stack> }>((resolvePromise, reject) => {
+      let settled = false
+      let capturing = false
+      let pollTimer: ReturnType<typeof setInterval> | null = null
+      let capturedEmail = ''
+      const rejectedTokens = new Set<string>()
+      const pendingCandidates: { token: string; fromAuthRpc: boolean }[] = []
+      const childWins = new Set<BrowserWindow>()
+      const trackedRpcRequests = new Set<string>()
+      const cookieUrlFilter = { urls: ['https://*.kimi.com/*', 'https://*.kimi.ai/*'] }
+      const googleOauthFilter = { urls: ['https://accounts.google.com/o/oauth2/*'] }
+
+      const isAllowedHttps = (rawUrl: string): boolean => {
+        try { return new URL(rawUrl).protocol === 'https:' } catch { return false }
+      }
+
+      const authWin = new BrowserWindow({
+        parent: win ?? undefined,
+        width: 520,
+        height: 760,
+        minWidth: 420,
+        minHeight: 580,
+        show: true,
+        backgroundColor: '#080807',
+        title: 'Sign in with Kimi',
+        autoHideMenuBar: true,
+        webPreferences: {
+          partition: AUTH_PARTITION,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      })
+      kimiAuthWin = authWin
+
+      const stripUa = (wc: Electron.WebContents) => {
+        const cleanUa = wc.getUserAgent().replace(/\s*Sunless\/\S+/gi, '').replace(/\s*Singularity\/\S+/gi, '').replace(/\s*Electron\/[^\s]+/g, '')
+        if (cleanUa) wc.setUserAgent(cleanUa)
+      }
+      stripUa(authWin.webContents)
+
+      const isUsableRefreshJwt = (raw: string, fromAuthRpc: boolean, explicitKey = false): string | null => {
+        const tok = cleanKimiToken(raw)
+        if (!/^eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(tok)) return null
+        if (rejectedTokens.has(tok)) return null
+        const jwt = parseKimiJwt(tok)
+        if (!jwt) return null
+        if (jwt.typ === 'access') return null
+        if (typeof jwt.exp === 'number' && jwt.exp * 1000 < Date.now()) return null
+        if (jwt.is_visitor === true || jwt.visitor === true || jwt.anonymous === true || jwt.is_anonymous === true || jwt.guest === true) return null
+        if (typeof jwt.scope === 'string' && /visitor|guest|anon/i.test(jwt.scope)) return null
+        if (!fromAuthRpc) {
+          const hasUserId = (typeof jwt.sub === 'string' && jwt.sub.trim().length > 0) || (typeof jwt.abstract_user_id === 'string' && jwt.abstract_user_id.trim().length > 0)
+          if (!hasUserId) return null
+          if (jwt.typ !== 'refresh' && !explicitKey) return null
+        }
+        return tok
+      }
+
+      const enqueueCandidate = (raw: string, fromAuthRpc: boolean, explicitKey = false) => {
+        const tok = isUsableRefreshJwt(raw, fromAuthRpc, explicitKey)
+        if (!tok) return
+        const existingIdx = pendingCandidates.findIndex((c) => c.token === tok)
+        if (existingIdx >= 0) {
+          if (fromAuthRpc) pendingCandidates[existingIdx].fromAuthRpc = true
+          return
+        }
+        if (fromAuthRpc) pendingCandidates.unshift({ token: tok, fromAuthRpc: true })
+        else pendingCandidates.push({ token: tok, fromAuthRpc: false })
+      }
+
+      const extractRefreshFromJson = (val: unknown, depth = 0): void => {
+        if (depth > 4 || !val || typeof val !== 'object') return
+        if (Array.isArray(val)) {
+          for (const item of val) extractRefreshFromJson(item, depth + 1)
+          return
+        }
+        const rec = val as Record<string, unknown>
+        for (const [k, v] of Object.entries(rec)) {
+          if (typeof v === 'string') {
+            if (/^(?:refresh_token|refreshToken|kimi[-_]?refresh[-_]?token)$/i.test(k) && v.includes('eyJ')) {
+              enqueueCandidate(v, true, true)
+            } else if (/^email$/i.test(k) && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()) && !capturedEmail) {
+              capturedEmail = v.trim()
+            }
+          } else if (v && typeof v === 'object') {
+            extractRefreshFromJson(v, depth + 1)
+          }
+        }
+      }
+
+      const extractCookieRefresh = (cookieHeader: string) => {
+        for (const part of cookieHeader.split(';')) {
+          const eq = part.indexOf('=')
+          if (eq <= 0) continue
+          const name = part.slice(0, eq).trim()
+          const value = part.slice(eq + 1).trim()
+          if (!value) continue
+          if (/^(?:kimi[-_]?refresh[-_]?token|refresh[-_]?token|refreshToken)$/i.test(name)) {
+            enqueueCandidate(decodeURIComponent(value), false, true)
+          } else if (value.startsWith('eyJ')) {
+            enqueueCandidate(value, false, false)
+          }
+        }
+      }
+
+      authSession.webRequest.onBeforeSendHeaders(cookieUrlFilter, (details, cb) => {
+        const headers = details.requestHeaders || {}
+        const cookie = headers['Cookie'] || headers['cookie']
+        if (typeof cookie === 'string' && cookie) extractCookieRefresh(cookie)
+        cb({ requestHeaders: details.requestHeaders })
+      })
+
+      authWin.webContents.setWindowOpenHandler(({ url }) => {
+        if (!isAllowedHttps(url)) return { action: 'deny' }
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            parent: authWin,
+            width: 500,
+            height: 700,
+            backgroundColor: '#080807',
+            autoHideMenuBar: true,
+            webPreferences: {
+              partition: AUTH_PARTITION,
+              contextIsolation: true,
+              nodeIntegration: false,
+              sandbox: true,
+            },
+          },
+        }
+      })
+
+      authWin.webContents.on('did-create-window', (childWin) => {
+        childWins.add(childWin)
+        stripUa(childWin.webContents)
+        childWin.webContents.on('will-navigate', (ev, targetUrl) => {
+          if (targetUrl !== 'about:blank' && !isAllowedHttps(targetUrl)) ev.preventDefault()
+        })
+        childWin.on('closed', () => { childWins.delete(childWin) })
+      })
+
+      authWin.webContents.on('will-navigate', (ev, targetUrl) => {
+        if (targetUrl !== 'about:blank' && !isAllowedHttps(targetUrl)) ev.preventDefault()
+      })
+
+      const setOverlayStatus = (text: string, tone: 'wait' | 'ok' = 'wait') => {
+        if (authWin.isDestroyed()) return
+        void authWin.webContents.executeJavaScript(
+          `(() => {
+            if (!document.body) return;
+            let el = document.getElementById('__sl_capture_pill');
+            if (!el) {
+              el = document.createElement('div');
+              el.id = '__sl_capture_pill';
+              Object.assign(el.style, {
+                position: 'fixed',
+                top: '10px',
+                right: '12px',
+                zIndex: '2147483647',
+                padding: '6px 11px',
+                borderRadius: '999px',
+                fontFamily: 'system-ui, -apple-system, sans-serif',
+                fontSize: '12px',
+                fontWeight: '500',
+                pointerEvents: 'none',
+                boxShadow: '0 4px 16px rgba(0,0,0,0.4)',
+                border: '1px solid rgba(255,255,255,0.14)',
+                backdropFilter: 'blur(8px)',
+              });
+              document.body.appendChild(el);
+            }
+            el.style.background = ${tone === 'ok' ? "'rgba(16, 185, 129, 0.92)'" : "'rgba(18, 17, 16, 0.9)'"};
+            el.style.color = '#f5f4f0';
+            el.textContent = ${JSON.stringify(text)};
+          })()`,
+          true,
+        ).catch(() => {})
+      }
+
+      let dbgAttached = false
+      const cleanup = () => {
+        try { authSession.webRequest.onBeforeSendHeaders(cookieUrlFilter, null) } catch {}
+        try { authSession.webRequest.onBeforeRequest(googleOauthFilter, null) } catch {}
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+        if (dbgAttached && !authWin.isDestroyed()) {
+          try { if (authWin.webContents.debugger.isAttached()) authWin.webContents.debugger.detach() } catch {}
+        }
+        for (const cw of childWins) {
+          try { if (!cw.isDestroyed()) cw.destroy() } catch {}
+        }
+        childWins.clear()
+        if (!authWin.isDestroyed()) authWin.destroy()
+        if (kimiAuthWin === authWin) kimiAuthWin = null
+        void clearKimiOriginData()
+      }
+
+      const fail = (err: Error) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(err)
+      }
+
+      const tryCapture = async () => {
+        if (settled || capturing || authWin.isDestroyed()) return
+        const currentUrl = authWin.webContents.getURL()
+        const onKimiOrigin = /^https:\/\/(?:www\.)?kimi\.(?:com|ai)(?:\/|$)/i.test(currentUrl)
+
+        capturing = true
+        try {
+          if (onKimiOrigin || pendingCandidates.length === 0) {
+            const cookieSets = await Promise.all([
+              authSession.cookies.get({ url: 'https://www.kimi.com/' }).catch(() => []),
+              authSession.cookies.get({ url: 'https://www.kimi.ai/' }).catch(() => []),
+              authSession.cookies.get({ url: 'https://auth.kimi.com/' }).catch(() => []),
+            ])
+            for (const c of cookieSets.flat()) {
+              if (!c.name || !c.value) continue
+              if (/^(?:kimi[-_]?refresh[-_]?token|refresh[-_]?token|refreshToken)$/i.test(c.name)) {
+                enqueueCandidate(decodeURIComponent(c.value), false, true)
+              } else if (c.value.startsWith('eyJ')) {
+                enqueueCandidate(c.value, false, false)
+              }
+            }
+          }
+
+          if (onKimiOrigin) {
+            const probe = (await authWin.webContents
+              .executeJavaScript(
+                `(() => {
+                  const found = [];
+                  try {
+                    const keys = ['refresh_token', 'refreshToken', 'kimi-refresh-token', 'kimi_refresh_token'];
+                    for (const k of keys) {
+                      const v = localStorage.getItem(k);
+                      if (v) found.push({ raw: v, explicit: true });
+                    }
+                    for (let i = 0; i < localStorage.length; i++) {
+                      const k = localStorage.key(i) || '';
+                      const v = localStorage.getItem(k) || '';
+                      if (!v || !v.includes('eyJ')) continue;
+                      if (/refresh/i.test(k)) {
+                        found.push({ raw: v, explicit: true });
+                      } else if (v.trim().startsWith('{')) {
+                        try {
+                          const obj = JSON.parse(v);
+                          const rt = obj && (obj.refresh_token || obj.refreshToken || obj['kimi-refresh-token']);
+                          if (typeof rt === 'string' && rt.includes('eyJ')) found.push({ raw: rt, explicit: true });
+                        } catch {}
+                      }
+                    }
+                  } catch {}
+                  let email = '';
+                  try {
+                    const emailRe = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/i;
+                    for (const el of document.querySelectorAll('[data-email], [aria-label*="@"]')) {
+                      const cand = el.getAttribute('data-email') || el.getAttribute('aria-label') || '';
+                      const m = cand.match(emailRe);
+                      if (m) { email = m[0]; break; }
+                    }
+                  } catch {}
+                  return { found, email };
+                })()`,
+                true,
+              )
+              .catch(() => null)) as { found?: { raw: string; explicit: boolean }[]; email?: string } | null
+            if (probe?.email && !capturedEmail) capturedEmail = String(probe.email)
+            for (const item of probe?.found ?? []) {
+              if (typeof item?.raw === 'string') enqueueCandidate(item.raw, false, Boolean(item.explicit))
+            }
+          }
+
+          if (!pendingCandidates.length) return
+          const next = pendingCandidates.shift()!
+          if (rejectedTokens.has(next.token)) return
+
+          authWin.setTitle('Kimi — Verifying session…')
+          setOverlayStatus('Sunless: Verifying Kimi session…', 'wait')
+
+          let activeToken = next.token
+          let authRejected = false
+          const check = await checkKimiAccounts(
+            [{ id: '__kimi_probe__', name: 'Kimi', token: next.token }],
+            (_id, status) => { if (status === 'warning') authRejected = true },
+            (_id, rotated) => { if (rotated) activeToken = rotated },
+          ).catch(() => null)
+
+          if (authRejected) {
+            rejectedTokens.add(next.token)
+            rejectedTokens.add(activeToken)
+            authWin.setTitle('Sign in with Kimi')
+            setOverlayStatus('Waiting for Kimi sign-in…', 'wait')
+            return
+          }
+
+          if (!check?.ok && !next.fromAuthRpc) {
+            authWin.setTitle('Sign in with Kimi')
+            return
+          }
+
+          const finalToken = cleanKimiToken(activeToken) || next.token
+          let result = cookies.stack('kimi', finalToken)
+          const parsedCred = parseCredential('kimi', finalToken)
+          const stackedId = parsedCred
+            ? result.accounts.find((a) => a.provider === 'kimi' && a.identifier === parsedCred.identifier)?.id
+            : undefined
+
+          if (stackedId && capturedEmail) cookies.updateMeta(stackedId, { email: capturedEmail })
+          const verified = Boolean(check?.ok)
+          const warning = !verified ? (check?.results[0]?.reason || 'Could not verify token live right now') : undefined
+          if (stackedId && !verified && warning) cookies.markStatus(stackedId, 'warning', warning)
+          result = { ...result, accounts: cookies.list() }
+          gateway?.invalidate()
+          void engine?.refresh()
+
+          if (result.added + result.updated > 0) {
+            settled = true
+            setOverlayStatus('✓ Session captured! Closing…', 'ok')
+            authWin.setTitle('Kimi — Captured!')
+            setTimeout(() => {
+              cleanup()
+              resolvePromise({ ok: true, email: capturedEmail || undefined, verified, warning, result })
+            }, 350)
+          }
+        } catch {
+          // Wait for next poll tick while page finishes settling
+        } finally {
+          capturing = false
+        }
+      }
+
+      authWin.webContents.on('did-finish-load', () => { void tryCapture() })
+      authWin.webContents.on('did-navigate', () => { void tryCapture() })
+      authWin.webContents.on('did-navigate-in-page', () => { void tryCapture() })
+      authWin.on('closed', () => {
+        if (!settled) fail(new Error('Kimi sign-in window closed before session finished'))
+      })
+
+      void (async () => {
+        try {
+          await authWin.loadURL('about:blank')
+          try {
+            const dbg = authWin.webContents.debugger
+            dbg.attach('1.3')
+            dbgAttached = true
+            await dbg.sendCommand('Network.enable')
+            dbg.on('message', (_ev, method, params) => {
+              if (settled) return
+              if (method === 'Network.responseReceived') {
+                const reqId = String(params?.requestId || '')
+                const url = String(params?.response?.url || '')
+                const mime = String(params?.response?.mimeType || '')
+                if (reqId && /json/i.test(mime) && /^https:\/\/(?:auth\.kimi\.com|(?:www\.)?kimi\.(?:com|ai))\/api(?:v\d+)?\//i.test(url)) {
+                  trackedRpcRequests.add(reqId)
+                }
+              } else if (method === 'Network.loadingFinished') {
+                const reqId = String(params?.requestId || '')
+                if (!trackedRpcRequests.delete(reqId)) return
+                void dbg
+                  .sendCommand('Network.getResponseBody', { requestId: reqId })
+                  .then((res) => {
+                    const text = res.base64Encoded
+                      ? Buffer.from(String(res.body || ''), 'base64').toString('utf8')
+                      : String(res.body || '')
+                    if (!text || (!text.includes('eyJ') && !text.includes('@'))) return
+                    try {
+                      extractRefreshFromJson(JSON.parse(text))
+                      void tryCapture()
+                    } catch {}
+                  })
+                  .catch(() => {})
+              } else if (method === 'Network.loadingFailed') {
+                trackedRpcRequests.delete(String(params?.requestId || ''))
+              }
+            })
+          } catch {}
+
+          await clearKimiOriginData()
+          // Force Google's account picker so users with one saved Gmail can still switch / add accounts.
+          authSession.webRequest.onBeforeRequest(googleOauthFilter, (details, cb) => {
+            try {
+              if (details.resourceType !== 'mainFrame' && details.resourceType !== 'subFrame') {
+                cb({})
+                return
+              }
+              const u = new URL(details.url)
+              if (u.hostname !== 'accounts.google.com' || !/^\/o\/oauth2\/(?:v\d+\/)?auth\/?$/i.test(u.pathname)) {
+                cb({})
+                return
+              }
+              const current = (u.searchParams.get('prompt') || '').trim()
+              const parts = current ? current.split(/\s+/).filter((p) => p && p.toLowerCase() !== 'none') : []
+              if (parts.some((p) => p.toLowerCase() === 'select_account')) {
+                cb({})
+                return
+              }
+              parts.push('select_account')
+              u.searchParams.set('prompt', parts.join(' '))
+              cb({ redirectURL: u.toString() })
+            } catch {
+              cb({})
+            }
+          })
+          pollTimer = setInterval(() => { void tryCapture() }, 900)
+          await authWin.loadURL('https://www.kimi.ai/')
+        } catch (e) {
+          fail(e instanceof Error ? e : new Error(String(e)))
+        }
+      })()
+    })
+  })
+  h('cookies:export', () => {
+    const dump = cookies.exportBackup()
+    if (!dump.total_accounts) return { path: null, total: 0 }
+    const day = new Date().toISOString().slice(0, 10)
+    return saveAs('Export stacked accounts', `sunless-cookies-${day}.json`, 'json', JSON.stringify(dump, null, 2))
+      .then((path) => ({ path, total: dump.total_accounts }))
+  })
+  h('cookies:import', async () => {
+    if (!win) return null
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Import accounts backup',
+      filters: [{ name: 'Sunless backup', extensions: ['json'] }],
+      properties: ['openFile'],
+    })
+    if (r.canceled || !r.filePaths[0]) return null
+    const res = cookies.importBackup(readFileSync(r.filePaths[0], 'utf8'))
+    gateway?.invalidate()
+    void engine?.refresh()
+    return res
+  })
+
+  // Access Gateway & Tunnels
+  h('access:status', () => accessTunnel.status())
+  h('access:refresh', async () => {
+    const cur = await accessTunnel.status()
+    if (cur.state === 'online') {
+      await gateway.start(cur.port || accessTunnel.getPort())
+    }
+    return accessTunnel.refresh()
+  })
+  h('access:provider', (provider: AccessProvider) => accessTunnel.setProvider(provider))
+  h('access:start', async (port?: number) => {
+    const targetPort = port ?? accessTunnel.getPort()
+    await gateway.start(targetPort)
+    const next = await accessTunnel.start(port)
+    if (next.state === 'needs_login' && next.authUrl) void shell.openExternal(next.authUrl)
+    return next
+  })
+  h('access:login', async () => {
+    const next = await accessTunnel.login()
+    if (next.authUrl) void shell.openExternal(next.authUrl)
+    return next
+  })
+  h('access:stop', () => accessTunnel.stop())
+  h('access:install', async () => {
+    const next = await accessTunnel.install()
+    if (!next.installed && next.authUrl) void shell.openExternal(next.authUrl)
+    return next
+  })
+  h('access:open', (url?: string) => {
+    const safe = typeof url === 'string' && /^https:\/\/(login\.tailscale\.com|tailscale\.com|developers\.cloudflare\.com)\//i.test(url)
+      ? url
+      : accessTunnel.getProvider() === 'tailscale'
+        ? 'https://tailscale.com/kb/1223/funnel'
+        : 'https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/do-more-with-tunnels/trycloudflare/'
+    return shell.openExternal(safe)
+  })
+
+  // Updates, notices, diagnostics, packs, skills, search
+  h('update', () => updates?.state)
+  h('update:check', () => updates?.check())
+  h('update:install', () => updates?.install())
+  h('update:download', () => updates?.download())
+  h('notices', () => updates?.shown() ?? [])
+  h('notice:dismiss', (id: string) => updates?.dismiss(String(id)))
+  h('report:diagnostics', () => diagnostics(engine.agents))
+  h('report:send', (r: Report) => send(r, store.dir, Object.values(store.keys())))
+  h('error:log', (message: string) => logError('window', String(message).slice(0, 4000)))
+  h('packs', () => packs())
+  h('packs:import', async () => {
+    if (!win) return null
+    const r = await dialog.showOpenDialog(win, { title: 'Import a pack', filters: [{ name: 'Sunless pack', extensions: ['json'] }], properties: ['openFile'] })
+    if (r.canceled) return null
+    return importPack(r.filePaths[0], join(store.dir, 'packs'))
+  })
+  h('packs:link', (url: string) => fetchPack(url, join(store.dir, 'packs')))
+  h('packs:remove', (id: string) => removePack(id, join(store.dir, 'packs')))
+  h('packs:export', (id: string) => {
+    const p = packs().find((x) => x.id === id)
+    return p ? saveAs('Share a pack', `${p.id}.json`, 'json', packJson(p)) : null
+  })
+  h('skills', () => store.skills)
+  h('skills:export', (id: string) => {
+    const s = store.skills.find((x) => x.id === id)
+    return s ? saveAs('Share a skill', `${slug(s.name)}.skill.json`, 'json', JSON.stringify({ kind: 'sunless-skill', ...s, from: undefined }, null, 2)) : null
+  })
+  h('skills:import', async () => {
+    if (!win) return null
+    const r = await dialog.showOpenDialog(win, { title: 'Import a skill', filters: [{ name: 'Sunless skill', extensions: ['json'] }], properties: ['openFile'] })
+    if (r.canceled) return null
+    const s = JSON.parse(readFileSync(r.filePaths[0], 'utf8')) as Partial<Skill>
+    if (typeof s.name !== 'string' || typeof s.brief !== 'string' || !Array.isArray(s.steps)) throw new Error('That file is not a Sunless skill')
+    const skill: Skill = { id: randomUUID().slice(0, 12), name: s.name.slice(0, 80), brief: s.brief, steps: s.steps.filter((x) => typeof x === 'string').slice(0, 20), crew: ['kimi'], pack: s.pack, from: '', created: Date.now() }
+    store.skills = [skill, ...store.skills]
+    store.saveSkills()
+    emit('skills', store.skills)
+    return skill
+  })
+  h('skills:remove', (id: string) => {
+    store.skills = store.skills.filter((s) => s.id !== id)
+    store.saveSkills()
+    emit('skills', store.skills)
+    return store.skills
+  })
+  h('search', (q: string) => engine.search(q))
+
+  // ---- Orbit (Character Hub, SillyTavern Cards, Proxy Unmask & Dedicated RP Chat) ----
+  const runOrbitTurn = async (sessionId: string, modelOverride?: string, retryTargetMsgId?: string) => {
+    let data = orbitStore.getSession(sessionId)
+    if (data?.session.upstreamChatId && (!data.session.messagesHydrated || data.messages.length === 0)) {
+      data = (await orbitClient.hydrateSessionUpstream(sessionId).catch(() => null)) ?? data
+    }
+    if (!data) throw new Error('Orbit chat session not found')
+    const { session, messages } = data
+    const card = (await orbitClient.fetchBotDetails(session.botId)) ?? orbitStore.getCard(session.botId)
+    if (!card) throw new Error('Character card not found')
+
+    orbitChatRuns.get(sessionId)?.abort()
+    const ac = new AbortController()
+    orbitChatRuns.set(sessionId, ac)
+    const runAuthGen = orbitClient.getAuthGeneration()
+
+    const personas = orbitStore.listPersonas()
+    const persona = personas.items.find((p) => p.id === session.personaId) ?? orbitStore.getActivePersona()
+    const retryIdx = retryTargetMsgId ? messages.findIndex((m) => m.id === retryTargetMsgId) : -1
+    const promptHistory = retryIdx >= 0 ? messages.slice(0, retryIdx) : messages
+    const { system, turns } = buildOrbitChatTurns(card, persona, promptHistory, session.settings)
+    const targetModel = (modelOverride || session.settings.model || '').trim() || 'default'
+
+    const msgId = retryTargetMsgId || `msg_${Date.now().toString(36)}_${randomUUID().slice(0, 4)}`
+    let accumulated = ''
+    let reasoning = ''
+    let lastEmit = 0
+
+    try {
+      const result = await gateway.complete({
+        model: targetModel,
+        system,
+        turns,
+        signal: ac.signal,
+        onDelta: (delta, kind = 'content') => {
+          if (kind === 'reasoning') reasoning += delta
+          else accumulated += delta
+          const now = Date.now()
+          if (now - lastEmit >= 24) {
+            lastEmit = now
+            emit('orbit:chat', { sessionId, messageId: msgId, kind: 'delta', delta, content: accumulated, reasoning })
+          }
+        },
+      })
+
+      if (orbitClient.getAuthGeneration() !== runAuthGen) return null
+      const latest = orbitStore.getSession(sessionId)?.messages ?? messages
+      const existingTarget = retryTargetMsgId ? latest.find((m) => m.id === retryTargetMsgId) : undefined
+
+      if (existingTarget) {
+        if (existingTarget.upstreamMessageId) {
+          await orbitClient.setChatMessageMainUpstream(session, existingTarget.upstreamMessageId, false).catch(() => {})
+        }
+        const swipeId = `sw_${Date.now().toString(36)}_${randomUUID().slice(0, 4)}`
+        const draftSwipeMsg: OrbitChatMessage = {
+          id: swipeId,
+          role: 'assistant',
+          author: card.chatName || card.name,
+          avatar: card.avatar,
+          content: accumulated.trim() || '...',
+          ...(reasoning.trim() ? { reasoning: reasoning.trim() } : {}),
+          timestamp: Date.now(),
+        }
+        const syncedSwipe = await orbitClient.pushChatMessageUpstream(session, draftSwipeMsg).catch(() => draftSwipeMsg)
+        if (orbitClient.getAuthGeneration() !== runAuthGen) return null
+        const updatedBotMsg = appendMessageSwipe(existingTarget, {
+          id: syncedSwipe.id,
+          ...(syncedSwipe.upstreamMessageId ? { upstreamMessageId: syncedSwipe.upstreamMessageId } : {}),
+          content: syncedSwipe.content,
+          ...(syncedSwipe.reasoning ? { reasoning: syncedSwipe.reasoning } : {}),
+          timestamp: syncedSwipe.timestamp,
+        })
+        const nextMsgs = latest.map((m) => (m.id === updatedBotMsg.id ? updatedBotMsg : m))
+        orbitStore.saveSession(session, nextMsgs)
+        emit('orbit:chat', { sessionId, messageId: updatedBotMsg.id, kind: 'done', message: updatedBotMsg, model: result.model })
+        return updatedBotMsg
+      }
+
+      const draftBotMsg: OrbitChatMessage = {
+        id: msgId,
+        role: 'assistant',
+        author: card.chatName || card.name,
+        avatar: card.avatar,
+        content: accumulated.trim() || '...',
+        ...(reasoning.trim() ? { reasoning: reasoning.trim() } : {}),
+        timestamp: Date.now(),
+      }
+      const syncedBotMsg = await orbitClient.pushChatMessageUpstream(session, draftBotMsg).catch(() => draftBotMsg)
+      if (orbitClient.getAuthGeneration() !== runAuthGen) return null
+      const nextMsgs = [...latest, syncedBotMsg]
+      orbitStore.saveSession(session, nextMsgs)
+      emit('orbit:chat', { sessionId, messageId: msgId, kind: 'done', message: syncedBotMsg, model: result.model })
+      return syncedBotMsg
+    } catch (err) {
+      const msg = ac.signal.aborted ? 'Stopped' : err instanceof Error ? err.message : String(err)
+      emit('orbit:chat', { sessionId, messageId: msgId, kind: 'error', error: msg, content: accumulated })
+      if (!ac.signal.aborted) throw err
+      return null
+    } finally {
+      if (orbitChatRuns.get(sessionId) === ac) orbitChatRuns.delete(sessionId)
+    }
+  }
+
+  const abortAllOrbitChatRuns = () => {
+    for (const ac of orbitChatRuns.values()) {
+      try { ac.abort() } catch {}
+    }
+    orbitChatRuns.clear()
+  }
+
+  const clearJanitorBrowserSession = async () => {
+    try {
+      const authSession = session.fromPartition(AUTH_PARTITION)
+      // Only clear JanitorAI origins/cookies so saved Google/OAuth accounts stay remembered
+      const janitorOrigins = [
+        'https://janitorai.com',
+        'https://www.janitorai.com',
+        'https://jani.com',
+        'https://www.jani.com',
+      ]
+      for (const origin of janitorOrigins) {
+        await authSession.clearStorageData({ origin, storages: ['cookies', 'localstorage'] }).catch(() => {})
+      }
+      const allCookies = await authSession.cookies.get({})
+      for (const c of allCookies) {
+        const domain = (c.domain || '').replace(/^\./, '').toLowerCase()
+        if (domain === 'janitorai.com' || domain.endsWith('.janitorai.com') || domain === 'jani.com' || domain.endsWith('.jani.com')) {
+          const scheme = c.secure ? 'https' : 'http'
+          const cookieUrl = `${scheme}://${domain}${c.path || '/'}`
+          await authSession.cookies.remove(cookieUrl, c.name).catch(() => {})
+        }
+      }
+    } catch {}
+  }
+
+  let orbitAccountSwitchInFlight = false
+  let orbitAuthWin: BrowserWindow | null = null
+  const startOrbitBrowserLogin = async (opts?: {
+    freshAccount?: boolean
+  }): Promise<{ ok: boolean; status: ReturnType<OrbitClient['getAccountStatus']>; accounts?: ReturnType<OrbitClient['listSavedAccounts']>; canceled?: boolean; error?: string }> => {
+    if (orbitAuthWin && !orbitAuthWin.isDestroyed()) {
+      orbitAuthWin.focus()
+      return { ok: false, status: orbitClient.getAccountStatus(), error: 'Sign-in window is already open.' }
+    }
+    if (orbitAccountSwitchInFlight) {
+      return { ok: false, status: orbitClient.getAccountStatus(), error: 'An account switch is already in progress.' }
+    }
+    if (opts?.freshAccount) {
+      await clearJanitorBrowserSession()
+    }
+
+    return new Promise((resolve) => {
+      const authPartition = AUTH_PARTITION
+      const authSession = session.fromPartition(authPartition)
+      let settled = false
+      let captured = false
+      let probing = false
+      let timer: NodeJS.Timeout | null = null
+
+      const closeAuthWindow = () => {
+        if (timer) {
+          clearInterval(timer)
+          timer = null
+        }
+        try {
+          if (orbitAuthWin && !orbitAuthWin.isDestroyed()) orbitAuthWin.close()
+        } catch {}
+        orbitAuthWin = null
+      }
+
+      const finish = (payload: { ok: boolean; status: ReturnType<OrbitClient['getAccountStatus']>; accounts?: ReturnType<OrbitClient['listSavedAccounts']>; canceled?: boolean; error?: string }) => {
+        if (settled) return
+        settled = true
+        closeAuthWindow()
+        resolve(payload)
+      }
+
+      const authWin = new BrowserWindow({
+        parent: win ?? undefined,
+        width: 480,
+        height: 740,
+        minWidth: 400,
+        minHeight: 560,
+        show: true,
+        backgroundColor: '#080807',
+        title: 'Sign in with JanitorAI',
+        autoHideMenuBar: true,
+        webPreferences: {
+          partition: authPartition,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      })
+      orbitAuthWin = authWin
+
+      // Strip Electron token so Google/Discord OAuth flows render natively in the in-app window
+      const ua = authWin.webContents.getUserAgent().replace(/\sElectron\/[^\s]+/g, '')
+      authWin.webContents.setUserAgent(ua)
+
+      const extractFromAuthWindow = async (): Promise<string | null> => {
+        if (settled || authWin.isDestroyed()) return null
+        const url = authWin.webContents.getURL()
+        if (!/^https:\/\/(?:[\w-]+\.)?(?:jani\.com|janitorai\.com)\b/i.test(url)) return null
+
+        try {
+          const fromStorage = (await authWin.webContents.executeJavaScript(ORBIT_INPAGE_SESSION_PROBE, true)) as string | null
+          if (fromStorage) return fromStorage
+        } catch {}
+
+        try {
+          const allCookies = await authSession.cookies.get({ url })
+          const chunks = allCookies
+            .filter((c) => /auth-token/i.test(c.name) && !/verifier|flow/i.test(c.name))
+            .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+          if (chunks.length) {
+            let raw = decodeURIComponent(chunks.map((c) => c.value).join(''))
+            if (raw.startsWith('base64-')) {
+              raw = Buffer.from(raw.slice(7).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')
+            }
+            if (raw) return raw
+          }
+        } catch {}
+        return null
+      }
+
+      const tryCapture = async () => {
+        if (settled || captured || probing || authWin.isDestroyed()) return
+        probing = true
+        try {
+          const raw = await extractFromAuthWindow()
+          if (!raw) return
+          const parsed = parseJanitorSessionInput(raw)
+          if (!parsed?.accessToken) return
+          // Avoid picking up an already-expired leftover token; wait for Supabase/user to mint a valid one
+          if (typeof parsed.expiresAt === 'number' && parsed.expiresAt <= Date.now() + 60_000) return
+
+          // Immediately close the heavy JanitorAI popup window before starting vault sync
+          captured = true
+          closeAuthWindow()
+          abortAllOrbitChatRuns()
+          emit('orbit:login:progress', { active: true, reset: true, label: 'Connecting JanitorAI session…', progress: 5 })
+
+          const res = await orbitClient.connectAccount(raw, 'in-app-browser', (step) => {
+            emit('orbit:login:progress', { active: true, ...step })
+          })
+          if (res.ok) {
+            emit('orbit:login:progress', { active: true, label: 'Opening Orbit…', progress: 100 })
+            finish({ ok: true, status: res.status, accounts: orbitClient.listSavedAccounts() })
+          } else {
+            emit('orbit:login:progress', { active: false, label: '', progress: 0 })
+            finish({ ok: false, status: res.status, accounts: orbitClient.listSavedAccounts(), error: res.error })
+          }
+        } finally {
+          probing = false
+        }
+      }
+
+      authWin.webContents.on('did-finish-load', () => { void tryCapture() })
+      authWin.webContents.on('did-navigate', () => { void tryCapture() })
+      authWin.webContents.on('did-navigate-in-page', () => { void tryCapture() })
+      timer = setInterval(() => { void tryCapture() }, 900)
+
+      authWin.on('closed', () => {
+        if (!captured) {
+          finish({ ok: false, canceled: true, status: orbitClient.getAccountStatus() })
+        }
+      })
+
+      void authWin.loadURL(`${JANI_WEB_URL}/login`).catch(() => authWin.loadURL(JANI_WEB_URL).catch(() => {}))
+    })
+  }
+
+  h('orbit:info', async () => ({
+    proxyUrl: `http://127.0.0.1:${accessTunnel.getPort()}/v1`,
+    proxyModels: [...ORBIT_PROXY_MODELS],
+    extractionScript: ORBIT_EXTRACTION_SCRIPT,
+    interceptCount: orbitStore.listIntercepts(100).length,
+    account: await orbitClient.getFreshAccountStatus(),
+    accounts: orbitClient.listSavedAccounts(),
+  }))
+  h('orbit:models', () => gateway.listConnectedModels())
+  h('orbit:search', (params?: OrbitSearchParams) => orbitClient.searchCards(params))
+  h('orbit:resolve', (q: string) => orbitClient.resolveQuery(String(q ?? '')))
+  h('orbit:bot', (botId: string) => orbitClient.fetchBotDetails(String(botId ?? '')))
+  h('orbit:bot:scripts', (botId: string, isOwner?: boolean) => orbitClient.fetchBotScripts(String(botId ?? ''), Boolean(isOwner)))
+  h('orbit:bot:reviews', (botId: string, page?: number, size?: number, sortBy?: 'likes' | 'latest' | 'oldest') =>
+    orbitClient.fetchBotReviews(String(botId ?? ''), page, size, sortBy),
+  )
+  h('orbit:review:replies', (reviewId: string) => orbitClient.fetchReviewReplies(String(reviewId ?? '')))
+  h('orbit:review:create', (botId: string, content: string) => orbitClient.createBotReview(String(botId ?? ''), String(content ?? '')))
+  h('orbit:review:reply', (reviewId: string, content: string) => orbitClient.createReviewReply(String(reviewId ?? ''), String(content ?? '')))
+  h('orbit:review:like', (kind: 'review' | 'comment', targetId: string) =>
+    orbitClient.toggleReviewLike(kind === 'comment' ? 'comment' : 'review', String(targetId ?? '')),
+  )
+  const ensureOrbitAccessOnline = async () => {
+    if (accessTunnel.getProvider() !== 'tailscale') {
+      await accessTunnel.setProvider('tailscale').catch(() => {})
+    }
+    const st = await accessTunnel.status()
+    if (st.state === 'online') return { action: 'already_online' as const, status: st }
+    if (st.installed && st.loggedIn) {
+      await gateway.start(accessTunnel.getPort())
+      const next = await accessTunnel.start()
+      return { action: next.state === 'online' ? ('started' as const) : ('needs_setup' as const), status: next }
+    }
+    return { action: 'needs_setup' as const, status: st }
+  }
+
+  h('orbit:access:ensure', () => ensureOrbitAccessOnline())
+  h('orbit:bot:unmask', async (botId: string) => {
+    let proxyEndpointUrl: string | undefined
+    try {
+      const { status: st } = await ensureOrbitAccessOnline()
+      if (st.state === 'online' && st.endpointUrl) {
+        proxyEndpointUrl = st.endpointUrl
+      }
+    } catch {}
+    return orbitClient.triggerUnmask(String(botId ?? ''), { proxyEndpointUrl })
+  })
+  h('orbit:bot:import', (botId: string, patch: { personality?: string; scenario?: string; firstMessage?: string }) =>
+    orbitClient.importManualDefinition(String(botId ?? ''), patch ?? {}),
+  )
+
+  h('orbit:bio:list', () => orbitStore.listBioProjects())
+  h('orbit:bio:save', (project: any) => orbitStore.saveBioProject(project))
+  h('orbit:bio:delete', (id: string) => orbitStore.deleteBioProject(String(id ?? '')))
+  h('orbit:bio:save-asset', (opts: { filePath?: string; name?: string; mime?: string; base64?: string }) => saveBioAssetLocal(opts))
+  h('orbit:bio:worker-cmd-reply', (reqId: string, result: Record<string, unknown>) => {
+    const pending = bioPendingCmds.get(String(reqId || ''))
+    if (!pending) return false
+    clearTimeout(pending.timer)
+    bioPendingCmds.delete(String(reqId || ''))
+    pending.resolve(result && typeof result === 'object' ? result : { ok: false, error: 'Empty Bio Editor reply.' })
+    return true
+  })
+  h('orbit:bio:export-png', async (opts: { filename?: string; dataUrl?: string }) => {
+    const rawUrl = String(opts?.dataUrl ?? '')
+    const base64 = rawUrl.includes(',') ? rawUrl.slice(rawUrl.indexOf(',') + 1) : rawUrl
+    if (!base64) return { ok: false, error: 'Empty image payload.' }
+    const defaultName = (String(opts?.filename ?? 'bio-frame').replace(/[^a-zA-Z0-9._-]+/g, '-') || 'bio-frame') + '.png'
+    const dialogOpts = {
+      title: 'Export PNG',
+      defaultPath: join(app.getPath('downloads'), defaultName),
+      filters: [{ name: 'PNG Image', extensions: ['png'] }],
+    }
+    const res = win ? await dialog.showSaveDialog(win, dialogOpts) : await dialog.showSaveDialog(dialogOpts)
+    if (res.canceled || !res.filePath) return { ok: false, canceled: true }
+    writeFileSync(res.filePath, Buffer.from(base64, 'base64'))
+    return { ok: true, filePath: res.filePath }
+  })
+  h('orbit:bot:exportJson', async (botId: string) => {
+    const out = await orbitClient.exportCardJson(String(botId ?? ''))
+    if (!out) return null
+    return saveAs('Export Character Card JSON', out.filename, 'json', out.content)
+  })
+  h('orbit:bot:exportPng', async (botId: string) => {
+    const out = await orbitClient.exportCardPng(String(botId ?? ''))
+    if (!out) return null
+    return saveAs('Export SillyTavern Character Card PNG', out.filename, 'png', out.bytes)
+  })
+  h('orbit:characters:exportAllPng', async (opts?: { dir?: string }) => {
+    const cards = orbitStore.listMyCards('')
+    if (cards.length === 0) {
+      return { ok: true, total: 0, saved: 0, failed: 0, errors: [] as Array<{ id: string; name: string; error: string }> }
+    }
+    let dir = typeof opts?.dir === 'string' ? opts.dir.trim() : ''
+    if (!dir) {
+      const dialogOpts = {
+        title: 'Choose folder for ST character cards',
+        defaultPath: app.getPath('downloads'),
+        properties: ['openDirectory', 'createDirectory'] as Array<'openDirectory' | 'createDirectory'>,
+      }
+      const picked = win ? await dialog.showOpenDialog(win, dialogOpts) : await dialog.showOpenDialog(dialogOpts)
+      if (picked.canceled || !picked.filePaths[0]) {
+        return { ok: false, canceled: true, total: cards.length, saved: 0, failed: 0, errors: [] }
+      }
+      dir = picked.filePaths[0]
+    }
+    mkdirSync(dir, { recursive: true })
+
+    const usedNames = new Set<string>()
+    const errors: Array<{ id: string; name: string; error: string }> = []
+    let saved = 0
+    let failed = 0
+    let totalIntros = 0
+
+    for (let i = 0; i < cards.length; i++) {
+      const card = cards[i]
+      emit('orbit:characters:exportProgress', {
+        done: i,
+        total: cards.length,
+        saved,
+        failed,
+        currentName: card.name || card.id,
+      })
+      try {
+        const out = await orbitClient.exportCardPng(card.id)
+        if (!out) {
+          failed++
+          errors.push({ id: card.id, name: card.name || card.id, error: 'Card not found' })
+        } else {
+          const base = (out.filename.replace(/\.png$/i, '') || card.id).replace(/[^a-z0-9-_]+/gi, '_').slice(0, 64) || card.id
+          let candidate = `${base}.png`
+          let n = 2
+          while (usedNames.has(candidate.toLowerCase())) {
+            candidate = `${base}_${n}.png`
+            n++
+          }
+          usedNames.add(candidate.toLowerCase())
+          writeFileSync(join(dir, candidate), out.bytes)
+          saved++
+          totalIntros += out.intros
+        }
+      } catch (e) {
+        failed++
+        errors.push({ id: card.id, name: card.name || card.id, error: e instanceof Error ? e.message : String(e) })
+      }
+      if (i < cards.length - 1) {
+        await new Promise((r) => setTimeout(r, 120))
+      }
+    }
+
+    emit('orbit:characters:exportProgress', {
+      done: cards.length,
+      total: cards.length,
+      saved,
+      failed,
+      currentName: '',
+    })
+
+    return { ok: failed === 0, dir, total: cards.length, saved, failed, totalIntros, errors }
+  })
+  h('orbit:creator', (creatorId: string) => orbitClient.fetchCreatorProfile(String(creatorId ?? '')))
+  h('orbit:creator:bots', (creatorId: string, page?: number, limit?: number, sort?: string) =>
+    orbitClient.fetchCreatorBots(String(creatorId ?? ''), page, limit, sort),
+  )
+  h('orbit:library', (q?: string) => orbitStore.listSavedCards(q ?? ''))
+  h('orbit:library:sync', () => orbitClient.syncFavorites())
+  h('orbit:library:folders', () => orbitStore.listLibraryFolders())
+  h('orbit:library:folder:create', (name: string) => orbitStore.createLibraryFolder(String(name ?? '')))
+  h('orbit:library:folder:rename', (folderId: string, name: string) =>
+    orbitStore.renameLibraryFolder(String(folderId ?? ''), String(name ?? '')),
+  )
+  h('orbit:library:folder:delete', (folderId: string) => orbitStore.deleteLibraryFolder(String(folderId ?? '')))
+  h('orbit:library:folder:toggleBot', (folderId: string, botId: string) =>
+    orbitStore.toggleBotInLibraryFolder(String(folderId ?? ''), String(botId ?? '')),
+  )
+  h('orbit:characters', (q?: string) => orbitStore.listMyCards(q ?? ''))
+  h('orbit:characters:sync', () => orbitClient.syncMyCharacters())
+  h('orbit:character:delete', (botId: string) => orbitClient.deleteMyCharacterUpstream(String(botId ?? '')))
+  h('orbit:tags', () => orbitClient.listOfficialTags())
+  h('orbit:tags:suggest', (prefix: string) => orbitClient.suggestCustomTags(String(prefix ?? '')))
+  h('orbit:character:draft:get', () => orbitStore.getCharacterDraft())
+  h('orbit:character:draft:save', (draft: OrbitCharacterDraft) => orbitStore.saveCharacterDraft(draft))
+  h('orbit:character:draft:clear', () => orbitStore.clearCharacterDraft())
+  h('orbit:character:uploadImage', (payload: { base64: string; filename: string; mimeType: string }) =>
+    orbitClient.uploadBotImage(payload),
+  )
+  h('orbit:webp:defaultDir', () => app.getPath('downloads'))
+  h('orbit:webp:pickDir', async (currentDir?: string) => {
+    if (!win) return null
+    const fallback = app.getPath('downloads')
+    const base = typeof currentDir === 'string' && currentDir.trim() && existsSync(currentDir.trim()) ? currentDir.trim() : fallback
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Choose WebP output folder',
+      defaultPath: base,
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    return r.canceled ? null : r.filePaths[0]
+  })
+  h(
+    'orbit:webp:convert',
+    (req: { jobId?: string; inputPath?: string; inputBase64?: string; inputName?: string; outputDir?: string }) =>
+      convertVideoToWebp(
+        {
+          jobId: String(req?.jobId ?? ''),
+          inputPath: typeof req?.inputPath === 'string' ? req.inputPath : undefined,
+          inputBase64: typeof req?.inputBase64 === 'string' ? req.inputBase64 : undefined,
+          inputName: typeof req?.inputName === 'string' ? req.inputName : undefined,
+          outputDir: String(req?.outputDir || app.getPath('downloads')),
+        },
+        (progress) => emit('orbit:webp:progress', progress),
+      ),
+  )
+  h('orbit:webp:cancel', (jobId: string) => cancelWebpJob(String(jobId ?? '')))
+  h('orbit:webp:reveal', (filePath: string) => {
+    const clean = String(filePath ?? '').trim()
+    if (!clean || !existsSync(clean)) return 'missing'
+    shell.showItemInFolder(clean)
+    return 'ok'
+  })
+  h('orbit:strip:save', (req: { base64?: string; filename?: string; ext?: string; outputDir?: string }) =>
+    saveBase64FileToDir({
+      base64: String(req?.base64 ?? ''),
+      filename: String(req?.filename ?? 'strip'),
+      ext: String(req?.ext ?? '.png'),
+      outputDir: String(req?.outputDir || app.getPath('downloads')),
+    }),
+  )
+  h('orbit:bio:uploadMedia', (req: { base64?: string; filename?: string; mimeType?: string }) =>
+    orbitClient.uploadBioMediaFile({
+      base64: String(req?.base64 ?? ''),
+      filename: String(req?.filename ?? 'strip.webp'),
+      mimeType: String(req?.mimeType ?? 'image/webp'),
+      folderId: null,
+    }),
+  )
+  h('orbit:character:parsePng', (base64: string) => orbitClient.parseCharacterPngBase64(String(base64 ?? '')))
+  h('orbit:character:create', (input: Omit<OrbitCharacterDraft, 'updatedAt'>) =>
+    createOrbitCharacterWithTurnstile(input),
+  )
+  h('orbit:character:edit:get', () => orbitStore.getEditCharacterSession())
+  h('orbit:character:edit:save', (session: OrbitEditCharacterSession) => orbitStore.saveEditCharacterSession(session))
+  h('orbit:character:edit:clear', () => orbitStore.clearEditCharacterSession())
+  h('orbit:character:edit:load', (botId: string) => orbitClient.fetchCharacterForEditUpstream(String(botId ?? '')))
+  h(
+    'orbit:character:update',
+    (botId: string, input: Omit<OrbitCharacterDraft, 'updatedAt'>, notifyFollowers?: boolean) =>
+      updateOrbitCharacterWithTurnstile(String(botId ?? ''), input, Boolean(notifyFollowers)),
+  )
+  h('orbit:character:settings', (botId: string, patch: OrbitCharacterSettingsPatch) =>
+    orbitClient.updateCharacterSettingsUpstream(String(botId ?? ''), patch ?? {}),
+  )
+  h('orbit:soundcloud:resolve', (input: string) => resolveSoundCloudTrack(String(input ?? '')))
+  h('orbit:soundcloud:audio', (opts: { streamUrl: string; trackAuthorization?: string; mimeType?: string }) =>
+    fetchSoundCloudAudio(opts ?? { streamUrl: '' }),
+  )
+  h('orbit:music:search', (query: string) => searchMusicCatalog(String(query ?? '')))
+  h('orbit:music:match', (meta: { title: string; artist: string; artworkUrl: string; durationMs: number; url?: string }) =>
+    matchMetadataToSoundCloud({
+      title: String(meta?.title ?? ''),
+      artist: String(meta?.artist ?? ''),
+      artworkUrl: String(meta?.artworkUrl ?? ''),
+      durationMs: Number(meta?.durationMs ?? 0),
+      url: String(meta?.url ?? ''),
+    }),
+  )
+  h('orbit:save', (botId: string, card?: OrbitCard) => orbitClient.saveFavoriteUpstream(String(botId ?? ''), card))
+  h('orbit:unsave', (botId: string) => orbitClient.removeFavoriteUpstream(String(botId ?? '')))
+  h('orbit:following', () => ({
+    ids: orbitStore.listFollowing(),
+    creators: orbitStore.getCreatorsBatch(orbitStore.listFollowing()),
+  }))
+  h('orbit:following:feed', (opts?: number | { page?: number; pageSize?: number; forceRefresh?: boolean }) =>
+    orbitClient.fetchFollowingFeed(opts),
+  )
+  h('orbit:follow', (creatorId: string, creator?: OrbitCreator) => orbitClient.followCreatorUpstream(String(creatorId ?? ''), creator))
+  h('orbit:unfollow', (creatorId: string) => orbitClient.unfollowCreatorUpstream(String(creatorId ?? '')))
+  h('orbit:block:status', (creatorId: string) => orbitClient.getCreatorBlockStatus(String(creatorId ?? '')))
+  h('orbit:block:set', (creatorId: string, blocked: boolean) =>
+    orbitClient.setCreatorBlocked(String(creatorId ?? ''), Boolean(blocked)),
+  )
+  h('orbit:leaderboard', (params?: Record<string, unknown>) => fetchDatacatRanking(params as any))
+  h('orbit:leaderboard:rank', (params?: Record<string, unknown>) => findDatacatCreatorRank(params as any))
+
+  h('orbit:chats:folders', () => orbitClient.listChatFolders())
+  h('orbit:chats:folder:create', (name: string) => orbitClient.createChatFolder(String(name ?? '')))
+  h('orbit:chats:folder:rename', (folderId: string, name: string) =>
+    orbitClient.renameChatFolder(String(folderId ?? ''), String(name ?? '')),
+  )
+  h('orbit:chats:folder:delete', (folderId: string) => orbitClient.deleteChatFolder(String(folderId ?? '')))
+  h('orbit:chats:folder:items', (folderId: string, page?: number, pageSize?: number) =>
+    orbitClient.listChatFolderItems(String(folderId ?? ''), page, pageSize),
+  )
+  h('orbit:chats:folder:addChats', (folderId: string, chatIds: number[]) =>
+    orbitClient.addChatsToFolder(String(folderId ?? ''), Array.isArray(chatIds) ? chatIds : []),
+  )
+  h('orbit:chats:folder:removeChat', (folderId: string, chatId: number) =>
+    orbitClient.removeChatFromFolder(String(folderId ?? ''), Number(chatId)),
+  )
+  h('orbit:datacat:pullCard', async (botId: string) => {
+    const cleanId = String(botId ?? '').trim().toLowerCase()
+    if (!cleanId) return { ok: false, error: 'Missing character ID' }
+
+    const existing = orbitStore.getCard(cleanId)
+    const sessionFallback = !existing?.avatar || !existing?.name
+      ? orbitStore.listSessions().find((s) => String(s.botId || '').toLowerCase() === cleanId)
+      : undefined
+    let creatorId = existing?.creatorId || ''
+    let metaName = ''
+    let metaCreatorName = ''
+    let metaDesc = ''
+
+    if (!creatorId) {
+      const meta = await fetchDatacatCharacterMeta(cleanId)
+      if (!meta.ok) return meta
+      creatorId = meta.creatorId
+      metaName = meta.name
+      metaCreatorName = meta.creatorName
+      metaDesc = meta.description
+    }
+
+    const dl = await openDatacatDownloadPopup(win, {
+      botId: cleanId,
+      botName: existing?.name || metaName || undefined,
+      creatorId,
+    })
+    if (!dl.ok) return dl
+
+    let raw: Record<string, any> | null = null
+    const lowerName = dl.filename.toLowerCase()
+    if (lowerName.endsWith('.png')) {
+      const b64 = extractPngTextChunk(dl.bytes, 'ccv3') || extractPngTextChunk(dl.bytes, 'chara')
+      if (!b64) return { ok: false, error: 'Downloaded PNG does not contain character card data.' }
+      try {
+        raw = JSON.parse(Buffer.from(b64.trim(), 'base64').toString('utf8')) as Record<string, any>
+      } catch {
+        return { ok: false, error: 'Could not decode character card metadata from PNG.' }
+      }
+    } else {
+      try {
+        raw = JSON.parse(dl.bytes.toString('utf8')) as Record<string, any>
+      } catch {
+        return { ok: false, error: 'Downloaded file is not valid JSON or PNG card data.' }
+      }
+    }
+
+    const candidate =
+      raw && raw.data && typeof raw.data === 'object' && (raw.spec === 'chara_card_v2' || raw.spec === 'chara_card_v3')
+        ? raw
+        : raw && raw.card && typeof raw.card === 'object'
+          ? raw.card
+          : raw
+    const parsed = parseSillyTavernCardJson(candidate)
+    if (!parsed) {
+      return { ok: false, error: 'Downloaded file is not a recognized SillyTavern character card.' }
+    }
+    const d =
+      candidate &&
+      (candidate.spec === 'chara_card_v2' || candidate.spec === 'chara_card_v3') &&
+      candidate.data &&
+      typeof candidate.data === 'object'
+        ? (candidate.data as Record<string, any>)
+        : ((candidate ?? {}) as Record<string, any>)
+
+    const creatorUrl = String(d.creator ?? '').trim()
+    const creatorMatch = creatorUrl.match(/profiles\/([0-9a-f-]{36})/i)
+    const creatorNotes = String(d.creator_notes ?? '').trim()
+
+    // Datacat V2 cards place JanitorAI personality in data.description and bio HTML in data.creator_notes
+    const personality = parsed.personality || parsed.description || existing?.personality || ''
+    const description = existing?.description || metaDesc || (parsed.personality ? parsed.description : creatorNotes) || ''
+
+    const greetings: Array<{ title: string; text: string }> = []
+    const seen = new Set<string>()
+    for (const text of [parsed.first_message, ...parsed.alternate_greetings]) {
+      const clean = String(text ?? '').trim()
+      if (!clean || seen.has(clean)) continue
+      seen.add(clean)
+      greetings.push({ title: greetings.length === 0 ? 'Greeting 1 (Default)' : `Greeting ${greetings.length + 1}`, text: clean })
+    }
+    const firstMessage = greetings[0]?.text || existing?.firstMessage || ''
+
+    const nextCard: OrbitCard = {
+      id: cleanId,
+      name: existing?.name || sessionFallback?.botName || metaName || parsed.name || 'Unnamed Character',
+      chatName: existing?.chatName || (parsed.name && (existing?.name || metaName) && parsed.name !== (existing?.name || metaName) ? parsed.name : undefined),
+      avatar: existing?.avatar || sessionFallback?.botAvatar || '',
+      creatorId: existing?.creatorId || creatorId || creatorMatch?.[1]?.toLowerCase() || '',
+      creatorName:
+        existing?.creatorName && existing.creatorName !== 'Creator'
+          ? existing.creatorName
+          : metaCreatorName || (creatorMatch ? 'Creator' : String(d.creator || 'Creator')),
+      creatorAvatar: existing?.creatorAvatar || '',
+      category: existing?.category || parsed.tags[0] || 'General',
+      tags: existing?.tags?.length ? existing.tags : parsed.tags,
+      tokens: existing?.tokens || 0,
+      chats: existing?.chats || 0,
+      messages: existing?.messages || 0,
+      description,
+      personality,
+      scenario: parsed.scenario || existing?.scenario || '',
+      exampleDialogs: parsed.example_dialogs || existing?.exampleDialogs,
+      firstMessage,
+      greetings: greetings.length > 0 ? greetings : existing?.greetings || [],
+      isUnmasked: Boolean(personality),
+      definitionPrivate: false,
+      isNsfw: existing?.isNsfw ?? true,
+      isPublic: existing?.isPublic,
+      source: 'datacat',
+      createdAt: existing?.createdAt || '',
+      updatedAt: Date.now(),
+    }
+    const saved = orbitStore.saveCard(nextCard)
+    return { ok: true, bot: saved, intros: saved.greetings.length }
+  })
+  h('orbit:personas', () => orbitStore.listPersonas())
+  h('orbit:persona:save', (persona: Partial<OrbitPersona> & { name: string }) => orbitClient.savePersonaUpstream(persona))
+  h('orbit:persona:uploadImage', (payload: { base64: string; filename: string; mimeType: string }) => orbitClient.uploadPersonaImage(payload))
+  h('orbit:persona:activate', (id: string) => orbitStore.activatePersona(String(id ?? '')))
+  h('orbit:persona:delete', (id: string) => orbitClient.deletePersonaUpstream(String(id ?? '')))
+  h('orbit:persona:group:create', (name: string, color?: string, description?: string) =>
+    orbitClient.createPersonaGroupUpstream(String(name ?? ''), color, description),
+  )
+  h('orbit:persona:group:rename', (groupId: string, name: string, color?: string, description?: string) =>
+    orbitClient.renamePersonaGroupUpstream(String(groupId ?? ''), String(name ?? ''), color, description),
+  )
+  h('orbit:persona:group:delete', (groupId: string) => orbitClient.deletePersonaGroupUpstream(String(groupId ?? '')))
+  h('orbit:scripts:cached', () => orbitClient.getCachedScripts())
+  h('orbit:scripts:sync', async () => {
+    const res = await orbitClient.fetchMyScripts()
+    if (res.ok) emit('orbit:scripts', res.scripts)
+    return res
+  })
+  h('orbit:script:detail', async (id: string) => {
+    const res = await orbitClient.fetchScriptDetail(String(id ?? ''))
+    if (res.ok) emit('orbit:scripts', orbitClient.getCachedScripts())
+    return res
+  })
+  h('orbit:script:attach', async (scriptId: string, characterId: string) => {
+    const res = await orbitClient.attachScriptToCharacter(String(scriptId ?? ''), String(characterId ?? ''))
+    if (res.ok) emit('orbit:scripts', orbitClient.getCachedScripts())
+    return res
+  })
+  h('orbit:script:detach', async (scriptId: string, characterId: string) => {
+    const res = await orbitClient.detachScriptFromCharacter(String(scriptId ?? ''), String(characterId ?? ''))
+    if (res.ok) emit('orbit:scripts', orbitClient.getCachedScripts())
+    return res
+  })
+  h('orbit:script:set-characters', async (scriptId: string, characterIds: string[]) => {
+    const res = await orbitClient.setScriptCharacters(String(scriptId ?? ''), Array.isArray(characterIds) ? characterIds : [])
+    if (res.ok) emit('orbit:scripts', orbitClient.getCachedScripts())
+    return res
+  })
+  h('orbit:script:delete', async (scriptId: string) => {
+    const res = await orbitClient.deleteScript(String(scriptId ?? ''))
+    if (res.ok) emit('orbit:scripts', orbitClient.getCachedScripts())
+    return res
+  })
+  h('orbit:script:create', async (input: { title: string; type: 'lorebook' | 'script'; theme: string; description?: string; depth?: number; image?: string }) => {
+    const res = await orbitClient.createScript(input)
+    if (res.ok) emit('orbit:scripts', orbitClient.getCachedScripts())
+    return res
+  })
+  h('orbit:script:update', async (scriptId: string, patch: Record<string, unknown>) => {
+    const res = await orbitClient.updateScript(String(scriptId ?? ''), patch as any)
+    if (res.ok) emit('orbit:scripts', orbitClient.getCachedScripts())
+    return res
+  })
+  h('orbit:script:debug-run', (payload: ScriptDebugTurnInput) => runScriptDebugTurn(payload))
+  h('loregate:ani:search', (query: string, provider?: 'hianime' | 'hstream') =>
+    provider === 'hstream' ? searchHStream(String(query ?? '')) : searchHiAnime(String(query ?? '')),
+  )
+  h('loregate:ani:episodes', (animeId: string) => fetchHiAnimeEpisodes(String(animeId ?? '')))
+  h('loregate:ani:resolve', (payload: { animeId: string; epNo: string; epId?: string; mode?: 'sub' | 'dub'; quality?: string }) =>
+    resolveHiAnimeStream(payload),
+  )
+  h('loregate:comments', (payload: { animeTitle: string; epNo: string; page?: number; sort?: 'top' | 'newest' | 'oldest'; slug?: string }) =>
+    fetchReanimeComments(payload),
+  )
+  h('loregate:discover', (force?: boolean, adult?: boolean) => fetchLoregateDiscover(Boolean(force), Boolean(adult)))
+  h('loregate:anime:detail', (anilistId: number) => fetchLoregateAnimeDetail(Number(anilistId)))
+  h('loregate:anime:episodes-meta', (anilistId: number) => fetchLoregateEpisodeMeta(Number(anilistId)))
+  h('loregate:wiki:default-root', () => join(workspace(), 'Loregate'))
+  h('loregate:wiki:discover', (input: string) => discoverWikis(String(input ?? '')))
+  h('loregate:wiki:scan', (apiUrl: string, preset?: WikiPreset) => scanWikiIndex(String(apiUrl ?? ''), preset))
+  h('loregate:wiki:start', (payload: {
+    jobId: string
+    apiUrl: string
+    seriesName: string
+    outputRoot?: string
+    preset?: WikiPreset
+    selectedSections: string[]
+    includeImages?: boolean
+    includeNovel?: boolean
+    novelFrom?: number
+    novelTo?: number
+    includeSubtitles?: boolean
+    selectedAnimeIds?: string[]
+    includeManga?: boolean
+    mangaProvider?: MangaProvider
+    mangaIndexOnly?: boolean
+    mangaFrom?: number
+    mangaTo?: number
+    includePortraits?: boolean
+  }) => {
+    const outRoot = payload.outputRoot?.trim() || join(workspace(), 'Loregate')
+    void startWikiExtraction(
+      {
+        jobId: String(payload.jobId || `wiki_${Date.now()}`),
+        apiUrl: String(payload.apiUrl || ''),
+        seriesName: String(payload.seriesName || 'Series'),
+        outputRoot: outRoot,
+        preset: payload.preset,
+        selectedSections: Array.isArray(payload.selectedSections) ? payload.selectedSections : [],
+        includeImages: Boolean(payload.includeImages),
+        includeNovel: Boolean(payload.includeNovel),
+        novelFrom: payload.novelFrom,
+        novelTo: payload.novelTo,
+        includeSubtitles: Boolean(payload.includeSubtitles),
+        selectedAnimeIds: Array.isArray(payload.selectedAnimeIds) ? payload.selectedAnimeIds : undefined,
+        includeManga: Boolean(payload.includeManga),
+        mangaProvider: payload.mangaProvider,
+        mangaIndexOnly: Boolean(payload.mangaIndexOnly),
+        mangaFrom: payload.mangaFrom,
+        mangaTo: payload.mangaTo,
+        includePortraits: Boolean(payload.includePortraits),
+      },
+      (progress) => emit('loregate:wiki-progress', progress),
+    )
+    return { ok: true, outputRoot: outRoot }
+  })
+
+  const ensureWikiWorkerRoom = (
+    vaultPath: string,
+    preferredAgentId?: string,
+    opts?: { fresh?: boolean; labelSuffix?: string },
+  ): string => {
+    const manifestPath = join(vaultPath, 'manifest.json')
+    let manifest: Record<string, any> = {}
+    if (existsSync(manifestPath)) {
+      try {
+        manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) || {}
+      } catch {}
+    }
+    const seriesTitle = String(manifest.seriesName || vaultPath.split(/[\\/]/).pop() || 'Vault').trim()
+    const agentId = preferredAgentId || engine.agents.find((a) => a.ready)?.id || engine.agents[0]?.id || 'codex-oauth'
+    const existingId = typeof manifest.workerRoomId === 'string' ? manifest.workerRoomId : ''
+    if (!opts?.fresh && existingId && store.room(existingId)) {
+      store.update(existingId, (m) => {
+        m.workspace = vaultPath
+        m.pack = 'loregate-wiki'
+        if (agentId && !m.crew.includes(agentId)) m.crew = [agentId, ...m.crew]
+      })
+      emit('rooms', engine.summaries())
+      return existingId
+    }
+    const roomId = `wiki_${randomUUID().slice(0, 8)}`
+    const now = Date.now()
+    const suffix = opts?.labelSuffix ? ` · ${opts.labelSuffix}` : ''
+    const meta: RoomMeta = {
+      id: roomId,
+      name: `Wiki · ${seriesTitle}${suffix}`,
+      created: now,
+      updated: now,
+      crew: agentId ? [agentId] : [],
+      workspace: vaultPath,
+      pack: 'loregate-wiki',
+      sessions: {},
+      seen: {},
+      heard: {},
+      blocks: [],
+      saved: { full: 0, sent: 0 },
+    }
+    store.create(meta)
+    try {
+      manifest.workerRoomId = roomId
+      writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8')
+    } catch {}
+    emit('rooms', engine.summaries())
+    return roomId
+  }
+
+  h('loregate:wiki:open-worker', (vaultPath: string, agentId?: string) => {
+    const clean = String(vaultPath || '').trim()
+    if (!clean || !existsSync(clean)) return { ok: false, error: 'Vault folder not found.' }
+    const roomId = ensureWikiWorkerRoom(clean, agentId)
+    return { ok: true, roomId }
+  })
+
+  h('loregate:wiki:active-jobs', () => ({
+    extractions: getActiveWikiExtractions(),
+    ai: getActiveWikiAiJobs(),
+  }))
+
+  h('loregate:wiki:ai-start', (payload: {
+    jobId: string
+    vaultPath: string
+    agentId: string
+    model: string
+    sections?: string[]
+    accountIds?: string[]
+    allowWebSearch?: boolean
+    includeCompanionText?: boolean
+    forceRerun?: boolean
+  }) => {
+    const vaultPath = String(payload.vaultPath || '')
+    const agentId = String(payload.agentId || '')
+    const secSuffix =
+      Array.isArray(payload.sections) && payload.sections.length === 1 ? payload.sections[0] : undefined
+    // Always create a fresh clean Worker chat for each new AI Cleanup run
+    const roomId =
+      vaultPath && existsSync(vaultPath)
+        ? ensureWikiWorkerRoom(vaultPath, agentId, { fresh: true, labelSuffix: secSuffix })
+        : undefined
+    void runWikiAiNormalization(
+      {
+        jobId: String(payload.jobId || `wikiai_${Date.now()}`),
+        vaultPath,
+        agentId,
+        model: String(payload.model || ''),
+        sections: Array.isArray(payload.sections) ? payload.sections : undefined,
+        accountIds: Array.isArray(payload.accountIds) ? payload.accountIds.map(String) : undefined,
+        allowWebSearch: Boolean(payload.allowWebSearch),
+        includeCompanionText: Boolean(payload.includeCompanionText),
+        forceRerun: Boolean(payload.forceRerun),
+        workerRoomId: roomId,
+        onRoomLog: roomId
+          ? (role, text, acts, ms) => {
+              const ev =
+                role === 'user'
+                  ? { id: randomUUID().slice(0, 12), at: Date.now(), kind: 'you' as const, text }
+                  : { id: randomUUID().slice(0, 12), at: Date.now(), kind: 'say' as const, who: agentId, text, acts: acts ?? [], ...(ms ? { ms } : {}) }
+              store.append(roomId, ev)
+              emit('room:event', { room: roomId, event: ev })
+              emit('rooms', engine.summaries())
+            }
+          : undefined,
+        onLive: roomId
+          ? (live) => {
+              emit('room:live', { room: roomId, live })
+            }
+          : undefined,
+        keys: store.keys(),
+        onKeyUpdate: saveKeyUpdate,
+      },
+      (p) => emit('loregate:wiki-ai-progress', p),
+    )
+    return { ok: true, workerRoomId: roomId }
+  })
+  h('loregate:wiki:ai-stop', (jobId: string) => stopWikiAiNormalization(String(jobId || '')))
+  h('loregate:wiki:probe-media', (seriesName: string, mangaProvider?: MangaProvider) =>
+    probeCompanionMedia(String(seriesName || ''), mangaProvider || 'auto'),
+  )
+  h('loregate:wiki:stop', (jobId: string) => stopWikiExtraction(String(jobId || '')))
+  h('loregate:wiki:pick-dir', async () => {
+    if (!win) return null
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Choose Loregate Wiki Output Folder',
+      properties: ['openDirectory', 'createDirectory'],
+    })
+    return res.canceled ? null : res.filePaths[0] ?? null
+  })
+  h('loregate:wiki:open-dir', async (dirPath: string) => {
+    if (!dirPath) return false
+    await shell.openPath(String(dirPath))
+    return true
+  })
+  h('loregate:wiki:vaults', (rootDir?: string) => listLoregateVaults(rootDir?.trim() || join(workspace(), 'Loregate')))
+  h('loregate:wiki:files', (vaultPath: string) => listVaultFiles(String(vaultPath || '')))
+  h('loregate:wiki:read', (vaultPath: string, relPath: string) => readVaultFile(String(vaultPath || ''), String(relPath || '')))
+  h('loregate:wiki:manga-pages', (vaultPath: string, relDir: string) =>
+    readMangaChapterPages(String(vaultPath || ''), String(relDir || '')),
+  )
+  h('loregate:wiki:import-epub', async (vaultPath: string) => {
+    if (!win || !vaultPath) return { ok: false, imported: 0, error: 'No vault selected.' }
+    const res = await dialog.showOpenDialog(win, {
+      title: 'Import Light Novel (.epub) into Vault',
+      properties: ['openFile'],
+      filters: [{ name: 'EPUB Books', extensions: ['epub'] }],
+    })
+    if (res.canceled || !res.filePaths[0]) return { ok: false, imported: 0, canceled: true }
+    return importEpubToVault(String(vaultPath), res.filePaths[0])
+  })
+  h('loregate:wiki:search', (vaultPath: string, query: string, limit?: number) =>
+    searchVaultFiles(String(vaultPath || ''), String(query || ''), limit),
+  )
+  h('loregate:wiki:delete-sections', (vaultPath: string, sections: string[]) =>
+    deleteVaultSections(String(vaultPath || ''), Array.isArray(sections) ? sections.map(String) : []),
+  )
+  h('loregate:wiki:delete-vault', (vaultPath: string, rootDir?: string) =>
+    deleteLoregateVault(String(vaultPath || ''), rootDir?.trim() || join(workspace(), 'Loregate')),
+  )
+  h('loregate:shell:run', (runId: string, command: string) => {
+    const id = String(runId || 'default')
+    runLoregateShell(id, String(command ?? ''), workspace(), (kind, text, code) => {
+      emit('loregate:term', { runId: id, kind, text, code })
+    })
+    return true
+  })
+  h('loregate:shell:kill', (runId: string) => killLoregateShell(String(runId || 'default')))
+  h('loregate:state:sync', (state: Partial<LoregateWatchState>) => {
+    if (state && typeof state === 'object') {
+      loregateWatchState = {
+        ...loregateWatchState,
+        ...state,
+        updatedAt: Date.now(),
+      }
+    }
+    return true
+  })
+  h('loregate:worker-cmd-reply', (reqId: string, result: Record<string, unknown>) => {
+    const pending = loregatePendingCmds.get(String(reqId || ''))
+    if (!pending) return false
+    clearTimeout(pending.timer)
+    loregatePendingCmds.delete(String(reqId || ''))
+    pending.resolve(result && typeof result === 'object' ? result : { ok: false, error: 'Empty player reply.' })
+    return true
+  })
+  h('orbit:script:active', (scriptId: string | null, draft?: OrbitScript | null) => {
+    activeEditorScriptId = scriptId ? String(scriptId).trim() || null : null
+    if (activeEditorScriptId && draft && draft.id === activeEditorScriptId) {
+      liveScriptDrafts.set(activeEditorScriptId, draft)
+    } else if (!activeEditorScriptId) {
+      liveScriptDrafts.clear()
+    }
+    return true
+  })
+  h('orbit:sessions', (botId?: string) => orbitStore.listSessions(botId))
+  h('orbit:sessions:sync', () => orbitClient.syncChats())
+  h('orbit:session:get', (sessionId: string) => orbitClient.hydrateSessionUpstream(String(sessionId ?? '')))
+  h('orbit:session:create', (session: OrbitChatSession, messages?: OrbitChatMessage[]) =>
+    orbitClient.createChatUpstream(session, Array.isArray(messages) ? messages : []),
+  )
+  h('orbit:session:save', (session: OrbitChatSession, messages?: OrbitChatMessage[]) => {
+    const prev = orbitStore.getSession(session.id)
+    const saved = orbitStore.saveSession(session, messages)
+    void orbitClient.syncSessionUpdateUpstream(prev?.session, prev?.messages ?? [], saved, messages).catch(() => {})
+    return saved
+  })
+  h('orbit:session:delete', (sessionId: string) => {
+    orbitChatRuns.get(sessionId)?.abort()
+    return orbitClient.deleteSessionUpstream(String(sessionId ?? ''))
+  })
+  h('orbit:intercepts', (limit?: number) => orbitStore.listIntercepts(limit))
+  h('orbit:intercepts:clear', () => { orbitStore.clearIntercepts(); return true })
+  h('orbit:account:status', () => orbitClient.getFreshAccountStatusWithProfile())
+  h('orbit:accounts:list', () => orbitClient.listSavedAccounts())
+  h('orbit:account:login', (opts?: { freshAccount?: boolean }) =>
+    startOrbitBrowserLogin({ freshAccount: opts?.freshAccount ?? true }),
+  )
+  h('orbit:account:add', () => startOrbitBrowserLogin({ freshAccount: true }))
+  h('orbit:account:connect', async (raw: string) => {
+    const cleanRaw = String(raw ?? '').trim()
+    if (!cleanRaw) {
+      return { ok: false, status: orbitClient.getAccountStatus(), accounts: orbitClient.listSavedAccounts(), error: 'Paste a JanitorAI session JSON or token first.' }
+    }
+    if (orbitAccountSwitchInFlight) {
+      return { ok: false, status: orbitClient.getAccountStatus(), accounts: orbitClient.listSavedAccounts(), error: 'An account switch is already in progress.' }
+    }
+    orbitAccountSwitchInFlight = true
+    try {
+      abortAllOrbitChatRuns()
+      emit('orbit:login:progress', { active: true, reset: true, label: 'Connecting JanitorAI session…', progress: 5 })
+      const res = await orbitClient.connectAccount(cleanRaw, 'extracted-session', (step) => {
+        emit('orbit:login:progress', { active: true, ...step })
+      })
+      if (res.ok) {
+        emit('orbit:login:progress', { active: true, label: 'Opening Orbit…', progress: 100 })
+      } else {
+        emit('orbit:login:progress', { active: false, label: '', progress: 0 })
+      }
+      return { ...res, accounts: orbitClient.listSavedAccounts() }
+    } catch (e) {
+      emit('orbit:login:progress', { active: false, label: '', progress: 0 })
+      return {
+        ok: false,
+        status: orbitClient.getAccountStatus(),
+        accounts: orbitClient.listSavedAccounts(),
+        error: e instanceof Error ? e.message : 'Failed to connect session.',
+      }
+    } finally {
+      orbitAccountSwitchInFlight = false
+    }
+  })
+  h('orbit:account:sync', () => orbitClient.syncAccount())
+  h('orbit:account:switch', async (targetUserId: string) => {
+    const cleanId = String(targetUserId ?? '').trim()
+    if (!cleanId) return { ok: false, status: orbitClient.getAccountStatus(), accounts: orbitClient.listSavedAccounts(), error: 'Missing account id.' }
+    if (orbitAccountSwitchInFlight) {
+      return { ok: false, status: orbitClient.getAccountStatus(), accounts: orbitClient.listSavedAccounts(), error: 'Account switch already in progress.' }
+    }
+    orbitAccountSwitchInFlight = true
+    try {
+      abortAllOrbitChatRuns()
+      emit('orbit:login:progress', { active: true, reset: true, label: 'Switching Orbit account…', progress: 5 })
+      const res = await orbitClient.switchAccount(cleanId, (step) => {
+        emit('orbit:login:progress', { active: true, ...step })
+      })
+      if (res.ok) {
+        emit('orbit:login:progress', { active: true, label: 'Opening Orbit…', progress: 100 })
+      } else {
+        emit('orbit:login:progress', { active: false, label: '', progress: 0 })
+      }
+      return { ...res, accounts: orbitClient.listSavedAccounts() }
+    } catch (e) {
+      emit('orbit:login:progress', { active: false, label: '', progress: 0 })
+      return {
+        ok: false,
+        status: orbitClient.getAccountStatus(),
+        accounts: orbitClient.listSavedAccounts(),
+        error: e instanceof Error ? e.message : 'Account switch failed.',
+      }
+    } finally {
+      orbitAccountSwitchInFlight = false
+    }
+  })
+  h('orbit:account:remove', async (targetUserId: string) => {
+    const cleanId = String(targetUserId ?? '').trim()
+    const isRemovingActive = cleanId && cleanId === orbitClient.getActiveUserId()
+    if (isRemovingActive) {
+      abortAllOrbitChatRuns()
+      await clearJanitorBrowserSession()
+    }
+    return orbitClient.removeSavedAccount(cleanId)
+  })
+  h('orbit:account:disconnect', async () => {
+    abortAllOrbitChatRuns()
+    await clearJanitorBrowserSession()
+    return orbitClient.disconnectAccount()
+  })
+
+  app.on('before-quit', () => {
+    try {
+      orbitStore.flushAllSync()
+    } catch {}
+  })
+
+  runOrbitTurnRef = runOrbitTurn
+  h('orbit:chat:send', async (sessionId: string, userText: string, modelOverride?: string) => {
+    let data = orbitStore.getSession(sessionId)
+    if (data?.session.upstreamChatId && (!data.session.messagesHydrated || data.messages.length === 0)) {
+      data = (await orbitClient.hydrateSessionUpstream(sessionId).catch(() => null)) ?? data
+    }
+    if (!data) throw new Error('Orbit chat session not found')
+    const { session, messages } = data
+    const persona = orbitStore.listPersonas().items.find((p) => p.id === session.personaId) ?? orbitStore.getActivePersona()
+    const clean = String(userText ?? '').trim()
+    if (clean) {
+      const draftUserMsg: OrbitChatMessage = {
+        id: `msg_${Date.now().toString(36)}_u`,
+        role: 'user',
+        author: persona.name || 'User',
+        avatar: persona.avatar,
+        content: clean,
+        timestamp: Date.now(),
+      }
+      const syncedUserMsg = await orbitClient.pushChatMessageUpstream(session, draftUserMsg).catch(() => draftUserMsg)
+      orbitStore.saveSession(session, [...messages, syncedUserMsg])
+    }
+    return runOrbitTurn(sessionId, modelOverride)
+  })
+  h('orbit:chat:regenerate', async (sessionId: string, modelOverride?: string) => {
+    const data = orbitStore.getSession(sessionId)
+    if (!data) throw new Error('Orbit chat session not found')
+    const msgs = data.messages
+    const last = msgs[msgs.length - 1]
+    const targetId = msgs.length > 1 && last?.role === 'assistant' ? last.id : undefined
+    return runOrbitTurn(sessionId, modelOverride, targetId)
+  })
+  h('orbit:chat:stop', (sessionId: string) => {
+    orbitChatRuns.get(sessionId)?.abort()
+    return true
+  })
+  h('orbit:chat:summarize', async (sessionId: string, modelOverride?: string, presetOverride?: 'fast' | 'balanced' | 'best') => {
+    const t0 = Date.now()
+    let data = orbitStore.getSession(sessionId)
+    let hydrateMs = 0
+    if (data?.session.upstreamChatId && (!data.session.messagesHydrated || data.messages.length === 0)) {
+      const th = Date.now()
+      data = (await orbitClient.hydrateSessionUpstream(sessionId).catch(() => null)) ?? data
+      hydrateMs = Date.now() - th
+    }
+    if (!data) return { ok: false, error: 'Orbit chat session not found' }
+    const { session, messages } = data
+    if (!messages.length) return { ok: false, error: 'No messages to summarize yet' }
+
+    // Cache-only lookup — never stall summary generation with a live JanitorAI fetch.
+    const cachedCard = orbitStore.getCard(session.botId)
+    const charName = cachedCard?.chatName || cachedCard?.name || session.botName || 'Character'
+    const personas = orbitStore.listPersonas()
+    const persona = personas.items.find((p) => p.id === session.personaId) ?? orbitStore.getActivePersona()
+
+    const built = buildOrbitSummaryTurns(
+      charName,
+      persona,
+      messages,
+      session.settings.memorySummary,
+      session.settings.lastSummarizedMsgId,
+    )
+    if (built.upToDate) {
+      const timing = {
+        hydrateMs,
+        ttftMs: 0,
+        llmMs: 0,
+        totalMs: Date.now() - t0,
+        msgCount: 0,
+        inputChars: 0,
+        incremental: true,
+        modelUsed: 'cached',
+      }
+      return { ok: true, summary: session.settings.memorySummary, lastMsgId: built.lastMsgId, upToDate: true, timing }
+    }
+
+    // Resolve summary model preset (default: Kimi K3 Low, balanced: Kimi K3 High, best: Kimi K3 Max).
+    const requestedModel = (modelOverride || session.settings.model || '').trim() || 'default'
+    const preset: 'fast' | 'balanced' | 'best' =
+      presetOverride === 'balanced' || presetOverride === 'best' || presetOverride === 'fast'
+        ? presetOverride
+        : session.settings.summaryPreset === 'balanced' || session.settings.summaryPreset === 'best'
+          ? session.settings.summaryPreset
+          : 'fast'
+    const desiredEffortByPreset: Record<'fast' | 'balanced' | 'best', EffortKey[]> = {
+      fast: ['low', 'extra-low', 'minimal', 'none', 'medium', 'high'],
+      balanced: ['high', 'medium', 'xhigh', 'low', 'max'],
+      best: ['max', 'ultra', 'xhigh', 'high', 'medium'],
+    }
+    let targetModel = requestedModel
+    try {
+      const connected = await gateway.listConnectedModels()
+      const ids = Array.isArray(connected) ? connected.map((m) => m.id).filter(Boolean) : []
+      if (ids.length > 0) {
+        const k3Ids = ids.filter((id) => formatBaseModelName(id).toLowerCase() === 'kimi k3' || /(?:^|-)k3(?:$|-)/i.test(id))
+        const pool = k3Ids.length > 0 ? k3Ids : ids
+        const st = getAgentThinkingState(pool[0], undefined, pool)
+        const order = desiredEffortByPreset[preset]
+        if (st.family && st.family.options.length > 0) {
+          const picked = order.find((eff) => st.family!.options.some((o) => o.effort === eff))
+          targetModel = picked
+            ? st.family.options.find((o) => o.effort === picked)!.modelId
+            : st.family.options[0].modelId
+        } else if (k3Ids.length > 0) {
+          targetModel = k3Ids[0]
+        }
+      }
+    } catch {}
+
+    const ac = new AbortController()
+    let accumulated = ''
+    let ttftMs = 0
+    let lastEmit = 0
+    const tLlm = Date.now()
+    const stripFences = (raw: string) =>
+      raw
+        .trim()
+        .replace(/^```(?:markdown|md|text)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim()
+
+    try {
+      await gateway.complete({
+        model: targetModel,
+        system: built.system,
+        turns: built.turns,
+        signal: ac.signal,
+        onDelta: (delta, kind = 'content') => {
+          if (kind === 'reasoning') return
+          if (!ttftMs) ttftMs = Date.now() - tLlm
+          accumulated += delta
+          const now = Date.now()
+          if (now - lastEmit >= 24) {
+            lastEmit = now
+            emit('orbit:chat:summary', { sessionId, kind: 'delta', content: stripFences(accumulated) })
+          }
+        },
+      })
+      const llmMs = Date.now() - tLlm
+      const summary = stripFences(accumulated)
+      if (!summary) {
+        emit('orbit:chat:summary', { sessionId, kind: 'error' })
+        return { ok: false, error: 'Model returned an empty summary' }
+      }
+      const timing = {
+        hydrateMs,
+        ttftMs,
+        llmMs,
+        totalMs: Date.now() - t0,
+        msgCount: built.msgCount,
+        inputChars: built.inputChars,
+        incremental: built.incremental,
+        modelUsed: targetModel,
+      }
+      emit('orbit:chat:summary', { sessionId, kind: 'done', content: summary, timing })
+      return { ok: true, summary, lastMsgId: built.lastMsgId, timing }
+    } catch (err) {
+      emit('orbit:chat:summary', { sessionId, kind: 'error' })
+      return { ok: false, error: err instanceof Error ? err.message : 'Auto summary failed' }
+    }
+  })
+}
+
+app.whenReady().then(async () => {
+  catchErrors()
+  try { mkdirSync(workspace(), { recursive: true }) } catch {}
+  store = new Store(join(app.getPath('userData'), 'data'), cipher)
+  await store.initKeys()
+  cookies = new CookieVault(store.dir, cipher)
+  await cookies.init()
+  setKimiVault(cookies)
+
+  const cleanChromeUa = session.defaultSession
+    .getUserAgent()
+    .replace(/\s*Sunless\/\S+/gi, '')
+    .replace(/\s*Singularity\/\S+/gi, '')
+    .replace(/\s*Electron\/\S+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (cleanChromeUa) session.defaultSession.setUserAgent(cleanChromeUa)
+
+  orbitStore = new OrbitStore(store.dir)
+
+  // Packaged Windows/macOS builds load from file:// (Origin: null). Strip file:// / null Origin &
+  // Referer on outbound media requests and relax CORP/PNA headers so bot avatars, bot bio images,
+  // Loregate anime posters, and local 127.0.0.1 HLS/MP4 streams load identically to dev mode.
+  session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'] }, (details, cb) => {
+    const headers = { ...details.requestHeaders }
+    const origin = headers.Origin || headers.origin || ''
+    const referer = headers.Referer || headers.referer || ''
+    if (!origin || origin === 'null' || origin.startsWith('file://')) {
+      delete headers.Origin
+      delete headers.origin
+    }
+    if (referer.startsWith('file://')) {
+      delete headers.Referer
+      delete headers.referer
+    }
+    if (cleanChromeUa) {
+      delete headers['user-agent']
+      headers['User-Agent'] = cleanChromeUa
+    }
+    const urlLower = details.url.toLowerCase()
+    if (urlLower.includes('ella.janitorai.com/')) {
+      delete headers.referer
+      headers.Referer = 'https://janitorai.com/'
+    } else if (
+      urlLower.includes('hianime.') ||
+      urlLower.includes('noitatnemucod.net') ||
+      urlLower.includes('flawlessfiles.com') ||
+      urlLower.includes('gogocdn.') ||
+      urlLower.includes('megacloud.')
+    ) {
+      delete headers.referer
+      headers.Referer = 'https://hianime.fm/'
+    }
+    cb({ requestHeaders: headers })
+  })
+
+  session.defaultSession.webRequest.onHeadersReceived({ urls: ['http://*/*', 'https://*/*'] }, (details, cb) => {
+    const resHeaders = { ...(details.responseHeaders ?? {}) }
+    if (details.url.startsWith('http://127.0.0.1:') || details.url.startsWith('http://localhost:')) {
+      resHeaders['Access-Control-Allow-Origin'] = ['*']
+      resHeaders['Access-Control-Allow-Private-Network'] = ['true']
+      resHeaders['Cross-Origin-Resource-Policy'] = ['cross-origin']
+    } else if (details.resourceType === 'image' || details.resourceType === 'media') {
+      delete resHeaders['cross-origin-resource-policy']
+      delete resHeaders['Cross-Origin-Resource-Policy']
+      resHeaders['Cross-Origin-Resource-Policy'] = ['cross-origin']
+    }
+    cb({ responseHeaders: resHeaders })
+  })
+
+  protocol.handle('bio-asset', (req) => {
+    try {
+      const parsed = new URL(req.url)
+      const safeFile = basename(decodeURIComponent(parsed.pathname))
+      const fullPath = join(orbitStore.rootDir, 'bio_assets', safeFile)
+      if (!safeFile || !existsSync(fullPath)) {
+        return new Response('Not found', { status: 404 })
+      }
+      const ext = extname(safeFile).toLowerCase()
+      const mime =
+        ext === '.svg' ? 'image/svg+xml'
+          : ext === '.png' ? 'image/png'
+            : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
+              : ext === '.webp' ? 'image/webp'
+                : ext === '.gif' ? 'image/gif'
+                  : 'application/octet-stream'
+      return new Response(readFileSync(fullPath), {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      })
+    } catch {
+      return new Response('Bad request', { status: 400 })
+    }
+  })
+  orbitClient = new OrbitClient({
+    store: orbitStore,
+    readAuthRaw: () => store.keys()['orbit:janitor-session'] ?? '',
+    writeAuthRaw: (raw) => store.setKey('orbit:janitor-session', raw),
+    readAccountPoolRaw: () => store.keys()['orbit:janitor-accounts'] ?? '',
+    writeAccountPoolRaw: (raw) => store.setKey('orbit:janitor-accounts', raw),
+    fetchFn: (url, init) => net.fetch(url, init),
+    toPng: async (buf) => {
+      try {
+        const img = nativeImage.createFromBuffer(buf)
+        if (!img.isEmpty()) return img.toPNG()
+      } catch {}
+      // Electron's nativeImage does not decode WebP/AVIF buffers; decode via Chromium canvas when needed.
+      const mime =
+        buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP'
+          ? 'image/webp'
+          : buf.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))
+            ? 'image/jpeg'
+            : buf.subarray(0, 4).toString('ascii') === 'GIF8'
+              ? 'image/gif'
+              : 'image/webp'
+      const dataUrl = `data:${mime};base64,${buf.toString('base64')}`
+      const script = `(async () => {
+        const img = new Image();
+        img.src = ${JSON.stringify(dataUrl)};
+        await img.decode();
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) return '';
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        if (!ctx) return '';
+        ctx.drawImage(img, 0, 0);
+        const url = c.toDataURL('image/png');
+        return url.slice(url.indexOf(',') + 1);
+      })()`
+      const targetWin = win && !win.isDestroyed() ? win : null
+      let tempWin: BrowserWindow | null = null
+      try {
+        const host = targetWin ?? (tempWin = new BrowserWindow({ show: false, width: 1, height: 1 }))
+        if (tempWin) await tempWin.loadURL('about:blank')
+        const b64 = (await host.webContents.executeJavaScript(script, false)) as string
+        return b64 ? Buffer.from(b64, 'base64') : null
+      } catch {
+        return null
+      } finally {
+        if (tempWin && !tempWin.isDestroyed()) tempWin.destroy()
+      }
+    },
+  })
+  hands = new Hands()
+  await hands.start().catch(() => {})
+  const buildCreatorWorkerTools = (getWorkspace: () => string) =>
+    creatorWorkerTools({
+      get workspace() {
+        return getWorkspace()
+      },
+      getDraft: () => {
+        const editSess = orbitStore.getEditCharacterSession()
+        return editSess ? editSess.draft : orbitStore.getCharacterDraft()
+      },
+      saveDraft: (d) => {
+        const editSess = orbitStore.getEditCharacterSession()
+        if (editSess) {
+          const nextSess = orbitStore.saveEditCharacterSession({ ...editSess, draft: { ...d, updatedAt: Date.now() } })
+          return nextSess.draft
+        }
+        return orbitStore.saveCharacterDraft(d)
+      },
+      clearDraft: () => orbitStore.clearCharacterDraft(),
+      listMyCards: (q) => orbitStore.listMyCards(q),
+      listOfficialTags: () => orbitClient.listOfficialTags(),
+      suggestCustomTags: (prefix) => orbitClient.suggestCustomTags(prefix),
+      uploadBotImage: (p) => orbitClient.uploadBotImage(p),
+      parseCharacterPngBase64: (b64) => orbitClient.parseCharacterPngBase64(b64),
+      createCharacterUpstream: (input) => createOrbitCharacterWithTurnstile(input),
+      emitDraft: (d) => {
+        if (orbitStore.getEditCharacterSession()) emit('orbit:edit-draft', d)
+        else emit('orbit:draft', d)
+      },
+      emitSection: (s) => emit('orbit:create-section', s),
+      emitTab: (t) => emit('orbit:creator-tab', t),
+      getEditSession: () => orbitStore.getEditCharacterSession(),
+      openBotForEdit: async (botId: string) => {
+        const res = await orbitClient.fetchCharacterForEditUpstream(botId)
+        if (!res.ok || !res.draft || !res.botId) {
+          return { ok: false, error: res.error || 'Failed to load bot from JanitorAI.' }
+        }
+        const sess = orbitStore.saveEditCharacterSession({
+          botId: res.botId,
+          botName: res.botName || res.draft.name || 'Character',
+          isPublic: Boolean(res.isPublic),
+          draft: res.draft,
+          initialScriptIds: (res.attachedScripts ?? []).map((s) => s.id),
+          updatedAt: Date.now(),
+        })
+        return { ok: true, session: sess }
+      },
+      saveBotUpdateUpstream: (botId, input, notifyFollowers) =>
+        updateOrbitCharacterWithTurnstile(botId, input, Boolean(notifyFollowers)),
+      emitEditSession: (sess) => emit('orbit:edit-session', sess),
+      emitBotUpdated: (payload) => emit('orbit:bot-updated', payload),
+      fetchBotReviews: (botId, page, size, sortBy) => orbitClient.fetchBotReviews(botId, page, size, sortBy),
+      fetchReviewReplies: (reviewId) => orbitClient.fetchReviewReplies(reviewId),
+      scripts: {
+        getActiveScriptId: () => activeEditorScriptId,
+        listScripts: () => {
+          const cached = orbitClient.getCachedScripts()
+          return cached.map((s) => liveScriptDrafts.get(s.id) ?? s)
+        },
+        getScript: (id) => {
+          const clean = String(id || '').trim()
+          return liveScriptDrafts.get(clean) ?? orbitStore.getScript(clean)
+        },
+        hydrateScript: async (id) => {
+          const res = await orbitClient.fetchScriptDetail(id)
+          if (res.ok && res.script) {
+            emit('orbit:scripts', orbitClient.getCachedScripts())
+            return liveScriptDrafts.get(res.script.id) ?? res.script
+          }
+          return liveScriptDrafts.get(id) ?? orbitStore.getScript(id)
+        },
+        saveLocalScript: (sc) => {
+          const saved = orbitStore.saveScript(sc)
+          liveScriptDrafts.set(saved.id, saved)
+          emit('orbit:scripts', orbitClient.getCachedScripts())
+          return saved
+        },
+        createScriptUpstream: async (input) => {
+          const res = await orbitClient.createScript(input)
+          if (res.ok && res.script) {
+            activeEditorScriptId = res.script.id
+            liveScriptDrafts.set(res.script.id, res.script)
+            emit('orbit:scripts', orbitClient.getCachedScripts())
+          }
+          return res
+        },
+        updateScriptUpstream: async (id, patch) => {
+          const res = await orbitClient.updateScript(id, patch)
+          if (res.ok && res.script) {
+            liveScriptDrafts.delete(res.script.id)
+            emit('orbit:scripts', orbitClient.getCachedScripts())
+          }
+          return res
+        },
+        setScriptCharactersUpstream: async (id, characterIds) => {
+          const res = await orbitClient.setScriptCharacters(id, characterIds)
+          if (res.ok && res.script) {
+            const prevDraft = liveScriptDrafts.get(res.script.id)
+            if (prevDraft) {
+              liveScriptDrafts.set(res.script.id, {
+                ...prevDraft,
+                attachedCharacters: res.script.attachedCharacters,
+                characterCount: res.script.characterCount,
+              })
+            }
+            emit('orbit:scripts', orbitClient.getCachedScripts())
+          }
+          return res
+        },
+        deleteScriptUpstream: async (id) => {
+          const res = await orbitClient.deleteScript(id)
+          if (res.ok) {
+            liveScriptDrafts.delete(id)
+            if (activeEditorScriptId === id) activeEditorScriptId = null
+            emit('orbit:scripts', orbitClient.getCachedScripts())
+          }
+          return res
+        },
+        getBotCard: async (botId) => {
+          const cached = orbitStore.getCard(botId)
+          if (cached && (cached.personality || cached.scenario || cached.firstMessage)) {
+            return cached
+          }
+          return (await orbitClient.fetchBotDetails(botId).catch(() => null)) ?? cached
+        },
+        listPersonas: () => orbitStore.listPersonas().items,
+        runScriptDebug: (input) => runScriptDebugTurn(input),
+        runLiveTestChatTurn: async ({ botId, sessionId, personaId, message, model }) => {
+          const bot =
+            (await orbitClient.fetchBotDetails(botId).catch(() => null)) ??
+            orbitStore.getCard(botId)
+          if (!bot) return { ok: false, error: `Character ${botId} not found.` }
+          const personas = orbitStore.listPersonas().items
+          const persona =
+            (personaId ? personas.find((p) => p.id === personaId) : undefined) ??
+            orbitStore.getActivePersona()
+
+          let sid = sessionId || ''
+          if (!sid) {
+            const now = Date.now()
+            const opening =
+              bot.greetings?.[0]?.text ||
+              bot.firstMessage ||
+              `*${bot.chatName || bot.name} greets ${persona.name || 'User'}.*`
+            const newSession: OrbitChatSession = {
+              id: `local_${now}_${Math.random().toString(36).slice(2, 7)}`,
+              botId: bot.id,
+              botName: bot.chatName || bot.name,
+              botAvatar: bot.avatar || '',
+              botDescription: bot.description || '',
+              creatorId: bot.creatorId,
+              creatorName: bot.creatorName,
+              greetingIdx: 0,
+              summary: '[Worker Test]',
+              personaId: persona.id,
+              personaName: persona.name || 'User',
+              personaAvatar: persona.avatar || '',
+              createdAt: now,
+              updatedAt: now,
+              messageCount: 1,
+              messagesHydrated: true,
+              settings: { ...DEFAULT_ORBIT_CHAT_SETTINGS, ...(model ? { model } : {}) },
+            }
+            const firstMsg: OrbitChatMessage = {
+              id: `msg_${now}`,
+              role: 'assistant',
+              author: newSession.botName,
+              content: opening,
+              timestamp: now,
+            }
+            const created = await orbitClient.createChatUpstream(newSession, [firstMsg])
+            sid = created.id
+          }
+
+          const existing = orbitStore.getSession(sid)
+          if (!existing) return { ok: false, error: `Test session ${sid} could not be loaded.` }
+          const draftUserMsg: OrbitChatMessage = {
+            id: `msg_${Date.now().toString(36)}_u`,
+            role: 'user',
+            author: persona.name || 'User',
+            avatar: persona.avatar,
+            content: message,
+            timestamp: Date.now(),
+          }
+          const syncedUserMsg = await orbitClient
+            .pushChatMessageUpstream(existing.session, draftUserMsg)
+            .catch(() => draftUserMsg)
+          const nextMsgs = [...existing.messages, syncedUserMsg]
+          orbitStore.saveSession(existing.session, nextMsgs)
+
+          // Run assigned scripts in sandbox for telemetry
+          const botLower = bot.id.toLowerCase()
+          const botScripts = orbitClient
+            .getCachedScripts()
+            .map((s) => liveScriptDrafts.get(s.id) ?? s)
+            .filter((s) => s.attachedCharacters.some((c) => c.id.toLowerCase() === botLower))
+          const debugResults = botScripts.length
+            ? runScriptDebugTurn({
+                scripts: botScripts,
+                character: {
+                  name: bot.chatName || bot.name,
+                  personality: bot.personality || '',
+                  scenario: bot.scenario || '',
+                  example_dialogs: bot.exampleDialogs || '',
+                },
+                messages: nextMsgs.map((m) => ({ role: m.role, content: m.content })),
+                personaName: persona.name || 'User',
+              })
+            : []
+
+          if (!runOrbitTurnRef) {
+            return { ok: false, error: 'Orbit chat runner is not ready yet.' }
+          }
+          await runOrbitTurnRef(sid, model)
+          const after = orbitStore.getSession(sid)
+          const lastBotMsg = after?.messages
+            .slice()
+            .reverse()
+            .find((m) => m.role === 'assistant')
+          return {
+            ok: true,
+            sessionId: sid,
+            reply: lastBotMsg?.content || '',
+            debugResults,
+          }
+        },
+        emitScriptLive: (script, opts) =>
+          emit('orbit:script-live', { script, dirty: opts?.dirty, snapshotReason: opts?.snapshotReason }),
+        emitScriptOpen: (scriptId, section) =>
+          emit('orbit:script-open', { scriptId, section }),
+        emitScriptDebugResults: (results) =>
+          emit('orbit:script-debug-results', results),
+      },
+      loregate: {
+        getWatchState: () => loregateWatchState,
+        searchAnime: (q) => searchHiAnime(q),
+        fetchEpisodes: (animeId) => fetchHiAnimeEpisodes(animeId),
+        resolveStream: (params) => resolveHiAnimeStream(params),
+        fetchSubtitles: (url) => fetchLoregateSubtitles(url),
+        fetchComments: (params) => fetchReanimeComments(params),
+        sendPlayerCommand: (action, payload) =>
+          new Promise<Record<string, unknown>>((resolve) => {
+            if (!win || win.isDestroyed()) {
+              resolve({ ok: false, error: 'App window is not available.' })
+              return
+            }
+            const reqId = `lg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+            const timer = setTimeout(() => {
+              loregatePendingCmds.delete(reqId)
+              resolve({
+                ok: false,
+                error: 'Loregate Watch player did not respond in time (make sure Loregate is mounted or an episode is loaded).',
+              })
+            }, 15_000)
+            loregatePendingCmds.set(reqId, { resolve, timer })
+            emit('loregate:worker-cmd', { reqId, action, payload: payload ?? {} })
+          }),
+      },
+      bio: {
+        listProjects: () => orbitStore.listBioProjects(),
+        saveProject: (project) => orbitStore.saveBioProject(project),
+        deleteProject: (id) => orbitStore.deleteBioProject(id),
+        saveAsset: (opts) => saveBioAssetLocal(opts),
+        uploadMediaFile: (opts) => orbitClient.uploadBioMediaFile(opts),
+        listJanitorMedia: (folderId) => orbitClient.listJanitorMedia(folderId),
+        createJanitorMediaFolder: (name, parentId) => orbitClient.createJanitorMediaFolder(name, parentId),
+        emitLive: (payload) => emit('orbit:bio-live', payload),
+        runCommand: (action, payload) =>
+          new Promise<Record<string, unknown>>((resolve) => {
+            if (!win || win.isDestroyed()) {
+              resolve({ ok: false, error: 'App window is not available.' })
+              return
+            }
+            const reqId = `bio_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+            const timer = setTimeout(() => {
+              bioPendingCmds.delete(reqId)
+              resolve({
+                ok: false,
+                error: 'Bio Editor did not respond in time (open the Bio Editor tab first).',
+              })
+            }, 15_000)
+            bioPendingCmds.set(reqId, { resolve, timer })
+            emit('orbit:bio:worker-cmd', { reqId, action, payload: payload ?? {} })
+          }),
+      },
+    })
+  browser = new Browser(() => win, emit)
+  toolbox = new Toolbox(store, emit)
+  const tools = (who: string, folder: string, access: Access, room?: RoomMeta) => {
+    const isCreatorWorker = room?.pack === 'creator-hub'
+    const isWikiVaultWorker =
+      room?.pack === 'loregate-wiki' || (Boolean(folder) && existsSync(join(folder, 'manifest.json')))
+    let wikiTools: ReturnType<typeof buildWikiAiTools> = []
+    if (isWikiVaultWorker && folder) {
+      let apiUrl = ''
+      let baseUrl = ''
+      let preset: WikiPreset = 'anime'
+      try {
+        const m = JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8'))
+        apiUrl = String(m?.apiUrl || '')
+        baseUrl = String(m?.baseUrl || '')
+        if (m?.preset === 'anime' || m?.preset === 'manga' || m?.preset === 'novel' || m?.preset === 'game') {
+          preset = m.preset
+        }
+      } catch {}
+      wikiTools = buildWikiAiTools({
+        vaultPath: folder,
+        apiUrl,
+        baseUrl,
+        preset,
+        allowWebSearch: true,
+        includeCompanionText: true,
+      })
+    }
+    return [
+      ...(store.settings.browser !== false && !isCreatorWorker && (access === 'workspace' || access === 'full') ? browser.tools(who, folder) : []),
+      ...(access === 'plan' ? [] : toolbox.tools()),
+      ...wikiTools,
+      ...(isCreatorWorker ? buildCreatorWorkerTools(() => folder) : []),
+    ]
+  }
+  engine = new Engine(store, { emit, notify, packs, tools }, hands, new Snapshots(join(app.getPath('userData'), 'checkpoints')))
+  accessTunnel = new AccessTunnel(store.dir, (s) => emit('access', s))
+  gateway = new OpenAIGateway({
+    readKeys: () => store.keys(),
+    writeKey: (k, v) => store.setKey(k, v),
+    getSelectedModels: () => store.settings.models,
+    getCookieCredentials: (p) => cookies.credentials(p),
+    markCookieStatus: (id, status, warning) => cookies.markStatus(id, status, warning),
+    updateCookieToken: (id, nextToken) => cookies.updateToken(id, nextToken),
+    onProxyIntercept: (input) => {
+      const { intercept, card } = orbitStore.recordProxyIntercept(input)
+      emit('orbit:intercept', { intercept, card })
+      return { botName: intercept.botName, systemLength: intercept.systemPrompt.length }
+    },
+  })
+  await gateway.start(accessTunnel.getPort()).catch((e) => logError('main', `gateway: ${e instanceof Error ? e.message : String(e)}`))
+  wire()
+  const icon = join(__dirname, '../build/icon-1024.png')
+  if (mac && existsSync(icon)) app.dock?.setIcon(icon)
+  if (!mac) Menu.setApplicationMenu(null)
+  createWindow()
+  updates = new Updates(store, emit)
+  updates.start()
+  flush(store.dir).catch(() => {})
+  await engine.refresh()
+  toolbox.startAll()
+})
+
+app.on('browser-window-created', (_event, window) => {
+  window.setBackgroundColor(appDark ? '#080807' : '#f4f3ef')
+})
+app.on('before-quit', () => {
+  engine?.stopAll()
+  void accessTunnel?.shutdown()
+  void gateway?.stop()
+  hands?.stop()
+  toolbox?.stopAll()
+  disposeDatacatClient()
+  store?.flush()
+  void store?.flushKeys()
+  void cookies?.flush()
+})
+app.on('will-quit', finishStops)
+app.on('window-all-closed', () => { if (!mac) app.quit() })
+app.on('activate', () => { if (!win) createWindow() })

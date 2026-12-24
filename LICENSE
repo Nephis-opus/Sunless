@@ -1,0 +1,46 @@
+Sunless — Source-Available License (All Rights Reserved)
+Copyright (c) 2026 InsomniacZero (Nephis-opus). All rights reserved.
+
+This repository is made publicly viewable solely for transparency, security
+review, personal use, and submitting contributions to the official project at:
+https://github.com/Nephis-opus/Sunless
+
+Permitted uses:
+  1. Viewing and reading the source code in this repository to audit, inspect,
+     or verify its behavior and security.
+  2. Cloning and building the source code locally for your own personal,
+     non-commercial use.
+  3. Submitting bug reports, issues, and pull requests to the official
+     repository.
+
+Prohibited uses (without prior written permission from the copyright holder):
+  - Copying, reproducing, publishing, or redistributing the source code,
+    compiled binaries, installers, or any portion of this software on any
+    platform (including GitHub forks for redistribution, Discord servers,
+    file-sharing hosts, mirrors, or package managers).
+  - Creating, publishing, hosting, or distributing derivative works, modified
+    versions, or forks of this software.
+  - Selling, sublicensing, or using this software or its branding for any
+    commercial or public redistribution purpose.
+  - Using the "Sunless" name, logo, or branding to imply endorsement or to
+    distribute an unofficial build.
+
+Contributions:
+  By submitting a pull request or patch to the official repository, you grant
+  the copyright holder a perpetual, worldwide, royalty-free, irrevocable
+  license to use, modify, build, and distribute your contribution as part of
+  Sunless.
+
+Third-party notices:
+  Third-party icons and assets retain their respective licenses:
+  - Lobe Icons (MIT): desktop/licenses/lobe-icons.txt
+  - Phosphor Icons (MIT): desktop/licenses/phosphor-icons.txt
+
+Disclaimer:
+  THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING
+  FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+  DEALINGS IN THE SOFTWARE.
