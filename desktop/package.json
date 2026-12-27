@@ -1,12 +1,12 @@
 {
   "name": "sunless",
   "productName": "Sunless",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "private": true,
-  "description": "Kimi-powered desktop RP companion and OpenAI-compatible Access gateway.",
+  "description": "Kimi & Codex desktop companion with Orbit, Creator Hub, Loregate, and an OpenAI-compatible Access gateway.",
   "author": {
     "name": "InsomniacZero",
-    "url": "https://github.com/InsomniacZero"
+    "url": "https://github.com/Nephis-opus"
   },
   "license": "UNLICENSED",
   "repository": "github:Nephis-opus/Sunless",
@@ -91,18 +91,18 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "Sunless-Setup-${version}.${ext}"
+      "artifactName": "Sunless-Setup-${version}-${arch}.${ext}"
     },
     "linux": {
       "executableName": "sunless",
       "icon": "build/icons",
       "category": "Development",
       "maintainer": "InsomniacZero <InsomniacZero@users.noreply.github.com>",
-      "synopsis": "Kimi desktop RP companion and Access gateway",
+      "synopsis": "Kimi & Codex desktop companion with Orbit, Creator Hub, and Access gateway",
       "desktop": {
         "entry": {
           "Name": "Sunless",
-          "Comment": "Kimi desktop RP companion and Access gateway",
+          "Comment": "Kimi & Codex desktop companion with Orbit, Creator Hub, and Access gateway",
           "StartupWMClass": "Sunless"
         }
       },

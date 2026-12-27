@@ -177,6 +177,7 @@ export class AccessTunnel {
   private readonly tsStateDir: string
   private readonly tsSockPath: string
   private provider: AccessProvider = DEFAULT_PROVIDER
+  private hasExplicitProvider = false
   private proc: ChildProcess | null = null
   private daemonProc: ChildProcess | null = null
   private daemonStartPromise: Promise<void> | null = null
@@ -306,6 +307,17 @@ export class AccessTunnel {
     return this.provider
   }
 
+  hasSavedProvider(): boolean {
+    return this.hasExplicitProvider
+  }
+
+  async isTailscaleLoggedIn(): Promise<boolean> {
+    const bins = await this.resolveTailscaleBinaries()
+    if (!bins) return false
+    const ts = await this.queryTailscaleStatus(bins)
+    return Boolean(ts.loggedIn)
+  }
+
   private loadPrefs() {
     try {
       if (!existsSync(this.prefsPath)) return
@@ -315,6 +327,7 @@ export class AccessTunnel {
       }
       if (parsed.provider === 'tailscale' || parsed.provider === 'cloudflare') {
         this.provider = parsed.provider
+        this.hasExplicitProvider = true
       }
     } catch {
       // Ignore corrupt local prefs
@@ -333,11 +346,15 @@ export class AccessTunnel {
     if (nextProvider !== 'tailscale' && nextProvider !== 'cloudflare') {
       throw new Error('Unsupported tunnel provider')
     }
-    if (nextProvider !== this.provider) {
+    const changed = nextProvider !== this.provider
+    if (changed) {
       await this.stop()
       this.provider = nextProvider
       this.authUrl = ''
       this.lastError = ''
+    }
+    if (changed || !this.hasExplicitProvider) {
+      this.hasExplicitProvider = true
       this.savePrefs()
     }
     return this.emitStatus()

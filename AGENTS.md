@@ -11,7 +11,7 @@
   5. **Internal loopback tool server (`electron/hands.ts`, ephemeral port)** serving per-turn grants for in-app Room agents & Creator Hub Workers (**60** tools: `36` in `workerTools.ts` + `24` in `bioWorkerTools.ts`). External MCP bridge (`singularity-mcp.mjs` / `mcp.json`) has been removed.
 - Removed / absent in Sunless: `singularity-mcp.mjs` / `mcp.json`, `phone/`, `templates/`, `BOT-MAKER.md`, `template-standards/`, `templateAi.ts`, `spotify.ts`, `OrbitLoregateMusic.tsx`, `dragonflies.ts`, `remote.ts`, `auth/aistudio*.ts`, `auth/antigravity.ts`, Flows, Savings, Pool.
 
-Consult [ARCHITECTURE.md](file:///home/insomniac/Desktop/ActualShit/Singularity/Sunless/ARCHITECTURE.md) for the full system blueprint.
+Consult [ARCHITECTURE.md](./ARCHITECTURE.md) for the full system blueprint.
 
 ---
 

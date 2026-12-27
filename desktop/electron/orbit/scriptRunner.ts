@@ -75,12 +75,33 @@ function computeLineDiff(before: string, after: string): { lines: OrbitScriptDif
   return { lines, added, removed, modified }
 }
 
+const MAX_CONSOLE_LOGS = 200
+const MAX_ARG_CHARS = 2_000
+const MAX_FIELD_CHARS = 200_000
+
 function formatArg(val: unknown): string {
-  if (typeof val === 'string') return val
+  let out: string
+  if (typeof val === 'string') out = val
+  else {
+    try {
+      out = JSON.stringify(val)
+    } catch {
+      out = String(val)
+    }
+  }
+  return out.length > MAX_ARG_CHARS ? `${out.slice(0, MAX_ARG_CHARS)}…` : out
+}
+
+export function checkScriptSyntax(code: string): { ok: boolean; error?: string; line?: number } {
+  const src = String(code ?? '')
+  if (!src.trim()) return { ok: true }
   try {
-    return JSON.stringify(val)
-  } catch {
-    return String(val)
+    new vm.Script(src, { filename: 'script.js' })
+    return { ok: true }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    const stackMatch = err instanceof Error && err.stack ? err.stack.match(/script\.js:(\d+)/) : null
+    return { ok: false, error: msg, line: stackMatch ? Number(stackMatch[1]) : undefined }
   }
 }
 
@@ -96,12 +117,28 @@ export type ScriptDebugTurnInput = {
   personaName?: string
 }
 
+export type ScriptTurnExecution = {
+  results: OrbitScriptDebugResult[]
+  character: {
+    name: string
+    personality: string
+    scenario: string
+    example_dialogs: string
+  }
+}
+
+function clampField(v: unknown, fallback: string): string {
+  if (typeof v !== 'string') return fallback
+  return v.length > MAX_FIELD_CHARS ? v.slice(0, MAX_FIELD_CHARS) : v
+}
+
 /**
- * Executes assigned Lorebooks & Advanced JS Scripts in priority order inside an
- * isolated, timeout-protected sandbox (zero Node/FS/network access) and returns
- * structured debug telemetry (Entries, Changes diff, Console logs, Errors).
+ * Executes assigned Lorebooks & Advanced JS Scripts in priority order inside a
+ * hardened, timeout-protected sandbox (codeGeneration disabled, JSON-isolated
+ * realm data, capped logs/field lengths) and returns BOTH structured debug
+ * telemetry and the final mutated character fields for real prompt injection.
  */
-export function runScriptDebugTurn(input: ScriptDebugTurnInput): OrbitScriptDebugResult[] {
+export function executeScriptsForTurn(input: ScriptDebugTurnInput): ScriptTurnExecution {
   const results: OrbitScriptDebugResult[] = []
   const now = Date.now()
   const msgTexts = input.messages.map((m) => String(m.content ?? ''))
@@ -151,13 +188,19 @@ export function runScriptDebugTurn(input: ScriptDebugTurnInput): OrbitScriptDebu
         })
         if (m.entry.content.trim()) {
           if (m.entry.placement === 'before_char' || m.entry.placement === 'after_char') {
-            charState.personality = charState.personality
-              ? `${charState.personality}\n\n${m.entry.content.trim()}`
-              : m.entry.content.trim()
+            charState.personality = clampField(
+              charState.personality
+                ? `${charState.personality}\n\n${m.entry.content.trim()}`
+                : m.entry.content.trim(),
+              charState.personality,
+            )
           } else {
-            charState.scenario = charState.scenario
-              ? `${charState.scenario}\n\n${m.entry.content.trim()}`
-              : m.entry.content.trim()
+            charState.scenario = clampField(
+              charState.scenario
+                ? `${charState.scenario}\n\n${m.entry.content.trim()}`
+                : m.entry.content.trim(),
+              charState.scenario,
+            )
           }
         }
       }
@@ -165,9 +208,15 @@ export function runScriptDebugTurn(input: ScriptDebugTurnInput): OrbitScriptDebu
       const source = String(sc.code ?? '')
       if (source.trim()) {
         const pushLog = (level: OrbitScriptConsoleEntry['level'], args: unknown[]) => {
+          if (consoleLogs.length >= MAX_CONSOLE_LOGS) {
+            if (consoleLogs.length === MAX_CONSOLE_LOGS) {
+              consoleLogs.push({ level: 'warn', text: `[log cap reached: ${MAX_CONSOLE_LOGS} entries]`, at: Date.now() })
+            }
+            return
+          }
           consoleLogs.push({ level, text: args.map(formatArg).join(' '), at: Date.now() })
         }
-        const contextObj = {
+        const initJson = JSON.stringify({
           character: charState,
           chat: {
             last_message: lastMsg,
@@ -179,28 +228,49 @@ export function runScriptDebugTurn(input: ScriptDebugTurnInput): OrbitScriptDebu
           user: {
             name: String(input.personaName || 'User'),
           },
-        }
-        const sandbox = {
-          context: contextObj,
-          console: {
-            log: (...a: unknown[]) => pushLog('log', a),
-            warn: (...a: unknown[]) => pushLog('warn', a),
-            info: (...a: unknown[]) => pushLog('info', a),
-            error: (...a: unknown[]) => pushLog('error', a),
-          },
-          Math,
-          Date,
-          JSON,
-          RegExp,
-          Array,
-          Object,
-          String,
-          Number,
-          Boolean,
+        })
+        const sandbox = Object.create(null) as Record<string, unknown>
+        sandbox.__initJson = initJson
+        sandbox.__log = (level: string, rawJson: string) => {
+          try {
+            const parsed = JSON.parse(rawJson)
+            pushLog(level as OrbitScriptConsoleEntry['level'], Array.isArray(parsed) ? parsed : [parsed])
+          } catch {
+            pushLog(level as OrbitScriptConsoleEntry['level'], [rawJson])
+          }
         }
         try {
-          const vmCtx = vm.createContext(sandbox)
+          // Disable dynamic code generation (blocks Function/eval/constructor.constructor escapes)
+          const vmCtx = vm.createContext(sandbox, {
+            codeGeneration: { strings: false, wasm: false },
+          })
+          // Construct context & console strictly inside the VM realm so zero host prototypes leak
+          vm.runInContext(
+            `
+            var context = JSON.parse(__initJson);
+            delete globalThis.__initJson;
+            var console = {
+              log: function() { var a = []; for (var i = 0; i < arguments.length; i++) a.push(arguments[i]); try { __log('log', JSON.stringify(a)); } catch (e) { __log('log', JSON.stringify([String(a)])); } },
+              warn: function() { var a = []; for (var i = 0; i < arguments.length; i++) a.push(arguments[i]); try { __log('warn', JSON.stringify(a)); } catch (e) { __log('warn', JSON.stringify([String(a)])); } },
+              info: function() { var a = []; for (var i = 0; i < arguments.length; i++) a.push(arguments[i]); try { __log('info', JSON.stringify(a)); } catch (e) { __log('info', JSON.stringify([String(a)])); } },
+              error: function() { var a = []; for (var i = 0; i < arguments.length; i++) a.push(arguments[i]); try { __log('error', JSON.stringify(a)); } catch (e) { __log('error', JSON.stringify([String(a)])); } },
+            };
+            `,
+            vmCtx,
+            { timeout: 100 },
+          )
           vm.runInContext(source, vmCtx, { timeout: 250, filename: `${sc.name || sc.id}.js` })
+          const outJson = vm.runInContext(
+            'JSON.stringify({ personality: context.character.personality, scenario: context.character.scenario, example_dialogs: context.character.example_dialogs })',
+            vmCtx,
+            { timeout: 100 },
+          )
+          if (typeof outJson === 'string') {
+            const mutated = JSON.parse(outJson) as Record<string, unknown>
+            charState.personality = clampField(mutated.personality, charState.personality)
+            charState.scenario = clampField(mutated.scenario, charState.scenario)
+            charState.example_dialogs = clampField(mutated.example_dialogs, charState.example_dialogs)
+          }
         } catch (err) {
           errors.push(err instanceof Error ? `${err.name}: ${err.message}` : String(err))
         }
@@ -233,5 +303,9 @@ export function runScriptDebugTurn(input: ScriptDebugTurnInput): OrbitScriptDebu
     })
   }
 
-  return results
+  return { results, character: charState }
+}
+
+export function runScriptDebugTurn(input: ScriptDebugTurnInput): OrbitScriptDebugResult[] {
+  return executeScriptsForTurn(input).results
 }

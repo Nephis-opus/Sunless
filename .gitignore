@@ -25,8 +25,10 @@ credentials_export*.json
 *.png
 !desktop/build/icon-1024.png
 !desktop/build/icons/*.png
+!desktop/src/assets/*.png
 !.github/assets/*.png
 *.jpg
+!desktop/src/assets/*.jpg
 
 # Media & test files
 *.mp3
@@ -65,3 +67,4 @@ Janitor-Bio-Stuff*/
 Domcord-Cards/
 Tempest-Engine*/
 threejs-playground/
+.wrangler/

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, safeStorage, session, shell } from 'electron'
@@ -17,7 +17,7 @@ protocol.registerSchemesAsPrivileged([
 ])
 import { parseCredential } from '../shared/cookies'
 import { formatBaseModelName, getAgentThinkingState, type EffortKey } from '../shared/models'
-import type { Access, AccessProvider, CookieProvider, Report, Settings, Skill } from '../shared/types'
+import type { Access, AccessProvider, CookieProvider, Report, Settings } from '../shared/types'
 import { modelsFor, testAgent } from './agents'
 import { checkKimiAccounts, cleanKimiToken, fetchKimiAvailableModels, parseKimiJwt, setKimiVault } from './auth/kimi'
 import { type CodexDeviceSession, exchangeCodexCode, importLocalCodexAuth, mergeCodexPoolUpdate, pollCodexDeviceTokenOnce, removeCodexAccount, requestCodexDeviceCode, setActiveCodexAccount, upsertCodexAccount } from './auth/codex'
@@ -25,7 +25,7 @@ import { AccessTunnel } from './access'
 import { CookieVault } from './cookies'
 import { OpenAIGateway } from './gateway'
 import { markdown, replay } from './export'
-import { fetchPack, importPack, loadPacks, packJson, removePack } from './packs'
+import { loadPacks } from './packs'
 import { Hands } from './hands'
 import { Engine } from './room/engine'
 import { answer, kill, type Answer } from './shell'
@@ -56,6 +56,7 @@ import {
   type OrbitCreator,
   type OrbitPersona,
   type OrbitScript,
+  type OrbitCreatorSearchParams,
   type OrbitSearchParams,
 } from '../shared/orbit'
 import type { RoomMeta } from '../shared/types'
@@ -69,13 +70,14 @@ import {
 } from './orbit/datacat'
 import { extractPngTextChunk } from './orbit/png'
 import {
+  closeLoregateMediaServer,
+  downloadLoregateEpisode,
   fetchHiAnimeEpisodes,
   fetchLoregateAnimeDetail,
   fetchLoregateDiscover,
   fetchLoregateEpisodeMeta,
   fetchLoregateSubtitles,
   fetchReanimeComments,
-  killLoregateShell,
   resolveHiAnimeStream,
   runLoregateShell,
   searchHiAnime,
@@ -87,6 +89,7 @@ import {
   discoverWikis,
   getActiveWikiExtractions,
   importEpubToVault,
+  isSafePublicWikiUrl,
   listLoregateVaults,
   listVaultFiles,
   probeCompanionMedia,
@@ -103,8 +106,19 @@ import { buildWikiAiTools, getActiveWikiAiJobs, getWikiAiLiveForRoom, runWikiAiN
 import { creatorWorkerTools, type LoregateWatchState } from './orbit/workerTools'
 import { OrbitStore } from './orbit/store'
 import { OrbitClient } from './orbit/client'
-import { runScriptDebugTurn, type ScriptDebugTurnInput } from './orbit/scriptRunner'
+import { checkScriptSyntax, executeScriptsForTurn, runScriptDebugTurn, type ScriptDebugTurnInput } from './orbit/scriptRunner'
 import { cancelWebpJob, convertVideoToWebp, saveBase64FileToDir } from './webpConvert'
+import {
+  DEFAULT_COLLAB_RELAY_URL,
+  DEFAULT_DISCORD_APP_ID,
+  parseInviteCode,
+  sanitizeSharedWatchState,
+  type CollabKind,
+  type CollabSharedScriptPayload,
+  type CollabWatchState,
+} from '../shared/collab'
+import { CollabManager } from './collab/manager'
+import { DiscordPresence } from './collab/discord'
 
 
 app.setName('Sunless')
@@ -114,7 +128,23 @@ const mac = process.platform === 'darwin'
 const IMAGE_TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif' }
 const AUTH_PARTITION = 'persist:sunless-auth'
 const DEFAULT_ZOOM_LEVEL = 2.5
-const DEFAULT_ZOOM_FACTOR = Math.pow(1.2, DEFAULT_ZOOM_LEVEL)
+const clampZoom = (level: number) => Number.isFinite(level) ? Math.max(-4, Math.min(5, Math.round(level * 2) / 2)) : DEFAULT_ZOOM_LEVEL
+const zoomState = (level: number) => ({ level: clampZoom(level), defaultLevel: DEFAULT_ZOOM_LEVEL })
+const currentZoom = () => clampZoom(typeof store?.settings.zoom === 'number' ? store.settings.zoom : DEFAULT_ZOOM_LEVEL)
+const saveZoom = (level: number) => {
+  const next = zoomState(level)
+  store?.saveSettings({ zoom: next.level })
+  emit('zoom', next)
+  return next
+}
+const applyZoom = (level: number) => {
+  const next = saveZoom(level)
+  if (win && !win.isDestroyed()) {
+    win.webContents.setZoomLevel(next.level)
+    browser?.relayout()
+  }
+  return next
+}
 
 let win: BrowserWindow | null = null
 let kimiAuthWin: BrowserWindow | null = null
@@ -128,10 +158,94 @@ let toolbox: Toolbox
 let hands: Hands
 let orbitStore: OrbitStore
 let orbitClient: OrbitClient
+let collabManager: CollabManager
+let discordPresence: DiscordPresence
+let latestWatchCollab: CollabWatchState | null = null
+let pendingJoinLink: string | null = null
+const extractDeepLinkJoin = (argv: string[]): string | null => {
+  for (const arg of argv) {
+    if (typeof arg === 'string' && arg.toLowerCase().includes('sunless://join/')) {
+      const code = parseInviteCode(arg)
+      if (code) return code
+    }
+  }
+  return null
+}
+const handleJoinDeepLink = (raw: string) => {
+  const code = parseInviteCode(raw)
+  if (!code) return
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore()
+    win.focus()
+  }
+  if (collabManager) {
+    void collabManager.joinSession(code)
+  } else {
+    pendingJoinLink = code
+  }
+}
+try {
+  app.setAsDefaultProtocolClient('sunless')
+} catch {}
+const initialDeepLink = extractDeepLinkJoin(process.argv)
+if (initialDeepLink) pendingJoinLink = initialDeepLink
+const gotSingleLock = app.requestSingleInstanceLock()
+if (!gotSingleLock) {
+  app.quit()
+} else {
+  app.on('second-instance', (_event, argv) => {
+    const code = extractDeepLinkJoin(argv)
+    if (code) handleJoinDeepLink(code)
+    else if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore()
+      win.focus()
+    }
+  })
+}
+app.on('open-url', (event, url) => {
+  if (url.toLowerCase().startsWith('sunless://join/')) {
+    event.preventDefault()
+    handleJoinDeepLink(url)
+  }
+})
 const orbitChatRuns = new Map<string, AbortController>()
 let runOrbitTurnRef: ((sessionId: string, modelOverride?: string, retryTargetMsgId?: string) => Promise<unknown>) | null = null
 let activeEditorScriptId: string | null = null
 const liveScriptDrafts = new Map<string, OrbitScript>()
+const lastScriptDebugBySession = new Map<string, import('../shared/orbit').OrbitScriptDebugResult[]>()
+
+function readScriptOrderMap(): Record<string, string[]> {
+  try {
+    const raw = store.keys()['orbit:script-order']
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, string[]>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeScriptOrderForBot(botId: string, scriptIds: string[]) {
+  const key = String(botId || '').trim().toLowerCase()
+  if (!key) return {}
+  const map = readScriptOrderMap()
+  map[key] = scriptIds.map((id) => String(id || '').trim()).filter(Boolean)
+  store.setKey('orbit:script-order', JSON.stringify(map))
+  return map
+}
+
+function resolveBotScripts(botId: string): OrbitScript[] {
+  const botLower = String(botId || '').trim().toLowerCase()
+  if (!botLower) return []
+  const list = orbitClient
+    .getCachedScripts()
+    .map((s) => liveScriptDrafts.get(s.id) ?? s)
+    .filter((s) => s.attachedCharacters.some((c) => String(c.id || '').trim().toLowerCase() === botLower))
+  const savedOrder = readScriptOrderMap()[botLower]
+  if (!savedOrder?.length) return list
+  const rank = new Map(savedOrder.map((id, i) => [id, i]))
+  return [...list].sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999))
+}
 let loregateWatchState: LoregateWatchState = {
   active: false,
   anime: null,
@@ -146,10 +260,88 @@ const loregatePendingCmds = new Map<
   string,
   { resolve: (res: Record<string, unknown>) => void; timer: ReturnType<typeof setTimeout> }
 >()
+let loregateReady = false
+const loregateReadyWaiters = new Set<() => void>()
+
+function setLoregateReady(ready: boolean) {
+  loregateReady = ready
+  if (ready && loregateReadyWaiters.size > 0) {
+    const list = Array.from(loregateReadyWaiters)
+    loregateReadyWaiters.clear()
+    for (const wake of list) wake()
+  }
+}
+
+function waitForLoregateReady(timeoutMs = 4_000): Promise<boolean> {
+  if (loregateReady) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const onReady = () => {
+      clearTimeout(timer)
+      loregateReadyWaiters.delete(onReady)
+      resolve(true)
+    }
+    const timer = setTimeout(() => {
+      loregateReadyWaiters.delete(onReady)
+      resolve(false)
+    }, timeoutMs)
+    loregateReadyWaiters.add(onReady)
+  })
+}
 const bioPendingCmds = new Map<
   string,
   { resolve: (res: Record<string, unknown>) => void; timer: ReturnType<typeof setTimeout> }
 >()
+let bioEditorReady = false
+const bioReadyWaiters = new Set<() => void>()
+
+function setBioEditorReady(ready: boolean) {
+  bioEditorReady = ready
+  if (ready && bioReadyWaiters.size > 0) {
+    const list = Array.from(bioReadyWaiters)
+    bioReadyWaiters.clear()
+    for (const wake of list) wake()
+  }
+}
+
+function waitForBioEditorReady(timeoutMs = 4_000): Promise<boolean> {
+  if (bioEditorReady) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    const onReady = () => {
+      clearTimeout(timer)
+      bioReadyWaiters.delete(onReady)
+      resolve(true)
+    }
+    const timer = setTimeout(() => {
+      bioReadyWaiters.delete(onReady)
+      resolve(false)
+    }, timeoutMs)
+    bioReadyWaiters.add(onReady)
+  })
+}
+
+function pruneOrphanedBioAssets() {
+  try {
+    const assetsDir = join(orbitStore.rootDir, 'bio_assets')
+    if (!existsSync(assetsDir)) return
+    const referenced = new Set<string>()
+    const raw = JSON.stringify(orbitStore.listBioProjects())
+    for (const m of raw.matchAll(/bio-asset:\/\/local\/([a-zA-Z0-9._-]+)/g)) {
+      referenced.add(m[1])
+    }
+    const cutoff = Date.now() - 60_000
+    for (const file of readdirSync(assetsDir)) {
+      if (referenced.has(file)) continue
+      const full = join(assetsDir, file)
+      try {
+        const st = statSync(full)
+        if (st.isFile() && st.mtimeMs < cutoff) unlinkSync(full)
+      } catch {}
+    }
+  } catch {}
+}
+
+const BIO_ALLOWED_EXTS = new Set(['.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif'])
+const BIO_MAX_ASSET_BYTES = 20 * 1024 * 1024
 
 function saveBioAssetLocal(opts: { filePath?: string; name?: string; mime?: string; base64?: string }) {
   const assetsDir = join(orbitStore.rootDir, 'bio_assets')
@@ -164,16 +356,25 @@ function saveBioAssetLocal(opts: { filePath?: string; name?: string; mime?: stri
           : mime === 'image/webp' ? '.webp'
             : mime === 'image/gif' ? '.gif'
               : ''
-  const ext = ['.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif'].includes(extFromName)
-    ? extFromName
-    : (extFromMime || '.png')
+  const ext = BIO_ALLOWED_EXTS.has(extFromName) ? extFromName : (extFromMime || '.png')
   const fileId = `${Date.now().toString(36)}_${randomUUID().slice(0, 8)}${ext}`
   const dest = join(assetsDir, fileId)
-  if (opts?.filePath && existsSync(opts.filePath)) {
+  if (opts?.filePath) {
+    if (!existsSync(opts.filePath)) return { ok: false, error: 'Asset file not found.' }
+    const fpExt = extname(opts.filePath).toLowerCase()
+    if (!BIO_ALLOWED_EXTS.has(fpExt)) {
+      return { ok: false, error: `Unsupported image type: ${fpExt || 'unknown'}` }
+    }
+    const st = statSync(opts.filePath)
+    if (!st.isFile()) return { ok: false, error: 'Asset path is not a regular file.' }
+    if (st.size > BIO_MAX_ASSET_BYTES) return { ok: false, error: 'Asset exceeds 20 MB limit.' }
     copyFileSync(opts.filePath, dest)
   } else if (opts?.base64) {
     const b64 = opts.base64.includes(',') ? opts.base64.slice(opts.base64.indexOf(',') + 1) : opts.base64
-    writeFileSync(dest, Buffer.from(b64, 'base64'))
+    const buf = Buffer.from(b64, 'base64')
+    if (buf.length === 0) return { ok: false, error: 'Empty asset payload.' }
+    if (buf.length > BIO_MAX_ASSET_BYTES) return { ok: false, error: 'Asset exceeds 20 MB limit.' }
+    writeFileSync(dest, buf)
   } else {
     return { ok: false, error: 'Missing asset payload.' }
   }
@@ -238,17 +439,21 @@ function createWindow() {
       ? { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 18, y: 15 } }
       : process.platform === 'win32' ? { titleBarStyle: 'hidden' as const, titleBarOverlay: { color: '#00000000', symbolColor: dark ? '#f2f0ea' : '#0d0d0c', height: 52 } } : {}),
     ...(mac ? {} : { icon: join(__dirname, '../build/icon-1024.png') }),
-    webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, zoomFactor: DEFAULT_ZOOM_FACTOR },
+    webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, zoomFactor: Math.pow(1.2, currentZoom()) },
   })
   win.once('ready-to-show', () => {
     win?.maximize()
     win?.show()
   })
   win.webContents.once('did-finish-load', () => {
-    win?.webContents.setZoomLevel(DEFAULT_ZOOM_LEVEL)
+    const level = currentZoom()
+    win?.webContents.setZoomLevel(level)
+    emit('zoom', zoomState(level))
   })
   if (!mac) win.removeMenu()
-  bindZoom(win.webContents, () => browser?.relayout(), DEFAULT_ZOOM_LEVEL)
+  bindZoom(win.webContents, () => browser?.relayout(), DEFAULT_ZOOM_LEVEL, (level) => {
+    saveZoom(level)
+  })
   win.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown') return
     if (input.key === 'F11' && !input.control && !input.alt && !input.meta) {
@@ -272,7 +477,19 @@ function createWindow() {
   win.webContents.on('will-navigate', (e) => { if (!process.env.VITE_URL) e.preventDefault() })
   if (process.env.VITE_URL) void win.loadURL(process.env.VITE_URL)
   else void win.loadFile(join(__dirname, 'renderer/index.html'))
-  win.on('closed', () => { win = null })
+  win.on('closed', () => {
+    win = null
+    setBioEditorReady(false)
+    setLoregateReady(false)
+  })
+  win.webContents.on('did-start-loading', () => {
+    setBioEditorReady(false)
+    setLoregateReady(false)
+  })
+  win.on('app-command', (_e, cmd) => {
+    if (cmd === 'browser-backward') emit('nav', 'back')
+    else if (cmd === 'browser-forward') emit('nav', 'forward')
+  })
 }
 
 function notify(title: string, body: string, room: string) {
@@ -479,7 +696,6 @@ function wire() {
   h('room:send', (id: string, text: string, access: Access, arena: boolean, files?: string[], quotes?: import('../shared/types').QuoteRef[]) => {
     engine.send(id, text, access, { arena, files, quotes })
   })
-  h('room:project', (id: string, on: boolean) => engine.setProject(id, on))
   h('room:rewind', (id: string, target: { event?: string; ref?: string }) => engine.rewind(id, target))
   h('room:undo', (id: string, eventId: string, opts?: { revertFiles?: boolean }) => engine.undo(id, eventId, opts))
   h('room:changed', (id: string, event: string) => engine.changedSince(id, event))
@@ -487,10 +703,12 @@ function wire() {
   h('room:changes', (id: string, event: string) => engine.changesFor(id, event))
   h('room:show', (id: string, rel: string) => {
     const meta = store.room(id)
-    if (!meta) return null
+    if (!meta) return 'missing'
     const full = resolve(meta.workspace, rel)
-    if (!full.startsWith(resolve(meta.workspace) + sep)) return null
-    return existsSync(full) ? readFileSync(full, 'utf8').slice(0, 200_000) : null
+    if (!full.startsWith(resolve(meta.workspace) + sep)) return 'missing'
+    if (!existsSync(full)) return 'missing'
+    shell.showItemInFolder(full)
+    return 'ok'
   })
   h('room:file', (id: string, asked: string) => {
     const meta = store.room(id)
@@ -570,7 +788,7 @@ function wire() {
   h('attach:data', (dataUrl: string, ext = 'png', folder?: string) => {
     const m = dataUrl.match(/^data:[^;]+;base64,(.+)$/)
     if (!m) return null
-    const dir = folder && existsSync(folder) ? folder : join(store.dir, 'attachments')
+    const dir = folder && existsSync(folder) ? join(folder, '.sunless', 'attachments') : join(store.dir, 'attachments')
     mkdirSync(dir, { recursive: true })
     const dest = join(dir, `${Date.now().toString(36)}-${randomUUID().slice(0, 6)}.${ext.replace(/[^a-z0-9]/gi, '') || 'png'}`)
     writeFileSync(dest, Buffer.from(m[1], 'base64'))
@@ -606,18 +824,74 @@ function wire() {
 
   // Tools & settings
   h('tools', () => toolbox.list())
-  h('tools:set', (id: string, patch: { on?: boolean; input?: string; secrets?: Record<string, string> }) => toolbox.configure(id, patch))
-  h('tools:secrets', (id: string) => Object.fromEntries(Object.keys(store.keys()).filter((k) => k.startsWith(`tool:${id}:`)).map((k) => [k.split(':')[2], true])))
   h('settings', () => store.settings)
   h('settings:set', async (patch: Partial<Settings>) => {
     store.saveSettings(patch)
     if (patch.autoUpdate !== undefined) updates?.setAuto(patch.autoUpdate)
+    if (patch.discordActivity !== undefined || patch.discordAppId !== undefined) {
+      discordPresence?.configure({
+        enabled: store.settings.discordActivity !== false,
+        clientId: store.settings.discordAppId || DEFAULT_DISCORD_APP_ID,
+      })
+    }
+    if (patch.collabRelayUrl !== undefined && collabManager) {
+      emit('collab', collabManager.getState())
+    }
     if (patch.models) clearSpent(...Object.keys(patch.models))
     if (patch.models || patch.disabled) await engine.sync()
     return store.settings
   })
+  h('collab:state', () => collabManager?.getState())
+  h('collab:host', (input: { kind: CollabKind; targetId: string; targetName: string }) =>
+    collabManager.hostSession({
+      kind: input?.kind === 'script' ? 'script' : input?.kind === 'watch' ? 'watch' : 'character',
+      targetId: String(input?.targetId ?? ''),
+      targetName: String(input?.targetName ?? ''),
+    }),
+  )
+  h('collab:join', (raw: string) => collabManager.joinSession(String(raw ?? '')))
+  h('collab:stop', (closeForEveryone?: boolean) => collabManager.stopSession(closeForEveryone !== false))
+  h('collab:revert', (input?: { kind?: CollabKind; targetId?: string }) =>
+    collabManager.revertToSnapshot(input?.kind, input?.targetId),
+  )
+  h('collab:field', (field: string) => {
+    collabManager?.setEditingField(String(field ?? ''))
+    return true
+  })
+  h('collab:pushCharacter', (draft: OrbitCharacterDraft) => {
+    collabManager?.pushCharacterPatch(draft)
+    return true
+  })
+  h('collab:pushScript', (script: CollabSharedScriptPayload) => {
+    collabManager?.pushScriptPatch(script)
+    return true
+  })
+  h('collab:pushWatch', (watch: CollabWatchState) => {
+    const clean = sanitizeSharedWatchState(watch)
+    latestWatchCollab = clean
+    collabManager?.pushWatchState(clean)
+    return true
+  })
+  h('discord:status', () => ({ connected: discordPresence?.isConnected() ?? false }))
+  h('discord:presence', (input: { details?: string; state?: string } | null) => {
+    if (!input || !String(input.details ?? '').trim()) {
+      collabManager?.setIdlePresence(null)
+      return true
+    }
+    collabManager?.setIdlePresence({
+      details: String(input.details).trim(),
+      state: input.state ? String(input.state).trim() : undefined,
+    })
+    return true
+  })
+  h('zoom:get', () => zoomState(win && !win.isDestroyed() ? win.webContents.getZoomLevel() : currentZoom()))
+  h('zoom:set', (level: number) => applyZoom(level))
+  h('zoom:step', (delta: number) => {
+    const cur = win && !win.isDestroyed() ? win.webContents.getZoomLevel() : currentZoom()
+    return applyZoom(cur + (Number.isFinite(delta) ? delta : 0))
+  })
+  h('zoom:reset', () => applyZoom(DEFAULT_ZOOM_LEVEL))
   h('keys', () => ({ 'codex-oauth': Boolean(store.keys()['codex-oauth']) }))
-  h('keys:set', async (_provider: string, _key: string) => engine.agents)
   h('keys:secure', () => safeStorage.isAsyncEncryptionAvailable())
 
   // Codex OAuth (ChatGPT subscription device-code flow + multi-account pool)
@@ -673,20 +947,8 @@ function wire() {
 
   // Kimi Cookie Vault
   h('cookies:list', (provider?: CookieProvider) => cookies.list(provider))
-  h('cookies:stack', (provider: CookieProvider, raw: string) => {
-    const res = cookies.stack(provider, raw)
-    gateway?.invalidate()
-    void engine?.refresh()
-    return res
-  })
   h('cookies:remove', (id: string) => {
     const res = cookies.remove(id)
-    gateway?.invalidate()
-    void engine?.refresh()
-    return res
-  })
-  h('cookies:use', (id: string) => {
-    const res = cookies.setActive(id)
     gateway?.invalidate()
     void engine?.refresh()
     return res
@@ -704,15 +966,17 @@ function wire() {
     return { ...checked, accounts: cookies.list() }
   })
   h('kimi:models', async (forceRefresh = false) => {
-    const creds = cookies.credentials('kimi')
-    if (creds.length > 0) {
-      const checked = await checkKimiAccounts(
-        creds,
-        (id, status, warning) => cookies.markStatus(id, status, warning),
-        (id, nextToken) => cookies.updateToken(id, nextToken),
-        (id, patch) => cookies.updateMeta(id, patch),
-      ).catch(() => null)
-      if (checked?.liveModels?.length) return checked.liveModels
+    if (forceRefresh) {
+      const creds = cookies.credentials('kimi')
+      if (creds.length > 0) {
+        const checked = await checkKimiAccounts(
+          creds,
+          (id, status, warning) => cookies.markStatus(id, status, warning),
+          (id, nextToken) => cookies.updateToken(id, nextToken),
+          (id, patch) => cookies.updateMeta(id, patch),
+        ).catch(() => null)
+        if (checked?.liveModels?.length) return checked.liveModels
+      }
     }
     return fetchKimiAvailableModels({ forceRefresh: Boolean(forceRefresh) })
   })
@@ -1190,11 +1454,20 @@ function wire() {
   })
   h('access:provider', (provider: AccessProvider) => accessTunnel.setProvider(provider))
   h('access:start', async (port?: number) => {
-    const targetPort = port ?? accessTunnel.getPort()
+    const prevPort = accessTunnel.getPort()
+    const targetPort = port ?? prevPort
     await gateway.start(targetPort)
-    const next = await accessTunnel.start(port)
-    if (next.state === 'needs_login' && next.authUrl) void shell.openExternal(next.authUrl)
-    return next
+    try {
+      const next = await accessTunnel.start(port)
+      if (next.state !== 'online' && next.state !== 'needs_login' && next.port !== targetPort) {
+        await gateway.start(next.port).catch(() => {})
+      }
+      if (next.state === 'needs_login' && next.authUrl) void shell.openExternal(next.authUrl)
+      return next
+    } catch (e) {
+      if (prevPort !== targetPort) await gateway.start(prevPort).catch(() => {})
+      throw e
+    }
   })
   h('access:login', async () => {
     const next = await accessTunnel.login()
@@ -1218,7 +1491,6 @@ function wire() {
 
   // Updates, notices, diagnostics, packs, skills, search
   h('update', () => updates?.state)
-  h('update:check', () => updates?.check())
   h('update:install', () => updates?.install())
   h('update:download', () => updates?.download())
   h('notices', () => updates?.shown() ?? [])
@@ -1227,41 +1499,7 @@ function wire() {
   h('report:send', (r: Report) => send(r, store.dir, Object.values(store.keys())))
   h('error:log', (message: string) => logError('window', String(message).slice(0, 4000)))
   h('packs', () => packs())
-  h('packs:import', async () => {
-    if (!win) return null
-    const r = await dialog.showOpenDialog(win, { title: 'Import a pack', filters: [{ name: 'Sunless pack', extensions: ['json'] }], properties: ['openFile'] })
-    if (r.canceled) return null
-    return importPack(r.filePaths[0], join(store.dir, 'packs'))
-  })
-  h('packs:link', (url: string) => fetchPack(url, join(store.dir, 'packs')))
-  h('packs:remove', (id: string) => removePack(id, join(store.dir, 'packs')))
-  h('packs:export', (id: string) => {
-    const p = packs().find((x) => x.id === id)
-    return p ? saveAs('Share a pack', `${p.id}.json`, 'json', packJson(p)) : null
-  })
   h('skills', () => store.skills)
-  h('skills:export', (id: string) => {
-    const s = store.skills.find((x) => x.id === id)
-    return s ? saveAs('Share a skill', `${slug(s.name)}.skill.json`, 'json', JSON.stringify({ kind: 'sunless-skill', ...s, from: undefined }, null, 2)) : null
-  })
-  h('skills:import', async () => {
-    if (!win) return null
-    const r = await dialog.showOpenDialog(win, { title: 'Import a skill', filters: [{ name: 'Sunless skill', extensions: ['json'] }], properties: ['openFile'] })
-    if (r.canceled) return null
-    const s = JSON.parse(readFileSync(r.filePaths[0], 'utf8')) as Partial<Skill>
-    if (typeof s.name !== 'string' || typeof s.brief !== 'string' || !Array.isArray(s.steps)) throw new Error('That file is not a Sunless skill')
-    const skill: Skill = { id: randomUUID().slice(0, 12), name: s.name.slice(0, 80), brief: s.brief, steps: s.steps.filter((x) => typeof x === 'string').slice(0, 20), crew: ['kimi'], pack: s.pack, from: '', created: Date.now() }
-    store.skills = [skill, ...store.skills]
-    store.saveSkills()
-    emit('skills', store.skills)
-    return skill
-  })
-  h('skills:remove', (id: string) => {
-    store.skills = store.skills.filter((s) => s.id !== id)
-    store.saveSkills()
-    emit('skills', store.skills)
-    return store.skills
-  })
   h('search', (q: string) => engine.search(q))
 
   // ---- Orbit (Character Hub, SillyTavern Cards, Proxy Unmask & Dedicated RP Chat) ----
@@ -1284,7 +1522,35 @@ function wire() {
     const persona = personas.items.find((p) => p.id === session.personaId) ?? orbitStore.getActivePersona()
     const retryIdx = retryTargetMsgId ? messages.findIndex((m) => m.id === retryTargetMsgId) : -1
     const promptHistory = retryIdx >= 0 ? messages.slice(0, retryIdx) : messages
-    const { system, turns } = buildOrbitChatTurns(card, persona, promptHistory, session.settings)
+
+    // Execute attached Scripts & Lorebooks in persisted priority order and inject mutated fields into this turn's prompt
+    const botScripts = resolveBotScripts(session.botId)
+    let effectiveCard = card
+    if (botScripts.length > 0) {
+      const exec = executeScriptsForTurn({
+        scripts: botScripts,
+        character: {
+          name: card.chatName || card.name,
+          personality: card.personality || '',
+          scenario: card.scenario || '',
+          example_dialogs: card.exampleDialogs || '',
+        },
+        messages: promptHistory.map((m) => ({ role: m.role, content: m.content })),
+        personaName: persona.name || 'User',
+      })
+      effectiveCard = {
+        ...card,
+        personality: exec.character.personality,
+        scenario: exec.character.scenario,
+        exampleDialogs: exec.character.example_dialogs,
+      }
+      lastScriptDebugBySession.set(sessionId, exec.results)
+      emit('orbit:script-debug-results', exec.results)
+    } else {
+      lastScriptDebugBySession.delete(sessionId)
+    }
+
+    const { system, turns } = buildOrbitChatTurns(effectiveCard, persona, promptHistory, session.settings)
     const targetModel = (modelOverride || session.settings.model || '').trim() || 'default'
 
     const msgId = retryTargetMsgId || `msg_${Date.now().toString(36)}_${randomUUID().slice(0, 4)}`
@@ -1502,20 +1768,39 @@ function wire() {
           if (typeof parsed.expiresAt === 'number' && parsed.expiresAt <= Date.now() + 60_000) return
 
           // Immediately close the heavy JanitorAI popup window before starting vault sync
+          if (orbitAccountSwitchInFlight) {
+            captured = true
+            closeAuthWindow()
+            finish({ ok: false, status: orbitClient.getAccountStatus(), accounts: orbitClient.listSavedAccounts(), error: 'An account switch is already in progress.' })
+            return
+          }
           captured = true
+          orbitAccountSwitchInFlight = true
           closeAuthWindow()
           abortAllOrbitChatRuns()
           emit('orbit:login:progress', { active: true, reset: true, label: 'Connecting JanitorAI session…', progress: 5 })
 
-          const res = await orbitClient.connectAccount(raw, 'in-app-browser', (step) => {
-            emit('orbit:login:progress', { active: true, ...step })
-          })
-          if (res.ok) {
-            emit('orbit:login:progress', { active: true, label: 'Opening Orbit…', progress: 100 })
-            finish({ ok: true, status: res.status, accounts: orbitClient.listSavedAccounts() })
-          } else {
+          try {
+            const res = await orbitClient.connectAccount(raw, 'in-app-browser', (step) => {
+              emit('orbit:login:progress', { active: true, ...step })
+            })
+            if (res.ok) {
+              emit('orbit:login:progress', { active: true, label: 'Opening Orbit…', progress: 100 })
+              finish({ ok: true, status: res.status, accounts: orbitClient.listSavedAccounts() })
+            } else {
+              emit('orbit:login:progress', { active: false, label: '', progress: 0 })
+              finish({ ok: false, status: res.status, accounts: orbitClient.listSavedAccounts(), error: res.error })
+            }
+          } catch (e) {
             emit('orbit:login:progress', { active: false, label: '', progress: 0 })
-            finish({ ok: false, status: res.status, accounts: orbitClient.listSavedAccounts(), error: res.error })
+            finish({
+              ok: false,
+              status: orbitClient.getAccountStatus(),
+              accounts: orbitClient.listSavedAccounts(),
+              error: e instanceof Error ? e.message : 'Failed to connect account.',
+            })
+          } finally {
+            orbitAccountSwitchInFlight = false
           }
         } finally {
           probing = false
@@ -1542,30 +1827,40 @@ function wire() {
     proxyModels: [...ORBIT_PROXY_MODELS],
     extractionScript: ORBIT_EXTRACTION_SCRIPT,
     interceptCount: orbitStore.listIntercepts(100).length,
-    account: await orbitClient.getFreshAccountStatus(),
+    account: await orbitClient.getFreshAccountStatusWithProfile(),
     accounts: orbitClient.listSavedAccounts(),
   }))
   h('orbit:models', () => gateway.listConnectedModels())
   h('orbit:search', (params?: OrbitSearchParams) => orbitClient.searchCards(params))
+  h('orbit:creators:search', (params?: OrbitCreatorSearchParams) => orbitClient.searchCreators(params))
+  h('orbit:notifications', (opts?: { limit?: number; offset?: number; archived?: boolean }) =>
+    orbitClient.fetchNotifications(opts),
+  )
+  h('orbit:notifications:readAll', () => orbitClient.markAllNotificationsRead())
+  h('orbit:notifications:archiveAll', () => orbitClient.archiveAllNotifications())
   h('orbit:resolve', (q: string) => orbitClient.resolveQuery(String(q ?? '')))
-  h('orbit:bot', (botId: string) => orbitClient.fetchBotDetails(String(botId ?? '')))
+  h('orbit:bot', (botId: string) => orbitClient.fetchBotDetails(String(botId ?? ''), { ensureFull: true }))
   h('orbit:bot:scripts', (botId: string, isOwner?: boolean) => orbitClient.fetchBotScripts(String(botId ?? ''), Boolean(isOwner)))
   h('orbit:bot:reviews', (botId: string, page?: number, size?: number, sortBy?: 'likes' | 'latest' | 'oldest') =>
     orbitClient.fetchBotReviews(String(botId ?? ''), page, size, sortBy),
   )
   h('orbit:review:replies', (reviewId: string) => orbitClient.fetchReviewReplies(String(reviewId ?? '')))
+  h('orbit:review:gif', (contentType: string, slug: string) =>
+    orbitClient.resolveReviewGif(String(contentType ?? 'gif'), String(slug ?? '')),
+  )
   h('orbit:review:create', (botId: string, content: string) => orbitClient.createBotReview(String(botId ?? ''), String(content ?? '')))
   h('orbit:review:reply', (reviewId: string, content: string) => orbitClient.createReviewReply(String(reviewId ?? ''), String(content ?? '')))
   h('orbit:review:like', (kind: 'review' | 'comment', targetId: string) =>
     orbitClient.toggleReviewLike(kind === 'comment' ? 'comment' : 'review', String(targetId ?? '')),
   )
   const ensureOrbitAccessOnline = async () => {
-    if (accessTunnel.getProvider() !== 'tailscale') {
-      await accessTunnel.setProvider('tailscale').catch(() => {})
+    if (!accessTunnel.hasSavedProvider()) {
+      const tsSignedIn = await accessTunnel.isTailscaleLoggedIn().catch(() => false)
+      await accessTunnel.setProvider(tsSignedIn ? 'tailscale' : 'cloudflare').catch(() => {})
     }
     const st = await accessTunnel.status()
     if (st.state === 'online') return { action: 'already_online' as const, status: st }
-    if (st.installed && st.loggedIn) {
+    if (st.installed && (st.provider === 'cloudflare' || st.loggedIn)) {
       await gateway.start(accessTunnel.getPort())
       const next = await accessTunnel.start()
       return { action: next.state === 'online' ? ('started' as const) : ('needs_setup' as const), status: next }
@@ -1590,25 +1885,35 @@ function wire() {
 
   h('orbit:bio:list', () => orbitStore.listBioProjects())
   h('orbit:bio:save', (project: any) => orbitStore.saveBioProject(project))
-  h('orbit:bio:delete', (id: string) => orbitStore.deleteBioProject(String(id ?? '')))
+  h('orbit:bio:delete', (id: string) => {
+    const ok = orbitStore.deleteBioProject(String(id ?? ''))
+    if (ok) pruneOrphanedBioAssets()
+    return ok
+  })
+  h('orbit:bio:ready', (ready: boolean) => {
+    setBioEditorReady(Boolean(ready))
+    return true
+  })
   h('orbit:bio:save-asset', (opts: { filePath?: string; name?: string; mime?: string; base64?: string }) => saveBioAssetLocal(opts))
   h('orbit:bio:worker-cmd-reply', (reqId: string, result: Record<string, unknown>) => {
     const pending = bioPendingCmds.get(String(reqId || ''))
     if (!pending) return false
     clearTimeout(pending.timer)
     bioPendingCmds.delete(String(reqId || ''))
-    pending.resolve(result && typeof result === 'object' ? result : { ok: false, error: 'Empty Bio Editor reply.' })
+    pending.resolve(result && typeof result === 'object' ? result : { ok: false, error: 'Empty Bio Studio reply.' })
     return true
   })
-  h('orbit:bio:export-png', async (opts: { filename?: string; dataUrl?: string }) => {
+  h('orbit:bio:export-png', async (opts: { filename?: string; dataUrl?: string; format?: 'png' | 'webp' }) => {
     const rawUrl = String(opts?.dataUrl ?? '')
     const base64 = rawUrl.includes(',') ? rawUrl.slice(rawUrl.indexOf(',') + 1) : rawUrl
     if (!base64) return { ok: false, error: 'Empty image payload.' }
-    const defaultName = (String(opts?.filename ?? 'bio-frame').replace(/[^a-zA-Z0-9._-]+/g, '-') || 'bio-frame') + '.png'
+    const fmt = opts?.format === 'webp' || rawUrl.startsWith('data:image/webp') ? 'webp' : 'png'
+    const baseName = String(opts?.filename ?? 'bio-frame').replace(/\.(png|webp)$/i, '').replace(/[^a-zA-Z0-9._-]+/g, '-') || 'bio-frame'
+    const defaultName = `${baseName}.${fmt}`
     const dialogOpts = {
-      title: 'Export PNG',
+      title: fmt === 'webp' ? 'Export WebP' : 'Export PNG',
       defaultPath: join(app.getPath('downloads'), defaultName),
-      filters: [{ name: 'PNG Image', extensions: ['png'] }],
+      filters: [{ name: fmt === 'webp' ? 'WebP Image' : 'PNG Image', extensions: [fmt] }],
     }
     const res = win ? await dialog.showSaveDialog(win, dialogOpts) : await dialog.showSaveDialog(dialogOpts)
     if (res.canceled || !res.filePath) return { ok: false, canceled: true }
@@ -1651,7 +1956,13 @@ function wire() {
     let failed = 0
     let totalIntros = 0
 
+    const startAuthGen = orbitClient.getAuthGeneration()
+    let aborted = false
     for (let i = 0; i < cards.length; i++) {
+      if (orbitClient.getAuthGeneration() !== startAuthGen) {
+        aborted = true
+        break
+      }
       const card = cards[i]
       emit('orbit:characters:exportProgress', {
         done: i,
@@ -1695,7 +2006,7 @@ function wire() {
       currentName: '',
     })
 
-    return { ok: failed === 0, dir, total: cards.length, saved, failed, totalIntros, errors }
+    return { ok: failed === 0 && !aborted, aborted, dir, total: cards.length, saved, failed, totalIntros, errors }
   })
   h('orbit:creator', (creatorId: string) => orbitClient.fetchCreatorProfile(String(creatorId ?? '')))
   h('orbit:creator:bots', (creatorId: string, page?: number, limit?: number, sort?: string) =>
@@ -1703,6 +2014,7 @@ function wire() {
   )
   h('orbit:library', (q?: string) => orbitStore.listSavedCards(q ?? ''))
   h('orbit:library:sync', () => orbitClient.syncFavorites())
+  h('orbit:library:syncDetailed', () => orbitClient.syncFavoritesDetailed())
   h('orbit:library:folders', () => orbitStore.listLibraryFolders())
   h('orbit:library:folder:create', (name: string) => orbitStore.createLibraryFolder(String(name ?? '')))
   h('orbit:library:folder:rename', (folderId: string, name: string) =>
@@ -1714,6 +2026,7 @@ function wire() {
   )
   h('orbit:characters', (q?: string) => orbitStore.listMyCards(q ?? ''))
   h('orbit:characters:sync', () => orbitClient.syncMyCharacters())
+  h('orbit:characters:syncDetailed', () => orbitClient.syncMyCharactersDetailed())
   h('orbit:character:delete', (botId: string) => orbitClient.deleteMyCharacterUpstream(String(botId ?? '')))
   h('orbit:tags', () => orbitClient.listOfficialTags())
   h('orbit:tags:suggest', (prefix: string) => orbitClient.suggestCustomTags(String(prefix ?? '')))
@@ -1803,11 +2116,14 @@ function wire() {
     }),
   )
   h('orbit:save', (botId: string, card?: OrbitCard) => orbitClient.saveFavoriteUpstream(String(botId ?? ''), card))
+  h('orbit:saveDetailed', (botId: string, card?: OrbitCard) => orbitClient.saveFavoriteUpstreamDetailed(String(botId ?? ''), card))
   h('orbit:unsave', (botId: string) => orbitClient.removeFavoriteUpstream(String(botId ?? '')))
+  h('orbit:unsaveDetailed', (botId: string) => orbitClient.removeFavoriteUpstreamDetailed(String(botId ?? '')))
   h('orbit:following', () => ({
     ids: orbitStore.listFollowing(),
     creators: orbitStore.getCreatorsBatch(orbitStore.listFollowing()),
   }))
+  h('orbit:following:sync', () => orbitClient.syncFollowingList())
   h('orbit:following:feed', (opts?: number | { page?: number; pageSize?: number; forceRefresh?: boolean }) =>
     orbitClient.fetchFollowingFeed(opts),
   )
@@ -1952,6 +2268,7 @@ function wire() {
     return { ok: true, bot: saved, intros: saved.greetings.length }
   })
   h('orbit:personas', () => orbitStore.listPersonas())
+  h('orbit:personas:sync', () => orbitClient.syncPersonasDetailed())
   h('orbit:persona:save', (persona: Partial<OrbitPersona> & { name: string }) => orbitClient.savePersonaUpstream(persona))
   h('orbit:persona:uploadImage', (payload: { base64: string; filename: string; mimeType: string }) => orbitClient.uploadPersonaImage(payload))
   h('orbit:persona:activate', (id: string) => orbitStore.activatePersona(String(id ?? '')))
@@ -2005,6 +2322,11 @@ function wire() {
     return res
   })
   h('orbit:script:debug-run', (payload: ScriptDebugTurnInput) => runScriptDebugTurn(payload))
+  h('orbit:script:check-syntax', (code: string) => checkScriptSyntax(String(code ?? '')))
+  h('orbit:script:order:get', () => readScriptOrderMap())
+  h('orbit:script:order:set', (botId: string, scriptIds: string[]) =>
+    writeScriptOrderForBot(String(botId ?? ''), Array.isArray(scriptIds) ? scriptIds.map(String) : []),
+  )
   h('loregate:ani:search', (query: string, provider?: 'hianime' | 'hstream') =>
     provider === 'hstream' ? searchHStream(String(query ?? '')) : searchHiAnime(String(query ?? '')),
   )
@@ -2235,7 +2557,23 @@ function wire() {
     })
     return true
   })
-  h('loregate:shell:kill', (runId: string) => killLoregateShell(String(runId || 'default')))
+  h('loregate:ready', (ready: boolean) => {
+    setLoregateReady(Boolean(ready))
+    return true
+  })
+  h('loregate:download-episode', (opts: { url?: string; referer?: string; filename?: string }) =>
+    downloadLoregateEpisode(
+      {
+        url: String(opts?.url || ''),
+        referer: typeof opts?.referer === 'string' ? opts.referer : undefined,
+        filename: String(opts?.filename || 'episode.mp4'),
+      },
+      workspace(),
+      (kind, text, code) => {
+        emit('loregate:term', { runId: 'loregate-main', kind, text, code })
+      },
+    ),
+  )
   h('loregate:state:sync', (state: Partial<LoregateWatchState>) => {
     if (state && typeof state === 'object') {
       loregateWatchState = {
@@ -2279,14 +2617,11 @@ function wire() {
     orbitChatRuns.get(sessionId)?.abort()
     return orbitClient.deleteSessionUpstream(String(sessionId ?? ''))
   })
-  h('orbit:intercepts', (limit?: number) => orbitStore.listIntercepts(limit))
-  h('orbit:intercepts:clear', () => { orbitStore.clearIntercepts(); return true })
   h('orbit:account:status', () => orbitClient.getFreshAccountStatusWithProfile())
   h('orbit:accounts:list', () => orbitClient.listSavedAccounts())
   h('orbit:account:login', (opts?: { freshAccount?: boolean }) =>
     startOrbitBrowserLogin({ freshAccount: opts?.freshAccount ?? true }),
   )
-  h('orbit:account:add', () => startOrbitBrowserLogin({ freshAccount: true }))
   h('orbit:account:connect', async (raw: string) => {
     const cleanRaw = String(raw ?? '').trim()
     if (!cleanRaw) {
@@ -2353,28 +2688,51 @@ function wire() {
     }
   })
   h('orbit:account:remove', async (targetUserId: string) => {
-    const cleanId = String(targetUserId ?? '').trim()
-    const isRemovingActive = cleanId && cleanId === orbitClient.getActiveUserId()
-    if (isRemovingActive) {
-      abortAllOrbitChatRuns()
-      await clearJanitorBrowserSession()
+    if (orbitAccountSwitchInFlight) {
+      return {
+        ok: false,
+        wasActive: false,
+        status: orbitClient.getAccountStatus(),
+        accounts: orbitClient.listSavedAccounts(),
+        error: 'Wait for the current account switch to finish.',
+      }
     }
-    return orbitClient.removeSavedAccount(cleanId)
+    orbitAccountSwitchInFlight = true
+    try {
+      const cleanId = String(targetUserId ?? '').trim()
+      const isRemovingActive = cleanId && cleanId === orbitClient.getActiveUserId()
+      if (isRemovingActive) {
+        abortAllOrbitChatRuns()
+        await clearJanitorBrowserSession()
+      }
+      return orbitClient.removeSavedAccount(cleanId)
+    } finally {
+      orbitAccountSwitchInFlight = false
+    }
   })
   h('orbit:account:disconnect', async () => {
-    abortAllOrbitChatRuns()
-    await clearJanitorBrowserSession()
-    return orbitClient.disconnectAccount()
+    if (orbitAccountSwitchInFlight) {
+      throw new Error('Wait for the current account switch to finish.')
+    }
+    orbitAccountSwitchInFlight = true
+    try {
+      abortAllOrbitChatRuns()
+      await clearJanitorBrowserSession()
+      return orbitClient.disconnectAccount()
+    } finally {
+      orbitAccountSwitchInFlight = false
+    }
   })
 
   app.on('before-quit', () => {
     try {
+      closeLoregateMediaServer()
       orbitStore.flushAllSync()
     } catch {}
   })
 
   runOrbitTurnRef = runOrbitTurn
-  h('orbit:chat:send', async (sessionId: string, userText: string, modelOverride?: string) => {
+  h('orbit:chat:send', async (sessionId: string, userText: string, modelOverride?: string, clientMsgId?: string) => {
     let data = orbitStore.getSession(sessionId)
     if (data?.session.upstreamChatId && (!data.session.messagesHydrated || data.messages.length === 0)) {
       data = (await orbitClient.hydrateSessionUpstream(sessionId).catch(() => null)) ?? data
@@ -2384,8 +2742,9 @@ function wire() {
     const persona = orbitStore.listPersonas().items.find((p) => p.id === session.personaId) ?? orbitStore.getActivePersona()
     const clean = String(userText ?? '').trim()
     if (clean) {
+      const localId = typeof clientMsgId === 'string' && clientMsgId.trim() ? clientMsgId.trim() : `msg_${Date.now().toString(36)}_u`
       const draftUserMsg: OrbitChatMessage = {
-        id: `msg_${Date.now().toString(36)}_u`,
+        id: localId,
         role: 'user',
         author: persona.name || 'User',
         avatar: persona.avatar,
@@ -2394,6 +2753,13 @@ function wire() {
       }
       const syncedUserMsg = await orbitClient.pushChatMessageUpstream(session, draftUserMsg).catch(() => draftUserMsg)
       orbitStore.saveSession(session, [...messages, syncedUserMsg])
+      emit('orbit:chat', {
+        sessionId,
+        messageId: syncedUserMsg.id,
+        clientMsgId: localId,
+        kind: 'user_synced',
+        message: syncedUserMsg,
+      })
     }
     return runOrbitTurn(sessionId, modelOverride)
   })
@@ -2555,6 +2921,100 @@ app.whenReady().then(async () => {
   if (cleanChromeUa) session.defaultSession.setUserAgent(cleanChromeUa)
 
   orbitStore = new OrbitStore(store.dir)
+  discordPresence = new DiscordPresence({
+    onJoinInvite: (code) => handleJoinDeepLink(code),
+    onStatus: (connected) => collabManager?.setDiscordConnected(connected),
+  })
+  const getCollabProfile = () => {
+    const customName = store.settings.profile?.name?.trim()
+    const customAvatar = store.settings.profile?.avatar?.trim() || ''
+    const acc = orbitStore.getActivePersona()
+    return {
+      name: customName || acc?.name?.trim() || 'Friend',
+      avatar: customAvatar || (acc?.avatar?.startsWith('http') ? acc.avatar : ''),
+    }
+  }
+  collabManager = new CollabManager(store.dir, {
+    getRelayUrl: () => store.settings.collabRelayUrl || DEFAULT_COLLAB_RELAY_URL,
+    getProfile: getCollabProfile,
+    getCharacterDraft: (targetId) => {
+      const editSess = orbitStore.getEditCharacterSession()
+      if (editSess && (targetId === editSess.botId || targetId === 'edit-session')) return editSess.draft
+      return orbitStore.getCharacterDraft()
+    },
+    applyCharacterDraft: (targetId, draft) => {
+      const editSess = orbitStore.getEditCharacterSession()
+      if (editSess && (targetId === editSess.botId || targetId === 'edit-session')) {
+        const nextSess = orbitStore.saveEditCharacterSession({ ...editSess, draft, updatedAt: Date.now() })
+        emit('orbit:edit-session', nextSess)
+        return
+      }
+      const saved = orbitStore.saveCharacterDraft(draft)
+      emit('orbit:draft', saved)
+    },
+    getScriptPayload: (targetId) => {
+      const sc = liveScriptDrafts.get(targetId) ?? orbitStore.getScript(targetId)
+      if (!sc) return null
+      return {
+        id: sc.id,
+        name: sc.name,
+        kind: sc.kind,
+        description: sc.description,
+        color: sc.color,
+        depth: sc.depth,
+        entries: sc.entries,
+        code: sc.code,
+        updatedAt: sc.updatedAt,
+      }
+    },
+    applyScriptPayload: (targetId, incoming) => {
+      const existing = liveScriptDrafts.get(targetId) ?? orbitStore.getScript(targetId)
+      const nowIso = incoming.updatedAt || new Date().toISOString()
+      const merged: OrbitScript = existing
+        ? {
+            ...existing,
+            name: incoming.name,
+            description: incoming.description,
+            color: incoming.color,
+            depth: incoming.depth,
+            entries: incoming.entries ?? existing.entries,
+            code: incoming.code ?? existing.code,
+            updatedAt: nowIso,
+          }
+        : {
+            id: incoming.id || targetId,
+            name: incoming.name || 'Shared lorebook',
+            kind: incoming.kind,
+            description: incoming.description || '',
+            color: incoming.color,
+            depth: incoming.depth,
+            isPublic: false,
+            messageCount: 0,
+            characterCount: 0,
+            attachedCharacters: [],
+            entries: incoming.entries,
+            code: incoming.code,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            syncedAt: Date.now(),
+          }
+      liveScriptDrafts.set(merged.id, merged)
+      orbitStore.saveScript(merged)
+      emit('orbit:scripts', orbitStore.listScripts())
+    },
+    getWatchState: () => latestWatchCollab,
+    applyWatchState: (_targetId, watch) => {
+      latestWatchCollab = watch
+      emit('orbit:watch-sync', watch)
+    },
+    onState: (s) => emit('collab', s),
+    onRemoteJoinedTarget: (info) => emit('collab:open', info),
+    discord: discordPresence,
+  })
+  discordPresence.configure({
+    enabled: store.settings.discordActivity !== false,
+    clientId: store.settings.discordAppId || DEFAULT_DISCORD_APP_ID,
+  })
 
   // Packaged Windows/macOS builds load from file:// (Origin: null). Strip file:// / null Origin &
   // Referer on outbound media requests and relax CORP/PNA headers so bot avatars, bot bio images,
@@ -2877,30 +3337,12 @@ app.whenReady().then(async () => {
           const nextMsgs = [...existing.messages, syncedUserMsg]
           orbitStore.saveSession(existing.session, nextMsgs)
 
-          // Run assigned scripts in sandbox for telemetry
-          const botLower = bot.id.toLowerCase()
-          const botScripts = orbitClient
-            .getCachedScripts()
-            .map((s) => liveScriptDrafts.get(s.id) ?? s)
-            .filter((s) => s.attachedCharacters.some((c) => c.id.toLowerCase() === botLower))
-          const debugResults = botScripts.length
-            ? runScriptDebugTurn({
-                scripts: botScripts,
-                character: {
-                  name: bot.chatName || bot.name,
-                  personality: bot.personality || '',
-                  scenario: bot.scenario || '',
-                  example_dialogs: bot.exampleDialogs || '',
-                },
-                messages: nextMsgs.map((m) => ({ role: m.role, content: m.content })),
-                personaName: persona.name || 'User',
-              })
-            : []
-
           if (!runOrbitTurnRef) {
             return { ok: false, error: 'Orbit chat runner is not ready yet.' }
           }
+          // runOrbitTurn executes attached scripts/lorebooks in priority order and injects them into the prompt
           await runOrbitTurnRef(sid, model)
+          const debugResults = lastScriptDebugBySession.get(sid) ?? []
           const after = orbitStore.getSession(sid)
           const lastBotMsg = after?.messages
             .slice()
@@ -2927,8 +3369,17 @@ app.whenReady().then(async () => {
         resolveStream: (params) => resolveHiAnimeStream(params),
         fetchSubtitles: (url) => fetchLoregateSubtitles(url),
         fetchComments: (params) => fetchReanimeComments(params),
-        sendPlayerCommand: (action, payload) =>
-          new Promise<Record<string, unknown>>((resolve) => {
+        sendPlayerCommand: async (action, payload) => {
+          if (!win || win.isDestroyed()) {
+            return { ok: false, error: 'App window is not available.' }
+          }
+          if (!loregateReady) {
+            const mounted = await waitForLoregateReady(4_000)
+            if (!mounted) {
+              return { ok: false, error: 'Loregate Watch player did not mount in time (open the Loregate tab first).' }
+            }
+          }
+          return new Promise<Record<string, unknown>>((resolve) => {
             if (!win || win.isDestroyed()) {
               resolve({ ok: false, error: 'App window is not available.' })
               return
@@ -2943,19 +3394,33 @@ app.whenReady().then(async () => {
             }, 15_000)
             loregatePendingCmds.set(reqId, { resolve, timer })
             emit('loregate:worker-cmd', { reqId, action, payload: payload ?? {} })
-          }),
+          })
+        },
       },
       bio: {
         listProjects: () => orbitStore.listBioProjects(),
         saveProject: (project) => orbitStore.saveBioProject(project),
-        deleteProject: (id) => orbitStore.deleteBioProject(id),
+        deleteProject: (id) => {
+          const ok = orbitStore.deleteBioProject(id)
+          if (ok) pruneOrphanedBioAssets()
+          return ok
+        },
         saveAsset: (opts) => saveBioAssetLocal(opts),
         uploadMediaFile: (opts) => orbitClient.uploadBioMediaFile(opts),
         listJanitorMedia: (folderId) => orbitClient.listJanitorMedia(folderId),
         createJanitorMediaFolder: (name, parentId) => orbitClient.createJanitorMediaFolder(name, parentId),
         emitLive: (payload) => emit('orbit:bio-live', payload),
-        runCommand: (action, payload) =>
-          new Promise<Record<string, unknown>>((resolve) => {
+        runCommand: async (action, payload) => {
+          if (!win || win.isDestroyed()) {
+            return { ok: false, error: 'App window is not available.' }
+          }
+          if (!bioEditorReady) {
+            const mounted = await waitForBioEditorReady(4_000)
+            if (!mounted) {
+              return { ok: false, error: 'Bio Studio did not mount in time (open the Bio Studio tab first).' }
+            }
+          }
+          return new Promise<Record<string, unknown>>((resolve) => {
             if (!win || win.isDestroyed()) {
               resolve({ ok: false, error: 'App window is not available.' })
               return
@@ -2965,20 +3430,41 @@ app.whenReady().then(async () => {
               bioPendingCmds.delete(reqId)
               resolve({
                 ok: false,
-                error: 'Bio Editor did not respond in time (open the Bio Editor tab first).',
+                error: 'Bio Studio did not respond in time (open the Bio Studio tab first).',
               })
             }, 15_000)
             bioPendingCmds.set(reqId, { resolve, timer })
             emit('orbit:bio:worker-cmd', { reqId, action, payload: payload ?? {} })
-          }),
+          })
+        },
       },
     })
   browser = new Browser(() => win, emit)
   toolbox = new Toolbox(store, emit)
+  const CREATOR_READ_ONLY_TOOLS = new Set([
+    'creator_get_character',
+    'creator_list_tags',
+    'creator_list_characters',
+    'creator_get_bot_card',
+    'creator_get_bot_comments',
+    'creator_get_comment_replies',
+    'script_list',
+    'script_get',
+    'loregate_get_watch_state',
+    'loregate_get_subtitles',
+    'loregate_get_comments',
+    'loregate_list_vaults',
+    'loregate_search_vault',
+    'loregate_read_vault_page',
+    'bio_list_projects',
+    'bio_get_project',
+    'bio_get_selection',
+    'bio_render_preview',
+    'bio_list_janitor_media',
+  ])
   const tools = (who: string, folder: string, access: Access, room?: RoomMeta) => {
     const isCreatorWorker = room?.pack === 'creator-hub'
-    const isWikiVaultWorker =
-      room?.pack === 'loregate-wiki' || (Boolean(folder) && existsSync(join(folder, 'manifest.json')))
+    const isWikiVaultWorker = room?.pack === 'loregate-wiki'
     let wikiTools: ReturnType<typeof buildWikiAiTools> = []
     if (isWikiVaultWorker && folder) {
       let apiUrl = ''
@@ -2986,8 +3472,10 @@ app.whenReady().then(async () => {
       let preset: WikiPreset = 'anime'
       try {
         const m = JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8'))
-        apiUrl = String(m?.apiUrl || '')
-        baseUrl = String(m?.baseUrl || '')
+        const rawApi = String(m?.apiUrl || '').trim()
+        const rawBase = String(m?.baseUrl || '').trim()
+        if (rawApi && isSafePublicWikiUrl(rawApi)) apiUrl = rawApi
+        if (rawBase && isSafePublicWikiUrl(rawBase)) baseUrl = rawBase
         if (m?.preset === 'anime' || m?.preset === 'manga' || m?.preset === 'novel' || m?.preset === 'game') {
           preset = m.preset
         }
@@ -3001,11 +3489,14 @@ app.whenReady().then(async () => {
         includeCompanionText: true,
       })
     }
+    const creatorTools = isCreatorWorker
+      ? buildCreatorWorkerTools(() => folder).filter((t) => access !== 'plan' || CREATOR_READ_ONLY_TOOLS.has(t.name))
+      : []
     return [
       ...(store.settings.browser !== false && !isCreatorWorker && (access === 'workspace' || access === 'full') ? browser.tools(who, folder) : []),
       ...(access === 'plan' ? [] : toolbox.tools()),
       ...wikiTools,
-      ...(isCreatorWorker ? buildCreatorWorkerTools(() => folder) : []),
+      ...creatorTools,
     ]
   }
   engine = new Engine(store, { emit, notify, packs, tools }, hands, new Snapshots(join(app.getPath('userData'), 'checkpoints')))
@@ -3034,6 +3525,11 @@ app.whenReady().then(async () => {
   flush(store.dir).catch(() => {})
   await engine.refresh()
   toolbox.startAll()
+  if (pendingJoinLink) {
+    const code = pendingJoinLink
+    pendingJoinLink = null
+    void collabManager.joinSession(code)
+  }
 })
 
 app.on('browser-window-created', (_event, window) => {
@@ -3045,6 +3541,8 @@ app.on('before-quit', () => {
   void gateway?.stop()
   hands?.stop()
   toolbox?.stopAll()
+  collabManager?.dispose()
+  discordPresence?.dispose()
   disposeDatacatClient()
   store?.flush()
   void store?.flushKeys()

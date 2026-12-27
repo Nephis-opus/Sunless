@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEv
 import { createPortal } from 'react-dom'
 import { desk } from '../../lib/desk'
 import { Loader } from '../../ui/bits'
+import { ChoiceSelect } from '../../ui/Select'
 import {
   STRIP_PATTERNS,
   buildStripImage,
   type LoadedCellImage,
   type StripAlignMode,
+  type StripBlockFit,
   type StripBuildOutput,
   type StripFormat,
   type StripItem,
@@ -211,11 +213,17 @@ export function OrbitStripMakerModal({
         id: idRef.current++,
         type: 'block',
         pattern,
+        fit: 'natural',
         cells: new Array(def.cells).fill(null),
       },
     ])
     setSavedFile(null)
     setViewMode('compose')
+  }
+
+  const setBlockFit = (blockId: number, fit: StripBlockFit) => {
+    setItems((prev) => prev.map((it) => (it.id === blockId && it.type === 'block' ? { ...it, fit } : it)))
+    setSavedFile(null)
   }
 
   const setCellFile = async (blockId: number, cellIdx: number, file?: File | null) => {
@@ -446,7 +454,7 @@ export function OrbitStripMakerModal({
         <div className="orbit-modal-head">
           <div>
             <h3>Strip Maker</h3>
-            <p className="quiet">Stack images &amp; split squares top to bottom, auto-fitted under your size cap.</p>
+            <p className="quiet">Stack images &amp; multi-panel blocks top to bottom with full portrait framing.</p>
           </div>
           <button type="button" className="iconbtn" aria-label="Close" onClick={onClose}>
             ✕
@@ -565,7 +573,7 @@ export function OrbitStripMakerModal({
                   <path d="M21 15l-5-5L5 21" />
                 </svg>
                 <span className="orbit-webp-empty-title">Click or drop images</span>
-                <span className="orbit-webp-empty-sub">PNG · JPG · WebP — stack vertically or start a split square</span>
+                <span className="orbit-webp-empty-sub">PNG · JPG · WebP — stack full portraits vertically or pick a panel layout</span>
                 <div
                   className="orbit-strip-quick-splits"
                   onClick={(e) => e.stopPropagation()}
@@ -604,7 +612,7 @@ export function OrbitStripMakerModal({
                     ) : (
                       <>
                         <div
-                          className="orbit-strip-block-grid"
+                          className={`orbit-strip-block-grid${(item.fit ?? 'natural') === 'natural' && STRIP_PATTERNS[item.pattern].cols === 1 ? ' is-tall' : ''}`}
                           style={{
                             gridTemplateColumns: `repeat(${STRIP_PATTERNS[item.pattern].cols}, 1fr)`,
                             gridTemplateRows: `repeat(${STRIP_PATTERNS[item.pattern].rows}, 1fr)`,
@@ -654,7 +662,7 @@ export function OrbitStripMakerModal({
 
                         <div className="orbit-strip-row-meta">
                           <div className="orbit-strip-row-title">
-                            Split square · {item.cells.filter(Boolean).length}/{item.cells.length}
+                            {(item.fit ?? 'natural') === 'square' ? 'Split square' : 'Split block'} · {item.cells.filter(Boolean).length}/{item.cells.length}
                           </div>
                           <div className="orbit-strip-pattern-row">
                             {(Object.keys(STRIP_PATTERNS) as StripPatternKey[]).map((key) => (
@@ -668,6 +676,24 @@ export function OrbitStripMakerModal({
                                 <PatternGlyph pattern={key} />
                               </button>
                             ))}
+                            <div className="orbit-strip-fit-seg" role="group" aria-label="Block aspect ratio">
+                              <button
+                                type="button"
+                                className={(item.fit ?? 'natural') === 'natural' ? 'on' : ''}
+                                title="Keep full portrait framing"
+                                onClick={() => setBlockFit(item.id, 'natural')}
+                              >
+                                Full
+                              </button>
+                              <button
+                                type="button"
+                                className={item.fit === 'square' ? 'on' : ''}
+                                title="Crop into a 1:1 square"
+                                onClick={() => setBlockFit(item.id, 'square')}
+                              >
+                                Square
+                              </button>
+                            </div>
                           </div>
                         </div>
                       </>
@@ -710,37 +736,41 @@ export function OrbitStripMakerModal({
           {/* Right Side: Open Layout & Export Options */}
           <div className="orbit-strip-controls">
             <div className="orbit-strip-opt-grid">
-              <label className="orbit-strip-opt">
+              <div className="orbit-strip-opt">
                 <span>Sizing</span>
-                <select
-                  className="orbit-input"
+                <ChoiceSelect
                   value={sizing}
-                  onChange={(e) => {
-                    setSizing(e.target.value as StripSizingMode)
+                  ariaLabel="Sizing"
+                  minWidth={170}
+                  options={[
+                    { value: 'widest', label: 'Match widest' },
+                    { value: 'narrowest', label: 'Match narrowest' },
+                    { value: 'original', label: 'Keep original' },
+                  ]}
+                  onChange={(v) => {
+                    setSizing(v as StripSizingMode)
                     setSavedFile(null)
                   }}
-                >
-                  <option value="widest">Match widest</option>
-                  <option value="narrowest">Match narrowest</option>
-                  <option value="original">Keep original</option>
-                </select>
-              </label>
+                />
+              </div>
 
-              <label className="orbit-strip-opt">
+              <div className="orbit-strip-opt">
                 <span>Alignment</span>
-                <select
-                  className="orbit-input"
+                <ChoiceSelect
                   value={align}
-                  onChange={(e) => {
-                    setAlign(e.target.value as StripAlignMode)
+                  ariaLabel="Alignment"
+                  minWidth={140}
+                  options={[
+                    { value: 'center', label: 'Center' },
+                    { value: 'left', label: 'Left' },
+                    { value: 'right', label: 'Right' },
+                  ]}
+                  onChange={(v) => {
+                    setAlign(v as StripAlignMode)
                     setSavedFile(null)
                   }}
-                >
-                  <option value="center">Center</option>
-                  <option value="left">Left</option>
-                  <option value="right">Right</option>
-                </select>
-              </label>
+                />
+              </div>
 
               <label className="orbit-strip-opt">
                 <span>Gap (px)</span>
@@ -790,18 +820,20 @@ export function OrbitStripMakerModal({
             <div className="orbit-strip-divider" />
 
             <div className="orbit-strip-opt-grid">
-              <label className="orbit-strip-opt">
+              <div className="orbit-strip-opt">
                 <span>Format</span>
-                <select
-                  className="orbit-input"
+                <ChoiceSelect
                   value={format}
-                  onChange={(e) => handleFormatChange(e.target.value as StripFormat)}
-                >
-                  <option value="png">PNG (lossless)</option>
-                  <option value="webp">WebP</option>
-                  <option value="jpeg">JPEG</option>
-                </select>
-              </label>
+                  ariaLabel="Format"
+                  minWidth={160}
+                  options={[
+                    { value: 'png', label: 'PNG (lossless)' },
+                    { value: 'webp', label: 'WebP' },
+                    { value: 'jpeg', label: 'JPEG' },
+                  ]}
+                  onChange={(v) => handleFormatChange(v as StripFormat)}
+                />
+              </div>
 
               <div className="orbit-strip-opt">
                 <label className="orbit-strip-cap-toggle">
@@ -901,7 +933,7 @@ export function OrbitStripMakerModal({
             {built
               ? `${built.width}×${built.height}px · ${formatBytes(built.bytes)}${statusMsg ? ` · ${statusMsg}` : ''}`
               : hasIncompleteBlock
-                ? 'Fill empty cells in your split square to build'
+                ? 'Fill empty cells in your split block to build'
                 : statusMsg || 'Client-side compositor · Zero uploads until you choose'}
           </span>
           <div className="orbit-webp-foot-actions">

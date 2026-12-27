@@ -62,7 +62,14 @@ export function NewRoom({ onCreated, go, say, access, setAccess, workspace, setW
       say(reason(e))
     }
   }
-  const pick = async () => { const p = await desk.call('pick'); if (p) setWorkspace(p) }
+  const pick = async () => {
+    try {
+      const p = await desk.call('pick')
+      if (p) setWorkspace(p)
+    } catch (e) {
+      say(reason(e))
+    }
+  }
   const recent = recents().filter((r) => r !== workspace)
 
   const headline = HERO_DIALOGUES[heroIndex]
@@ -126,7 +133,12 @@ export function NewRoom({ onCreated, go, say, access, setAccess, workspace, setW
 
 // Folders you picked before, newest first. A convenience kept on this machine only.
 function recents(): string[] {
-  try { return JSON.parse(localStorage.getItem('hs.recentFolders') ?? localStorage.getItem('lb.recentFolders') ?? '[]') } catch { return [] }
+  try {
+    const raw = JSON.parse(localStorage.getItem('hs.recentFolders') ?? localStorage.getItem('lb.recentFolders') ?? '[]')
+    return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
 }
 function remember(folder: string) {
   try { localStorage.setItem('hs.recentFolders', JSON.stringify([folder, ...recents().filter((f) => f !== folder)].slice(0, 6))) } catch {}

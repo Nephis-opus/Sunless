@@ -8,7 +8,7 @@ export type { BrowserState, BrowserTab, Device, Placement }
 
 const mac = process.platform === 'darwin'
 
-export function bindZoom(wc: WebContents, onZoom?: () => void, defaultZoom = 0) {
+export function bindZoom(wc: WebContents, onZoom?: () => void, defaultZoom = 0, onChange?: (level: number) => void) {
   wc.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown' || input.alt) return
     const mod = mac ? input.meta && !input.control : input.control && !input.meta
@@ -19,10 +19,11 @@ export function bindZoom(wc: WebContents, onZoom?: () => void, defaultZoom = 0) 
     if (!inc && !dec && !rst) return
     e.preventDefault()
     const cur = wc.getZoomLevel()
-    const next = rst ? defaultZoom : Math.max(-4, Math.min(5, cur + (inc ? 0.5 : -0.5)))
+    const next = rst ? defaultZoom : Math.max(-4, Math.min(5, Math.round((cur + (inc ? 0.5 : -0.5)) * 2) / 2))
     if (next !== cur) {
       wc.setZoomLevel(next)
       onZoom?.()
+      onChange?.(next)
     }
   })
 }

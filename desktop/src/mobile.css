@@ -571,3 +571,15 @@ html[data-platform="android"] .loregate-video-wrap {
   width: 100% !important;
   border-radius: 10px !important;
 }
+
+/* Keep return-to-previous-page buttons at bottom-left on mobile for thumb reach; hide desktop edge tabs */
+html[data-platform="android"] .sb-nav-top,
+html[data-platform="android"] .space-edge-btn {
+  display: none !important;
+}
+
+html[data-platform="android"] .sb-nav-bottom {
+  display: flex !important;
+  flex-direction: column;
+  gap: 1px;
+}

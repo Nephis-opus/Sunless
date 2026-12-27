@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { desk, reason } from '../lib/desk'
+import { ChoiceSelect } from '../ui/Select'
 
 export type DiscoverCharacter = {
   id: number
@@ -364,6 +365,7 @@ export function OrbitLoregateWorkspace({
   }
 
   useEffect(() => {
+    setHeroIdx(0)
     if (!active) return
     void loadDiscover(false, adultMode)
   }, [active, adultMode])
@@ -697,24 +699,20 @@ export function OrbitLoregateWorkspace({
                             <span className="lg-ep-count-pill">{detailEpisodes.length}</span>
                           )}
                           {totalPages > 1 && (
-                            <select
-                              className="lg-ep-range-select"
-                              aria-label="Episode range"
-                              value={safePage}
-                              onChange={(e) => setEpPage(Number(e.target.value))}
-                            >
-                              {Array.from({ length: totalPages }).map((_, idx) => {
+                            <ChoiceSelect
+                              value={String(safePage)}
+                              ariaLabel="Episode range"
+                              variant="chip"
+                              minWidth={110}
+                              options={Array.from({ length: totalPages }).map((_, idx) => {
                                 const first = filtered[idx * pageSize]?.epNo ?? String(idx * pageSize + 1)
                                 const last =
                                   filtered[Math.min(filtered.length - 1, (idx + 1) * pageSize - 1)]?.epNo ??
                                   String((idx + 1) * pageSize)
-                                return (
-                                  <option key={idx} value={idx}>
-                                    {first}-{last}
-                                  </option>
-                                )
+                                return { value: String(idx), label: `${first}-${last}` }
                               })}
-                            </select>
+                              onChange={(v) => setEpPage(Number(v))}
+                            />
                           )}
                         </div>
 
@@ -1040,12 +1038,15 @@ export function OrbitLoregateWorkspace({
                 </button>
               </div>
             )}
-          <div
-            className="lg-hero-bg"
-            style={{
-              backgroundImage: `url(${currentHero.bannerImage || currentHero.coverImage || ''})`,
-            }}
-          />
+          <div className="lg-hero-bg-clip">
+            <img
+              className="lg-hero-bg"
+              src={currentHero.bannerImage || currentHero.coverImage || ''}
+              alt=""
+              aria-hidden="true"
+              decoding="async"
+            />
+          </div>
           <div className="lg-hero-scrim" />
 
           <div className="lg-hero-body">
@@ -1124,7 +1125,9 @@ export function OrbitLoregateWorkspace({
           </section>
         </div>
       ) : loading ? (
-        <div className="lg-hero skeleton" />
+        <div className="lg-hero-stage">
+          <div className="lg-hero skeleton" />
+        </div>
       ) : null}
 
       {/* SECTION 2: Continue Watching Shelf */}

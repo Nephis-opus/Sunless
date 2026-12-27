@@ -12,6 +12,7 @@ export const IconUp = () => <svg {...P} strokeWidth={1.5}><path d="M8 13V3.5M4 7
 export const IconDown = () => <svg {...P} width={10} height={10}><path d="M4 6l4 4 4-4" /></svg>
 export const IconAgents = () => <svg {...P}><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" /><rect x="9" y="2.5" width="4.5" height="4.5" rx="1" /><rect x="2.5" y="9" width="4.5" height="4.5" rx="1" /><rect x="9" y="9" width="4.5" height="4.5" rx="1" /></svg>
 export const IconSettings = () => <svg {...P}><path d="M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6" /><circle cx="10" cy="5" r="1.5" /><circle cx="6" cy="11" r="1.5" /></svg>
+export const IconCoffee = () => <svg {...P} strokeLinecap="round" strokeLinejoin="round"><path d="M3 6.5h8.2v3.8a3.2 3.2 0 0 1-3.2 3.2H6.2A3.2 3.2 0 0 1 3 10.3V6.5Z" /><path d="M11.2 7.2h1.3a1.8 1.8 0 0 1 0 3.6h-1.3M5.3 3v1.6M8.1 2.4v2.2" /></svg>
 export const IconGear = () => <svg {...P} strokeLinejoin="round"><circle cx="8" cy="8" r="2.1" /><path d="M8 2.2v1.3M8 12.5v1.3M2.2 8h1.3M12.5 8h1.3M3.9 3.9l.9.9M11.2 11.2l.9.9M12.1 3.9l-.9.9M4.8 11.2l-.9.9" /><circle cx="8" cy="8" r="4.5" /></svg>
 export const IconMore = () => <svg {...P}><circle cx="3.5" cy="8" r=".9" fill="currentColor" stroke="none" /><circle cx="8" cy="8" r=".9" fill="currentColor" stroke="none" /><circle cx="12.5" cy="8" r=".9" fill="currentColor" stroke="none" /></svg>
 export const IconInbox = () => <svg {...P}><path d="M2.5 9.5 4 3.5h8l1.5 6v3h-11zM2.5 9.5h3.2l.8 1.5h3l.8-1.5h3.2" /></svg>
@@ -36,6 +37,10 @@ export const IconBrowser = () => <svg {...P}><rect x="2" y="3" width="12" height
 export const IconBack = () => <svg {...P}><path d="M9.5 4 5.5 8l4 4" /></svg>
 export const IconForward = () => <svg {...P}><path d="M6.5 4l4 4-4 4" /></svg>
 export const IconReload = () => <svg {...P}><path d="M12.5 7.5A4.5 4.5 0 1 0 11 11" /><path d="M12.75 3.5v4h-4" /></svg>
+export const IconBell = () => <svg {...P}><path d="M12.2 10.6c-.7-.7-1.1-1.7-1.1-2.8V6.5a3.1 3.1 0 0 0-6.2 0v1.3c0 1.1-.4 2.1-1.1 2.8l-.6.6h9.6l-.6-.6Z" /><path d="M6.7 13a1.4 1.4 0 0 0 2.6 0" /></svg>
+export const IconCheckAll = () => <svg {...P} strokeWidth={1.5}><path d="M1.8 8.5l2.7 2.8L10 5.5" /><path d="M6.4 8.5l2.7 2.8 5.2-5.8" /></svg>
+export const IconTrash = () => <svg {...P}><path d="M3 4.5h10M6.2 4.5V3a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.5M4.5 4.5l.6 8.3a1 1 0 0 0 1 .9h3.8a1 1 0 0 0 1-.9l.6-8.3" /></svg>
+export const IconLink = () => <svg {...P} strokeLinecap="round"><path d="M6.6 9.4l2.8-2.8" /><path d="M8.9 5.1l1.4-1.4a2.4 2.4 0 0 1 3.4 3.4L12.3 8.5" /><path d="M7.1 10.9l-1.4 1.4a2.4 2.4 0 0 1-3.4-3.4l1.4-1.4" /></svg>
 export const IconHome = () => <svg {...P}><path d="M2.5 7.5 8 3l5.5 4.5M4 6.5V13h3V9.5h2V13h3V6.5" /></svg>
 export const IconCamera = () => <svg {...P}><rect x="2" y="4.5" width="12" height="8.5" rx="1.5" /><circle cx="8" cy="8.75" r="2.25" /><path d="M5.5 4.5 6.5 3h3l1 1.5" /></svg>
 export const IconCode = () => <svg {...P}><path d="M5.5 5 2.5 8l3 3M10.5 5l3 3-3 3" /></svg>

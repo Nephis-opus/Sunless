@@ -45,23 +45,38 @@ export function OrbitCreatorView({
   const [filter, setFilter] = useState('')
   const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [retrySeq, setRetrySeq] = useState(0)
   const [blocked, setBlocked] = useState(false)
   const [blockBusy, setBlockBusy] = useState(false)
-  const [blobUrl, setBlobUrl] = useState('')
   const [frameHeight, setFrameHeight] = useState(520)
   const iframeRef = useRef<HTMLIFrameElement>(null)
 
   useEffect(() => {
     let alive = true
     setLoading(true)
+    setLoadError('')
+    setCreator(null)
+    setBots([])
+    setSort('latest')
+    setFilter('')
+    setPage(1)
+    setBlocked(false)
     ;(desk
       .call('orbit:creator', creatorId) as Promise<OrbitCreatorProfileResult | null>)
       .then((res) => {
-        if (!alive || !res) return
+        if (!alive) return
+        if (!res) {
+          setLoadError('Creator could not be loaded.')
+          return
+        }
         setCreator(res.creator)
         setBots(res.bots)
       })
-      .catch(() => {})
+      .catch((e) => {
+        if (!alive) return
+        setLoadError(e instanceof Error ? e.message : 'Could not load creator profile.')
+      })
       .finally(() => { if (alive) setLoading(false) })
     void (desk
       .call('orbit:block:status', creatorId) as Promise<{ ok: boolean; blocked: boolean }>)
@@ -70,7 +85,7 @@ export function OrbitCreatorView({
       })
       .catch(() => {})
     return () => { alive = false }
-  }, [creatorId, refreshSeq])
+  }, [creatorId, refreshSeq, retrySeq])
 
   const handleToggleBlock = async () => {
     if (blockBusy || !creatorId) return
@@ -153,20 +168,12 @@ export function OrbitCreatorView({
       window.removeEventListener('resize', syncVh)
       window.clearTimeout(t)
     }
-  }, [useCustom, blobUrl])
+  }, [useCustom, srcDoc])
 
-  // Serve custom profile via a blob: URL so #hash links stay on the blob document itself
+  // Reset height when switching creators or profiles so stale tall frames don't linger
   useEffect(() => {
-    if (!useCustom || !srcDoc) {
-      setBlobUrl('')
-      return
-    }
+    if (!useCustom || !srcDoc) return
     setFrameHeight(520)
-    const url = URL.createObjectURL(new Blob([srcDoc], { type: 'text/html;charset=utf-8' }))
-    setBlobUrl(url)
-    return () => {
-      URL.revokeObjectURL(url)
-    }
   }, [useCustom, srcDoc])
 
   // Sync Follow & Block button state into the live iframe without reloading it
@@ -259,7 +266,15 @@ export function OrbitCreatorView({
   if (!creator) {
     return (
       <div className="orbit-detail-shell">
-        <div className="orbit-empty"><b>Creator not found</b></div>
+        <div className="orbit-empty">
+          <b>{loadError ? 'Could not load creator' : 'Creator not found'}</b>
+          {loadError && <span className="quiet" style={{ fontSize: 12.5 }}>{loadError}</span>}
+          {loadError && (
+            <button type="button" className="btn small quiet" style={{ marginTop: 8 }} onClick={() => setRetrySeq((n) => n + 1)}>
+              Retry
+            </button>
+          )}
+        </div>
       </div>
     )
   }
@@ -290,7 +305,7 @@ export function OrbitCreatorView({
               <OrbitCardTile
                 key={b.id}
                 card={b}
-                saved={savedIds.has(b.id)}
+                saved={savedIds.has(b.id.toLowerCase())}
                 onOpenBot={onOpenBot}
                 onOpenCreator={() => {}}
                 onToggleSave={onToggleSave}
@@ -313,14 +328,14 @@ export function OrbitCreatorView({
   if (useCustom) {
     return (
       <div className="orbit-creator-hybrid">
-        {blobUrl && (
+        {srcDoc && (
           <iframe
             ref={iframeRef}
             className="orbit-creator-custom-frame"
             style={{ height: frameHeight }}
             title={`${creator.displayName || creator.username} profile`}
             sandbox="allow-scripts allow-popups"
-            src={blobUrl}
+            srcDoc={srcDoc}
           />
         )}
         {botsSection}

@@ -1,4 +1,5 @@
 export type StripPatternKey = 'halves-v' | 'halves-h' | 'thirds-v' | 'thirds-h' | 'quarters'
+export type StripBlockFit = 'natural' | 'square'
 export type StripSizingMode = 'original' | 'widest' | 'narrowest'
 export type StripAlignMode = 'center' | 'left' | 'right'
 export type StripFormat = 'webp' | 'png' | 'jpeg'
@@ -40,6 +41,7 @@ export interface StripBlockItem {
   id: number
   type: 'block'
   pattern: StripPatternKey
+  fit?: StripBlockFit
   cells: Array<LoadedCellImage | null>
 }
 
@@ -49,6 +51,8 @@ export interface LayoutDimensionItem {
   type: 'single' | 'block'
   width?: number
   height?: number
+  pattern?: StripPatternKey
+  fit?: StripBlockFit
   cellDimensions?: Array<{ width: number; height: number } | null>
 }
 
@@ -100,6 +104,46 @@ export function blockNativeSize(cellDimensions: Array<{ width: number; height: n
   return sizes.length ? Math.max(...sizes) : 800
 }
 
+function rowAspectRatios(
+  pattern: StripPatternKey,
+  cellDimensions: Array<{ width: number; height: number } | null | undefined>,
+): number[] {
+  const p = STRIP_PATTERNS[pattern]
+  const ratios: number[] = []
+  for (let r = 0; r < p.rows; r++) {
+    const rowVals: number[] = []
+    for (let c = 0; c < p.cols; c++) {
+      const cell = cellDimensions[r * p.cols + c]
+      if (cell && cell.width > 0 && cell.height > 0) {
+        rowVals.push(cell.height / cell.width)
+      }
+    }
+    if (!rowVals.length) {
+      ratios.push(1)
+    } else if (p.cols === 1) {
+      ratios.push(rowVals[0])
+    } else {
+      rowVals.sort((a, b) => a - b)
+      const mid = Math.floor(rowVals.length / 2)
+      ratios.push(rowVals.length % 2 === 0 ? (rowVals[mid - 1] + rowVals[mid]) / 2 : rowVals[mid])
+    }
+  }
+  return ratios
+}
+
+export function blockNaturalSize(
+  pattern: StripPatternKey,
+  cellDimensions: Array<{ width: number; height: number } | null | undefined>,
+): { nw: number; nh: number } {
+  const p = STRIP_PATTERNS[pattern]
+  const valid = cellDimensions.filter((c): c is { width: number; height: number } => Boolean(c && c.width > 0 && c.height > 0))
+  const colW = valid.length ? Math.max(...valid.map((c) => c.width)) : 800
+  const nw = Math.max(1, Math.round(colW * p.cols))
+  const ratios = rowAspectRatios(pattern, cellDimensions)
+  const nh = Math.max(1, Math.round(ratios.reduce((sum, ratio) => sum + colW * ratio, 0)))
+  return { nw, nh }
+}
+
 export function getCellRects(pattern: StripPatternKey, w: number, h: number): Array<[number, number, number, number]> {
   const p = STRIP_PATTERNS[pattern]
   const cw = w / p.cols
@@ -113,11 +157,36 @@ export function getCellRects(pattern: StripPatternKey, w: number, h: number): Ar
   return rects
 }
 
+export function getBlockCellRects(
+  pattern: StripPatternKey,
+  cellDimensions: Array<{ width: number; height: number } | null | undefined>,
+  w: number,
+  h: number,
+  fit: StripBlockFit = 'natural',
+): Array<[number, number, number, number]> {
+  if (fit === 'square') return getCellRects(pattern, w, h)
+  const p = STRIP_PATTERNS[pattern]
+  const cw = w / p.cols
+  const ratios = rowAspectRatios(pattern, cellDimensions)
+  const ratioSum = ratios.reduce((sum, r) => sum + r, 0) || p.rows
+  const rects: Array<[number, number, number, number]> = []
+  let y = 0
+  for (let r = 0; r < p.rows; r++) {
+    const rh = r === p.rows - 1 ? h - y : (ratios[r] / ratioSum) * h
+    for (let c = 0; c < p.cols; c++) {
+      rects.push([c * cw, y, cw, rh])
+    }
+    y += rh
+  }
+  return rects
+}
+
 export function computeCoverCrop(
   srcW: number,
   srcH: number,
   dstW: number,
   dstH: number,
+  focusY = 0.5,
 ): { sx: number; sy: number; sw: number; sh: number } {
   const iw = Math.max(1, srcW)
   const ih = Math.max(1, srcH)
@@ -126,9 +195,10 @@ export function computeCoverCrop(
   const scale = Math.max(dw / iw, dh / ih)
   const sw = dw / scale
   const sh = dh / scale
+  const fy = Math.max(0, Math.min(1, focusY))
   return {
     sx: (iw - sw) / 2,
-    sy: (ih - sh) / 2,
+    sy: Math.max(0, Math.min(ih - sh, (ih - sh) * fy)),
     sw,
     sh,
   }
@@ -145,6 +215,10 @@ export function computeStripLayout(
   const gap = Math.max(0, Math.min(200, Math.round(Number(opts.gap) || 0)))
   const nativeSizes = items.map((item) => {
     if (item.type === 'block') {
+      const fit: StripBlockFit = item.fit ?? (item.pattern ? 'natural' : 'square')
+      if (fit === 'natural' && item.pattern) {
+        return blockNaturalSize(item.pattern, item.cellDimensions ?? [])
+      }
       const side = blockNativeSize(item.cellDimensions ?? [])
       return { nw: side, nh: side }
     }
@@ -328,12 +402,14 @@ async function fitCanvasUnderSize(
 export async function buildStripImage(items: StripItem[], opts: StripBuildOptions): Promise<StripBuildOutput> {
   if (items.length === 0) throw new Error('Add at least one image first')
   const incompleteBlock = items.find((it) => it.type === 'block' && it.cells.some((c) => !c))
-  if (incompleteBlock) throw new Error('Fill all cells in your split-square slots first')
+  if (incompleteBlock) throw new Error('Fill all cells in your split blocks first')
 
   const dimItems: LayoutDimensionItem[] = items.map((item) =>
     item.type === 'block'
       ? {
           type: 'block',
+          pattern: item.pattern,
+          fit: item.fit ?? 'natural',
           cellDimensions: item.cells.map((c) => (c ? { width: c.width, height: c.height } : null)),
         }
       : { type: 'single', width: item.width, height: item.height },
@@ -362,11 +438,13 @@ export async function buildStripImage(items: StripItem[], opts: StripBuildOption
     const slot = plan.slots[idx]
     if (!slot) return
     if (item.type === 'block') {
-      const rects = getCellRects(item.pattern, slot.w, slot.h)
+      const dims = item.cells.map((c) => (c ? { width: c.width, height: c.height } : null))
+      const fit: StripBlockFit = item.fit ?? 'natural'
+      const rects = getBlockCellRects(item.pattern, dims, slot.w, slot.h, fit)
       rects.forEach(([rx, ry, rw, rh], cellIdx) => {
         const cell = item.cells[cellIdx]
         if (!cell) return
-        const crop = computeCoverCrop(cell.width, cell.height, rw, rh)
+        const crop = computeCoverCrop(cell.width, cell.height, rw, rh, 0.18)
         ctx.drawImage(cell.img, crop.sx, crop.sy, crop.sw, crop.sh, slot.x + rx, slot.y + ry, rw, rh)
       })
     } else {

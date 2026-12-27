@@ -25,7 +25,7 @@ export interface A2UIContextValue {
 const A2UICtx = createContext<A2UIContextValue | null>(null)
 
 function storageKey(roomId: string, surfaceKey: string) {
-  return `singularity:a2ui:${roomId}:${surfaceKey}`
+  return `sunless:a2ui:${roomId}:${surfaceKey}`
 }
 
 export function A2UIProvider({

@@ -666,6 +666,7 @@ export function OrbitLoregateWiki({
   const [deletingSecs, setDeletingSecs] = useState(false)
   const [pendingDeleteVault, setPendingDeleteVault] = useState<LoregateVaultSummary | null>(null)
   const [deletingVault, setDeletingVault] = useState(false)
+  const [deleteErr, setDeleteErr] = useState<string | null>(null)
   const renderedDoc = useMemo(
     () => (selectedRelPath && !selectedRelPath.endsWith('.txt') && fileContent ? renderSimpleMarkdown(fileContent) : null),
     [selectedRelPath, fileContent],
@@ -1186,8 +1187,14 @@ export function OrbitLoregateWiki({
     if (!confirmDeleteOpen && !pendingDeleteVault) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
-      if (confirmDeleteOpen && !deletingSecs) setConfirmDeleteOpen(false)
-      if (pendingDeleteVault && !deletingVault) setPendingDeleteVault(null)
+      if (confirmDeleteOpen && !deletingSecs) {
+        setConfirmDeleteOpen(false)
+        setDeleteErr(null)
+      }
+      if (pendingDeleteVault && !deletingVault) {
+        setPendingDeleteVault(null)
+        setDeleteErr(null)
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -1196,9 +1203,16 @@ export function OrbitLoregateWiki({
   const handleConfirmDeleteVault = async () => {
     if (!pendingDeleteVault || deletingVault) return
     setDeletingVault(true)
+    setDeleteErr(null)
     try {
       const targetPath = pendingDeleteVault.path
-      await desk.call('loregate:wiki:delete-vault', targetPath, outputRoot || undefined)
+      const res = (await desk.call('loregate:wiki:delete-vault', targetPath, outputRoot || undefined)) as
+        | { ok?: boolean; error?: string }
+        | undefined
+      if (res && res.ok === false) {
+        setDeleteErr(res.error || 'Could not delete vault.')
+        return
+      }
       if (openVault?.path === targetPath) {
         setOpenVault(null)
         setVaultSections([])
@@ -1207,8 +1221,8 @@ export function OrbitLoregateWiki({
       }
       setPendingDeleteVault(null)
       await refreshVaults()
-    } catch {
-      setPendingDeleteVault(null)
+    } catch (e) {
+      setDeleteErr(reason(e) || 'Could not delete vault.')
     } finally {
       setDeletingVault(false)
     }
@@ -1220,11 +1234,19 @@ export function OrbitLoregateWiki({
     if (chosen.length === 0) {
       setConfirmDeleteOpen(false)
       setDeleteMode(false)
+      setDeleteErr(null)
       return
     }
     setDeletingSecs(true)
+    setDeleteErr(null)
     try {
-      await desk.call('loregate:wiki:delete-sections', openVault.path, chosen)
+      const res = (await desk.call('loregate:wiki:delete-sections', openVault.path, chosen)) as
+        | { ok?: boolean; error?: string }
+        | undefined
+      if (res && res.ok === false) {
+        setDeleteErr(res.error || 'Could not delete selected categories.')
+        return
+      }
       const secs = (await desk.call('loregate:wiki:files', openVault.path)) as VaultSectionFiles[]
       const nextSecs = Array.isArray(secs) ? secs : []
       setVaultSections(nextSecs)
@@ -1245,9 +1267,10 @@ export function OrbitLoregateWiki({
       setConfirmDeleteOpen(false)
       setDeleteMode(false)
       setSelectedDeleteSecs({})
+      setDeleteErr(null)
       void refreshVaults()
-    } catch {
-      setConfirmDeleteOpen(false)
+    } catch (e) {
+      setDeleteErr(reason(e) || 'Could not delete selected categories.')
     } finally {
       setDeletingSecs(false)
     }
@@ -1743,12 +1766,16 @@ export function OrbitLoregateWiki({
                   </div>
                 ))}
               </div>
+              {deleteErr && <div className="lg-wiki-err">{deleteErr}</div>}
               <div className="lg-wiki-modal-actions">
                 <button
                   type="button"
                   className="lg-wiki-modal-btn"
                   disabled={deletingSecs}
-                  onClick={() => setConfirmDeleteOpen(false)}
+                  onClick={() => {
+                    setConfirmDeleteOpen(false)
+                    setDeleteErr(null)
+                  }}
                 >
                   Cancel
                 </button>
@@ -2360,17 +2387,17 @@ export function OrbitLoregateWiki({
       <div className="lg-wiki-hero-head">
         <div>
           <h1 className="lg-wiki-page-title">Wiki Extractor</h1>
-          <p className="lg-wiki-page-sub">
-            Extract any anime, game, manga, or novel wiki into clean categorized Markdown folders for Loregate &amp; Workers.
-          </p>
         </div>
         <button
           type="button"
-          className="lg-wiki-textbtn"
+          className="lg-wiki-folder-btn"
           onClick={handlePickOutputDir}
-          title={outputRoot}
+          title={outputRoot ? `Change folder (${outputRoot})` : 'Choose output folder'}
         >
-          Folder: {outputRoot ? outputRoot.split('/').slice(-2).join('/') : 'Loregate'}
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M2 4.25A1.25 1.25 0 0 1 3.25 3h2.9l1.35 1.5h5.25A1.25 1.25 0 0 1 14 5.75v6A1.25 1.25 0 0 1 12.75 13h-9.5A1.25 1.25 0 0 1 2 11.75v-7.5Z" />
+          </svg>
+          <span>{outputRoot ? outputRoot.split(/[/\\]/).filter(Boolean).slice(-2).join('/') : 'Loregate'}</span>
         </button>
       </div>
 
@@ -2605,12 +2632,16 @@ export function OrbitLoregateWiki({
                 ))}
               </div>
             )}
+            {deleteErr && <div className="lg-wiki-err">{deleteErr}</div>}
             <div className="lg-wiki-modal-actions">
               <button
                 type="button"
                 className="lg-wiki-modal-btn"
                 disabled={deletingVault}
-                onClick={() => setPendingDeleteVault(null)}
+                onClick={() => {
+                  setPendingDeleteVault(null)
+                  setDeleteErr(null)
+                }}
               >
                 Cancel
               </button>

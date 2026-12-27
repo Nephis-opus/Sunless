@@ -79,10 +79,11 @@ function rgbToHsl(r: number, g: number, b: number): { h: number; s: number; l: n
   return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) }
 }
 
-const RECENT_KEY = 'singularity:bio:recent-colors'
+const RECENT_KEY = 'sunless:bio:recent-colors'
+const LEGACY_RECENT_KEY = 'singularity:bio:recent-colors'
 function loadRecentColors(): string[] {
   try {
-    const raw = localStorage.getItem(RECENT_KEY)
+    const raw = localStorage.getItem(RECENT_KEY) ?? localStorage.getItem(LEGACY_RECENT_KEY)
     const parsed = raw ? JSON.parse(raw) : []
     return Array.isArray(parsed) ? parsed.slice(0, 14) : []
   } catch {
@@ -138,7 +139,7 @@ export function BioColorPicker({
         ? fillLayer.stops
         : [
             { offset: 0, color: color || '#FFFFFF', opacity: 100 },
-            { offset: 1, color: '#0D99FF', opacity: 100 },
+            { offset: 1, color: '#E4E4E7', opacity: 100 },
           ],
     [fillLayer?.stops, color],
   )

@@ -11,6 +11,8 @@ import {
   type OrbitChatMessage,
   type OrbitChatSession,
   type OrbitCreator,
+  type OrbitCreatorCardHit,
+  type OrbitCreatorSearchResult,
   type OrbitEditCharacterSession,
   type OrbitOfficialTag,
   type OrbitPersona,
@@ -21,7 +23,8 @@ import {
   type OrbitSidebarCounts,
   type OrbitTab,
 } from '../../shared/orbit'
-import type { AccessStatus } from '../../shared/types'
+import type { AccessProvider, AccessStatus } from '../../shared/types'
+import { looksLikeInviteCode, parseInviteCode, type CollabKind } from '../../shared/collab'
 import { desk } from '../lib/desk'
 import { AsciiHeadline } from '../ui/AsciiHeadline'
 import { Loader } from '../ui/bits'
@@ -30,6 +33,8 @@ import { ChoiceSelect } from '../ui/Select'
 import { JellyfishFlock, OrbitFlock } from './orbit/OrbitAscii'
 import { OrbitBotDetail } from './orbit/OrbitBotDetail'
 import { OrbitCardSkeletonGrid, OrbitCardTile } from './orbit/OrbitCardTile'
+import { OrbitNotifsButton } from './orbit/OrbitNotifsButton'
+import { OrbitCollabButton, useCollabState } from './orbit/OrbitCollabButton'
 import { OrbitChatView } from './orbit/OrbitChatView'
 import { OrbitChatsList } from './orbit/OrbitChatsList'
 import { OrbitCreateCharacterView } from './orbit/OrbitCreateCharacterView'
@@ -42,7 +47,7 @@ import { OrbitBioEditorView } from './orbit/OrbitBioEditorView'
 import { OrbitPersonaCardTile, OrbitPersonasView } from './orbit/OrbitPersonasView'
 import { OrbitLoregateView } from './OrbitLoregateView'
 import { OrbitScriptsView } from './OrbitScriptsView'
-import { ORBIT_TAGS } from './orbit/utils'
+import { compactCount, ORBIT_TAGS } from './orbit/utils'
 
 type SubRoute =
   | { kind: 'tab' }
@@ -100,8 +105,8 @@ const SECTION_META: Record<OrbitTab, { title: string; subtitle: string }> = {
     subtitle: '',
   },
   'bio-editor': {
-    title: 'Bio Editor',
-    subtitle: 'Design JanitorAI character bios, banners, and series headers on a GPU-smooth infinite canvas.',
+    title: 'Bio Studio',
+    subtitle: '',
   },
   create: {
     title: 'Create a Character',
@@ -157,10 +162,12 @@ export function OrbitView({
 }: OrbitViewProps) {
   const [loregateMounted, setLoregateMounted] = useState(tab === 'loregate')
   useEffect(() => {
-    if (tab === 'loregate') setLoregateMounted(true)
-  }, [tab])
+    if (tab === 'loregate' && !loregateMounted) setLoregateMounted(true)
+  }, [tab, loregateMounted])
+  const showLoregate = loregateMounted || tab === 'loregate'
 
   const [routeStack, setRouteStack] = useState<SubRoute[]>([])
+  const forwardStackRef = useRef<SubRoute[]>([])
   const currentRoute: SubRoute = routeStack[routeStack.length - 1] ?? { kind: 'tab' }
 
   // Required Auth Gate state
@@ -172,7 +179,10 @@ export function OrbitView({
   const [gateStep, setGateStep] = useState('')
   const [gatePasteOpen, setGatePasteOpen] = useState(false)
   const [gatePasteRaw, setGatePasteRaw] = useState('')
+  const [gatePasteShow, setGatePasteShow] = useState(false)
   const [gateCopiedScript, setGateCopiedScript] = useState(false)
+  const [gateBrokenAvatars, setGateBrokenAvatars] = useState<Record<string, boolean>>({})
+  const [confirmThumbErr, setConfirmThumbErr] = useState(false)
   const [syncOverlay, setSyncOverlay] = useState<{
     label: string
     progress: number
@@ -205,11 +215,19 @@ export function OrbitView({
   const [officialTags, setOfficialTags] = useState<OrbitOfficialTag[]>([])
   const [page, setPage] = useState(1)
   const [feedEpoch, setFeedEpoch] = useState(0)
+  const forceRefreshRef = useRef(false)
+  const [feedOffline, setFeedOffline] = useState(false)
   const [items, setItems] = useState<OrbitCard[]>([])
   const [hasMore, setHasMore] = useState(false)
   const [feedTotal, setFeedTotal] = useState(0)
-  const [feedPageSize, setFeedPageSize] = useState(34)
+  const [feedPageSize, setFeedPageSize] = useState(24)
   const [loadingFeed, setLoadingFeed] = useState(true)
+  const [discoverMode, setDiscoverMode] = useState<'characters' | 'creators'>('characters')
+  const [creatorItems, setCreatorItems] = useState<OrbitCreatorCardHit[]>([])
+  const [creatorTotal, setCreatorTotal] = useState(0)
+  const [creatorPageSize, setCreatorPageSize] = useState(10)
+  const [loadingCreators, setLoadingCreators] = useState(false)
+  const [creatorsOffline, setCreatorsOffline] = useState(false)
 
   // Vault state (Library, Following, Personas, Chat Sessions)
   const [library, setLibrary] = useState<OrbitCard[]>([])
@@ -237,9 +255,17 @@ export function OrbitView({
   const [followingHasMore, setFollowingHasMore] = useState(false)
   const [loadingFollowing, setLoadingFollowing] = useState(false)
   const [followingFetched, setFollowingFetched] = useState(false)
+  const [followingError, setFollowingError] = useState('')
+  const [followingOffline, setFollowingOffline] = useState(false)
+  const [followingRetrySeq, setFollowingRetrySeq] = useState(0)
+  const followingForceRefreshRef = useRef(false)
   const [personas, setPersonas] = useState<OrbitPersona[]>([])
   const [personaGroups, setPersonaGroups] = useState<OrbitPersonaGroup[]>([])
-  const [activePersonaId, setActivePersonaId] = useState('default')
+  const [activePersonaId, setActivePersonaId] = useState('')
+  const [loadingPersonas, setLoadingPersonas] = useState(false)
+  const [personasError, setPersonasError] = useState('')
+  const personasAutoSyncedRef = useRef(false)
+  const [optionsRefreshSeq, setOptionsRefreshSeq] = useState(0)
   const [sessions, setSessions] = useState<OrbitChatSession[]>([])
   const [pendingStart, setPendingStart] = useState<{ bot: OrbitCard; greetingIdx: number } | null>(null)
   const [pickedPersonaId, setPickedPersonaId] = useState('default')
@@ -249,6 +275,7 @@ export function OrbitView({
   const [pendingDeleteBot, setPendingDeleteBot] = useState<OrbitCard | null>(null)
   const [deletingBot, setDeletingBot] = useState(false)
   const [editSession, setEditSession] = useState<OrbitEditCharacterSession | null>(null)
+  const [editSessionLoaded, setEditSessionLoaded] = useState(false)
   const [loadingEditBotId, setLoadingEditBotId] = useState<string | null>(null)
   const [pendingSwitchEditBot, setPendingSwitchEditBot] = useState<OrbitCard | null>(null)
 
@@ -262,6 +289,7 @@ export function OrbitView({
         }
       })
       .catch(() => {})
+      .finally(() => setEditSessionLoaded(true))
 
     const offSess = desk.on('orbit:edit-session', (raw: unknown) => {
       const sess = raw as OrbitEditCharacterSession | null
@@ -308,15 +336,23 @@ export function OrbitView({
     }
   }, [])
 
-  const savedSet = new Set(library.map((c) => c.id))
+  useEffect(() => {
+    if (editSessionLoaded && tab === 'edit' && !editSession) {
+      setTab('characters')
+    }
+  }, [editSessionLoaded, tab, editSession, setTab])
+
+  const savedSet = new Set(library.map((c) => c.id.toLowerCase()))
   const followingSet = new Set(followingIds)
   const activePersona = personas.find((p) => p.id === activePersonaId) ?? personas[0] ?? null
   const isAuthed = Boolean(account?.connected && !account?.expired)
 
   const [scriptsCount, setScriptsCount] = useState(0)
   const [pendingOpenScript, setPendingOpenScript] = useState<OrbitScript | null>(null)
+  const [scriptEditorOpenLocal, setScriptEditorOpenLocal] = useState(false)
 
   useEffect(() => {
+    forwardStackRef.current = []
     setRouteStack([])
   }, [resetSeq])
 
@@ -332,6 +368,7 @@ export function OrbitView({
   }, [sessions.length, followingIds.length, library.length, myCharacters.length, scriptsCount, personas.length, onCountsChange])
 
   const clearAccountScopedUiState = () => {
+    forwardStackRef.current = []
     setRouteStack([])
     setItems([])
     setHasMore(false)
@@ -345,9 +382,13 @@ export function OrbitView({
     setFollowingTotal(0)
     setFollowingHasMore(false)
     setFollowingFetched(false)
+    setFollowingError('')
+    setFollowingOffline(false)
     setPersonas([])
     setPersonaGroups([])
-    setActivePersonaId('default')
+    setActivePersonaId('')
+    setPersonasError('')
+    personasAutoSyncedRef.current = false
     setSessions([])
     setScriptsCount(0)
     setPendingOpenScript(null)
@@ -381,8 +422,10 @@ export function OrbitView({
     return Boolean(acct?.connected && !acct?.expired)
   }
 
-  const tailscaleReady = Boolean(
-    accessStatus?.provider === 'tailscale' && accessStatus.installed && accessStatus.loggedIn,
+  const accessProvider: AccessProvider = accessStatus?.provider ?? 'cloudflare'
+  const isTailscaleProvider = accessProvider === 'tailscale'
+  const accessReady = Boolean(
+    accessStatus && accessStatus.installed && (!isTailscaleProvider || accessStatus.loggedIn),
   )
 
   useEffect(() => {
@@ -404,11 +447,11 @@ export function OrbitView({
     }
   }, [])
 
-  // Poll Tailscale status while on the entry gate so the checkmark flips automatically
+  // Poll Access status while on the entry gate so the checkmark flips automatically
   // as soon as the user finishes installing or signing in via their browser.
   useEffect(() => {
-    if (!accountChecked || !accessChecked || tailscaleReady) {
-      if (tailscaleReady && tailscaleWaiting) setTailscaleWaiting(false)
+    if (!accountChecked || !accessChecked || accessReady) {
+      if (accessReady && tailscaleWaiting) setTailscaleWaiting(false)
       return
     }
     let alive = true
@@ -423,11 +466,11 @@ export function OrbitView({
       alive = false
       clearInterval(timer)
     }
-  }, [accountChecked, accessChecked, tailscaleReady, tailscaleWaiting])
+  }, [accountChecked, accessChecked, accessReady, tailscaleWaiting])
 
-  // Auto-start the permanent Tailscale Access tunnel silently in the background once both checks pass.
+  // Auto-start the active Access tunnel silently in the background once both checks pass.
   useEffect(() => {
-    if (!tailscaleReady) {
+    if (!accessReady) {
       autoStartAttemptedRef.current = false
       return
     }
@@ -438,26 +481,38 @@ export function OrbitView({
         if (res?.status) setAccessStatus(res.status)
       })
       .catch(() => {})
-  }, [isAuthed, tailscaleReady, accessStatus?.state])
+  }, [isAuthed, accessReady, accessStatus?.state])
+
+  const handleSwitchAccessProvider = async (nextProvider: AccessProvider) => {
+    if (accessBusy || nextProvider === accessProvider) return
+    setAccessBusy(true)
+    setTailscaleWaiting(false)
+    try {
+      const next = (await desk.call('access:provider', nextProvider)) as AccessStatus
+      setAccessStatus(next)
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Failed to switch tunnel provider')
+    } finally {
+      setAccessBusy(false)
+    }
+  }
 
   const handleSetupAccess = async () => {
     if (!accessStatus) return
     setAccessBusy(true)
     try {
       let next = accessStatus
-      if (next.provider !== 'tailscale') {
-        next = (await desk.call('access:provider', 'tailscale')) as AccessStatus
-        setAccessStatus(next)
-      }
       if (!next.installed) {
         next = (await desk.call('access:install')) as AccessStatus
         setAccessStatus(next)
         if (!next.installed) {
-          if (next.authUrl) say('Finish installing Tailscale, then return here')
+          if (next.provider === 'tailscale' && next.authUrl) {
+            say('Finish installing Tailscale, then return here')
+          }
           return
         }
       }
-      if (next.installed && !next.loggedIn) {
+      if (next.provider === 'tailscale' && !next.loggedIn) {
         next = (await desk.call('access:login')) as AccessStatus
         setAccessStatus(next)
         setTailscaleWaiting(true)
@@ -510,27 +565,10 @@ export function OrbitView({
       })
   }, [])
 
-  // Authenticated refresh for the active Discover feed (single pass, no redundant limit jitter)
-  const warmAuthenticatedFeed = async (onProgress?: (msg: string) => void) => {
-    const targetSort = sort === 'trending' || sort === 'popular' || sort === 'latest' ? sort : 'trending24'
+  // Single-pass refresh trigger for the active Discover feed (no double-fetch)
+  const warmAuthenticatedFeed = (onProgress?: (msg: string) => void) => {
     onProgress?.('Refreshing feed…')
-    try {
-      const latest = (await desk.call('orbit:search', {
-        q: '',
-        sort: targetSort,
-        tag: '',
-        page: 1,
-        limit: 24,
-        unmaskedOnly: false,
-        forceRefresh: true,
-      })) as OrbitSearchResult
-      if (latest?.items?.length) {
-        setItems(latest.items)
-        setHasMore(Boolean(latest.hasMore))
-        setFeedTotal(Number(latest.total) || 0)
-        if (latest.hasMore && latest.items.length > 0) setFeedPageSize(latest.items.length)
-      }
-    } catch {}
+    forceRefreshRef.current = true
     setPage(1)
     setFeedEpoch((e) => e + 1)
   }
@@ -708,8 +746,10 @@ export function OrbitView({
 
   // Fetch Discover feed whenever query/sort/tag/page changes (only after auth gate & login sync finish)
   useEffect(() => {
-    if (!accountChecked || !isAuthed || syncOverlay || looksLikeBotRef(q)) return
+    if (discoverMode !== 'characters' || !accountChecked || !isAuthed || syncOverlay || looksLikeBotRef(q)) return
     let alive = true
+    const forceRefresh = forceRefreshRef.current
+    forceRefreshRef.current = false
     setLoadingFeed(true)
     const timer = setTimeout(() => {
       ;(desk
@@ -719,18 +759,23 @@ export function OrbitView({
           tag: tag === 'All' ? '' : tag,
           page,
           limit: 24,
-          forceRefresh: feedEpoch > 0 && page === 1,
+          forceRefresh,
         }) as Promise<OrbitSearchResult>)
         .then((res) => {
           if (!alive || !res) return
           setHasMore(Boolean(res.hasMore))
           setFeedTotal(Number(res.total) || 0)
-          if (page === 1 && res.hasMore && res.items.length > 0) {
+          setFeedOffline(Boolean(res.offline))
+          if (typeof res.pageSize === 'number' && res.pageSize > 0) {
+            setFeedPageSize(res.pageSize)
+          } else if (page === 1 && res.hasMore && res.items.length > 0) {
             setFeedPageSize(res.items.length)
           }
           setItems(res.items)
         })
-        .catch(() => {})
+        .catch(() => {
+          if (alive) setFeedOffline(true)
+        })
         .finally(() => { if (alive) setLoadingFeed(false) })
     }, q ? 220 : 0)
 
@@ -738,7 +783,38 @@ export function OrbitView({
       alive = false
       clearTimeout(timer)
     }
-  }, [accountChecked, isAuthed, Boolean(syncOverlay), q, sort, tag, page, feedEpoch])
+  }, [discoverMode, accountChecked, isAuthed, Boolean(syncOverlay), q, sort, tag, page, feedEpoch])
+
+  // Fetch Discover creators when switched to Creators mode
+  useEffect(() => {
+    if (discoverMode !== 'creators' || !accountChecked || !isAuthed || syncOverlay || looksLikeBotRef(q)) return
+    let alive = true
+    setLoadingCreators(true)
+    const timer = setTimeout(() => {
+      ;(desk
+        .call('orbit:creators:search', {
+          q: q.trim(),
+          page,
+          mode: 'foryou',
+        }) as Promise<OrbitCreatorSearchResult>)
+        .then((res) => {
+          if (!alive || !res) return
+          setCreatorsOffline(Boolean(res.offline))
+          setCreatorTotal(Number(res.total) || 0)
+          if (typeof res.pageSize === 'number' && res.pageSize > 0) setCreatorPageSize(res.pageSize)
+          setCreatorItems(Array.isArray(res.items) ? res.items : [])
+        })
+        .catch(() => {
+          if (alive) setCreatorsOffline(true)
+        })
+        .finally(() => { if (alive) setLoadingCreators(false) })
+    }, q ? 220 : 0)
+
+    return () => {
+      alive = false
+      clearTimeout(timer)
+    }
+  }, [discoverMode, accountChecked, isAuthed, Boolean(syncOverlay), q, page, feedEpoch])
 
   // Reset following page cache when followed creator list changes
   const followingIdsKey = followingIds.join(',')
@@ -748,6 +824,8 @@ export function OrbitView({
     setFollowingTotal(0)
     setFollowingHasMore(false)
     setFollowingFetched(false)
+    setFollowingError('')
+    setFollowingOffline(false)
   }, [followingIdsKey])
 
   // Load ONLY the active Following page (20 per page) when tab opens or page changes
@@ -757,34 +835,51 @@ export function OrbitView({
         setFollowingPages({})
         setFollowingTotal(0)
         setFollowingHasMore(false)
+        setFollowingError('')
+        setFollowingOffline(false)
       }
       return
     }
-    if (followingPages[followingPage] !== undefined) {
+    const forceRefresh = followingForceRefreshRef.current
+    followingForceRefreshRef.current = false
+    if (!forceRefresh && followingPages[followingPage] !== undefined) {
       setLoadingFollowing(false)
       setFollowingFetched(true)
+      setFollowingError('')
       return
     }
     let alive = true
     setLoadingFollowing(true)
+    setFollowingError('')
     ;(desk
-      .call('orbit:following:feed', { page: followingPage, pageSize: GRID_PAGE_SIZE }) as Promise<{
+      .call('orbit:following:feed', {
+        page: followingPage,
+        pageSize: GRID_PAGE_SIZE,
+        forceRefresh,
+      }) as Promise<{
         items: OrbitCard[]
         page?: number
         pageSize?: number
         total?: number
         hasMore?: boolean
+        source?: string
       }>)
       .then((res) => {
-        if (!alive || !res) return
-        const rows = Array.isArray(res.items) ? res.items : []
-        setFollowingPages((prev) => ({ ...prev, [followingPage]: rows }))
+        if (!alive) return
+        if (!res || !Array.isArray(res.items)) {
+          setFollowingError('Could not load Following feed.')
+          return
+        }
+        setFollowingPages((prev) => ({ ...prev, [followingPage]: res.items }))
         if (typeof res.total === 'number' && res.total >= 0) {
           setFollowingTotal(res.total)
         }
         setFollowingHasMore(Boolean(res.hasMore))
+        setFollowingOffline(res.source === 'local_vault')
       })
-      .catch(() => {})
+      .catch((e) => {
+        if (alive) setFollowingError(e instanceof Error ? e.message : 'Could not load Following feed.')
+      })
       .finally(() => {
         if (alive) {
           setLoadingFollowing(false)
@@ -792,10 +887,20 @@ export function OrbitView({
         }
       })
     return () => { alive = false }
-  }, [tab, followingIdsKey, followingPage, followingPages])
+  }, [tab, followingIdsKey, followingPage, followingPages, followingRetrySeq])
 
-  const pushRoute = (r: SubRoute) => setRouteStack((s) => [...s, r])
-  const popRoute = () => setRouteStack((s) => s.slice(0, -1))
+  const pushRoute = (r: SubRoute) => {
+    forwardStackRef.current = []
+    setRouteStack((s) => [...s, r])
+  }
+  const popRoute = () => {
+    setRouteStack((s) => {
+      if (s.length === 0) return s
+      const top = s[s.length - 1]
+      forwardStackRef.current = [...forwardStackRef.current, top]
+      return s.slice(0, -1)
+    })
+  }
   const openBot = (card: OrbitCard) => pushRoute({ kind: 'bot', botId: card.id, card })
   const openBotId = (botId: string) => pushRoute({ kind: 'bot', botId })
   const openCreator = (creatorId: string) => pushRoute({ kind: 'creator', creatorId })
@@ -804,20 +909,159 @@ export function OrbitView({
     const w = window as unknown as { __hsBack?: () => boolean }
     w.__hsBack = () => {
       if (routeStack.length > 0) {
+        const top = routeStack[routeStack.length - 1]
+        forwardStackRef.current = [...forwardStackRef.current, top]
         setRouteStack((s) => s.slice(0, -1))
         return true
       }
       return false
     }
-    return () => { delete w.__hsBack }
-  }, [routeStack.length])
+    const onNav = (ev: Event) => {
+      const dir = (ev as CustomEvent<{ dir?: 'back' | 'forward' }>).detail?.dir
+      if (dir === 'back' && routeStack.length > 0) {
+        ev.preventDefault()
+        const top = routeStack[routeStack.length - 1]
+        forwardStackRef.current = [...forwardStackRef.current, top]
+        setRouteStack((s) => s.slice(0, -1))
+      } else if (dir === 'forward' && forwardStackRef.current.length > 0) {
+        ev.preventDefault()
+        const next = forwardStackRef.current[forwardStackRef.current.length - 1]
+        forwardStackRef.current = forwardStackRef.current.slice(0, -1)
+        setRouteStack((s) => [...s, next])
+      }
+    }
+    window.addEventListener('sunless:nav', onNav)
+    return () => {
+      delete w.__hsBack
+      window.removeEventListener('sunless:nav', onNav)
+    }
+  }, [routeStack])
+
+  const collab = useCollabState()
+
+  useEffect(() => {
+    const off = desk.on('collab:open', (payload: unknown) => {
+      const info = payload as { kind?: CollabKind; targetId?: string; targetName?: string } | null
+      if (!info?.kind) return
+      setRouteStack([])
+      if (info.kind === 'character') {
+        setTab('create')
+        say(`Joined ${info.targetName || "friend's character"}`)
+      } else if (info.kind === 'watch') {
+        setTab('loregate')
+        say(`Joined watch party${info.targetName ? `: ${info.targetName}` : ''}`)
+      } else if (info.kind === 'script') {
+        void desk.call('orbit:scripts:cached').then((list) => {
+          const arr = Array.isArray(list) ? (list as OrbitScript[]) : []
+          const hit = arr.find((s) => s.id === info.targetId)
+          if (hit) setPendingOpenScript(hit)
+          setTab('scripts')
+          say(`Joined ${info.targetName || "friend's lorebook"}`)
+        }).catch(() => {
+          setTab('scripts')
+        })
+      }
+    })
+    return () => off()
+  }, [])
+
+  // Live Discord Rich Presence across Orbit & Creator Hub (LoreGate updates finer-grained watching state itself).
+  useEffect(() => {
+    if (currentRoute.kind === 'tab' && tab === 'loregate') return
+    let details = 'Browsing Orbit'
+    let state = 'In Orbit'
+    if (currentRoute.kind === 'chat') {
+      const sess = sessions.find((s) => s.id === currentRoute.sessionId)
+      details = sess?.botName ? `Chatting with ${sess.botName}` : 'In a character chat'
+      state = 'In Orbit'
+    } else if (currentRoute.kind === 'bot') {
+      const name = currentRoute.card?.name?.trim()
+      details = name ? `Viewing ${name}` : 'Viewing a character'
+      state = 'In Orbit'
+    } else if (currentRoute.kind === 'creator') {
+      details = 'Viewing a creator profile'
+      state = 'In Orbit'
+    } else {
+      switch (tab) {
+        case 'discover':
+          details = discoverMode === 'creators' ? 'Searching creators' : 'Discovering characters'
+          state = 'In Orbit'
+          break
+        case 'chats':
+          details = 'Browsing chats'
+          state = 'In Orbit'
+          break
+        case 'following':
+          details = 'Checking following'
+          state = 'In Orbit'
+          break
+        case 'library':
+          details = 'Browsing library'
+          state = 'In Orbit'
+          break
+        case 'personas':
+          details = 'Managing personas'
+          state = 'In Orbit'
+          break
+        case 'options':
+          details = 'Configuring Orbit'
+          state = 'In Orbit'
+          break
+        case 'characters':
+          details = 'Managing my characters'
+          state = 'In Creator Hub'
+          break
+        case 'scripts':
+          details = pendingOpenScript?.name ? `Editing ${pendingOpenScript.name}` : 'Scripts & Lorebooks'
+          state = 'In Creator Hub'
+          break
+        case 'leaderboard':
+          details = 'Browsing leaderboard'
+          state = 'In Creator Hub'
+          break
+        case 'bio-editor':
+          details = 'Designing in Bio Studio'
+          state = 'In Creator Hub'
+          break
+        case 'create':
+          details = 'Creating a character'
+          state = 'In Creator Hub'
+          break
+        case 'edit':
+          details = editSession?.botName ? `Editing ${editSession.botName}` : 'Editing a character'
+          state = 'In Creator Hub'
+          break
+      }
+    }
+    void desk.call('discord:presence', { details, state }).catch(() => {})
+  }, [currentRoute, tab, discoverMode, sessions, pendingOpenScript?.name, editSession?.botName])
 
   const looksLikeBotRef = (val: string) =>
+    looksLikeInviteCode(val) ||
     /(?:janitorai\.com|jani\.com)\/characters\/|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(val.trim())
 
   const handleResolve = async (override?: string) => {
     const clean = (override ?? jumpInput).trim()
     if (!clean) return
+    const inviteCode = parseInviteCode(clean)
+    if (inviteCode) {
+      setResolving(true)
+      try {
+        const res = (await desk.call('collab:join', inviteCode)) as { ok: boolean; error?: string }
+        if (!res?.ok) {
+          say(res?.error || 'Could not join that invite link.')
+          return
+        }
+        if (override === undefined) setJumpInput('')
+        else { setQ(''); setPage(1) }
+        say("Joining friend's room…")
+      } catch (e) {
+        say(e instanceof Error ? e.message : 'Could not join invite link.')
+      } finally {
+        setResolving(false)
+      }
+      return
+    }
     setResolving(true)
     try {
       const res = (await desk.call('orbit:resolve', clean)) as { ok: boolean; bot?: OrbitCard }
@@ -835,36 +1079,120 @@ export function OrbitView({
     }
   }
 
+  const syncPersonasFromUpstream = async (quiet = false) => {
+    setLoadingPersonas(true)
+    setPersonasError('')
+    try {
+      const res = (await desk.call('orbit:personas:sync')) as {
+        ok: boolean
+        activeId: string
+        items: OrbitPersona[]
+        groups?: OrbitPersonaGroup[]
+        importedCount?: number
+        error?: string
+      }
+      if (res) {
+        if (Array.isArray(res.items)) setPersonas(res.items)
+        if (Array.isArray(res.groups)) setPersonaGroups(res.groups)
+        if (typeof res.activeId === 'string') setActivePersonaId(res.activeId)
+        if (res.ok) {
+          if (!quiet) {
+            const count = res.items?.length ?? 0
+            say(`Synced ${count} persona${count === 1 ? '' : 's'} from JanitorAI`)
+          }
+        } else {
+          const msg = res.error || 'Could not sync personas from JanitorAI.'
+          setPersonasError(msg)
+          if (!quiet) say(msg)
+        }
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Could not sync personas from JanitorAI.'
+      setPersonasError(msg)
+      if (!quiet) say(msg)
+    } finally {
+      setLoadingPersonas(false)
+    }
+  }
+
+  useEffect(() => {
+    if (tab !== 'personas' || !account?.connected || account?.expired) return
+    if (personas.length === 0 && !loadingPersonas && !personasAutoSyncedRef.current) {
+      personasAutoSyncedRef.current = true
+      void syncPersonasFromUpstream(true)
+    }
+  }, [tab, account?.connected, account?.expired, account?.userId, personas.length, loadingPersonas])
+
+  useEffect(() => {
+    if (!pendingStart) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !startingChat) setPendingStart(null)
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [pendingStart, startingChat])
+
+  useEffect(() => {
+    if (!pendingDeleteBot) return
+    setConfirmThumbErr(false)
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingBot) setPendingDeleteBot(null)
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [pendingDeleteBot, deletingBot])
+
   const toggleSave = async (card: OrbitCard) => {
-    if (savedSet.has(card.id)) {
-      await desk.call('orbit:unsave', card.id)
-      setLibrary((prev) => prev.filter((c) => c.id !== card.id))
-      say(`Removed ${card.name} from Library`)
-    } else {
-      await desk.call('orbit:save', card.id, card)
-      setLibrary((prev) => [card, ...prev.filter((c) => c.id !== card.id)])
-      say(`Saved ${card.name} to Library`)
+    const idLower = card.id.toLowerCase()
+    try {
+      if (savedSet.has(idLower)) {
+        const res = (await desk.call('orbit:unsaveDetailed', card.id)) as {
+          ok: boolean
+          syncedUpstream?: boolean
+          error?: string
+        }
+        setLibrary((prev) => prev.filter((c) => c.id.toLowerCase() !== idLower))
+        say(res?.error || `Removed ${card.name} from Library`)
+      } else {
+        const res = (await desk.call('orbit:saveDetailed', card.id, card)) as {
+          ok: boolean
+          syncedUpstream?: boolean
+          error?: string
+        }
+        setLibrary((prev) => [card, ...prev.filter((c) => c.id.toLowerCase() !== idLower)])
+        say(res?.error || `Saved ${card.name} to Library`)
+      }
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not update Library')
     }
   }
 
   const toggleFollow = async (creatorId: string, creator?: OrbitCreator) => {
-    if (followingSet.has(creatorId)) {
-      const next = (await desk.call('orbit:unfollow', creatorId)) as string[]
-      setFollowingIds(next)
-      setFollowingCreators((prev) => prev.filter((c) => c.id !== creatorId))
-      say('Unfollowed creator')
-    } else {
-      const next = (await desk.call('orbit:follow', creatorId, creator)) as string[]
-      setFollowingIds(next)
-      await loadVaultState()
-      say('Following creator')
+    try {
+      if (followingSet.has(creatorId)) {
+        const next = (await desk.call('orbit:unfollow', creatorId)) as string[]
+        setFollowingIds(next)
+        setFollowingCreators((prev) => prev.filter((c) => c.id !== creatorId))
+        say('Unfollowed creator')
+      } else {
+        const next = (await desk.call('orbit:follow', creatorId, creator)) as string[]
+        setFollowingIds(next)
+        void (desk.call('orbit:following') as Promise<{ ids: string[]; creators: OrbitCreator[] }>)
+          .then((fol) => {
+            if (fol) setFollowingCreators(fol.creators || [])
+          })
+          .catch(() => {})
+        say('Following creator')
+      }
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not update follow status')
     }
   }
 
   const openStartChatPrompt = (bot: OrbitCard, greetingIdx: number) => {
     const initialId = personas.some((p) => p.id === activePersonaId)
       ? activePersonaId
-      : (personas[0]?.id || 'default')
+      : (personas[0]?.id || '')
     setPickedPersonaId(initialId)
     setPersonaPickerQuery('')
     setPersonaPickerGroup('all')
@@ -895,7 +1223,7 @@ export function OrbitView({
         summary: '',
         messageCount: 1,
         greetingIdx,
-        personaId: targetPersona?.id || 'default',
+        personaId: targetPersona?.id || '',
         personaName,
         personaAvatar: targetPersona?.avatar || '',
         creatorId: bot.creatorId || undefined,
@@ -914,15 +1242,21 @@ export function OrbitView({
       setSessions((prev) => [saved, ...prev.filter((s) => s.id !== saved.id)])
       setPendingStart(null)
       pushRoute({ kind: 'chat', sessionId: saved.id, botId: bot.id })
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not start chat')
     } finally {
       setStartingChat(false)
     }
   }
 
   const handleDeleteSession = async (sessionId: string) => {
-    await desk.call('orbit:session:delete', sessionId)
-    setSessions((prev) => prev.filter((s) => s.id !== sessionId))
-    say('Conversation deleted')
+    try {
+      await desk.call('orbit:session:delete', sessionId)
+      setSessions((prev) => prev.filter((s) => s.id !== sessionId))
+      say('Conversation deleted')
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not delete conversation')
+    }
   }
 
   const handleDownloadPng = async (card: OrbitCard) => {
@@ -942,6 +1276,7 @@ export function OrbitView({
       const res = (await desk.call('orbit:characters:exportAllPng')) as {
         ok: boolean
         canceled?: boolean
+        aborted?: boolean
         dir?: string
         total: number
         saved: number
@@ -951,8 +1286,11 @@ export function OrbitView({
       } | null
       if (!res || res.canceled) return
       const introNote = typeof res.totalIntros === 'number' ? ` · ${res.totalIntros} intros` : ''
-      if (res.failed > 0) {
-        say(`Saved ${res.saved}/${res.total} ST cards${introNote} (${res.failed} failed)`)
+      if (res.aborted) {
+        say(`Export stopped (account switched) — saved ${res.saved}/${res.total} ST cards${introNote}`)
+      } else if (res.failed > 0) {
+        const firstErr = res.errors?.[0]?.error ? ` — ${res.errors[0].error}` : ''
+        say(`Saved ${res.saved}/${res.total} ST cards${introNote} (${res.failed} failed${firstErr})`)
       } else {
         say(`Saved ${res.saved}/${res.total} ST cards${introNote}`)
       }
@@ -1128,6 +1466,15 @@ export function OrbitView({
     safeMyCharPage * GRID_PAGE_SIZE,
   )
 
+  const creatorTotalPages = Math.max(1, creatorTotal > 0 ? Math.ceil(creatorTotal / creatorPageSize) : page)
+  const goToCreatorsPage = (nextPage: number) => {
+    const clamped = Math.max(1, Math.min(nextPage, creatorTotalPages))
+    if (clamped === page) return
+    scrollOrbitToTop()
+    setLoadingCreators(true)
+    setPage(clamped)
+  }
+
   const discoverTotalPages = Math.max(
     1,
     feedTotal > 0
@@ -1208,7 +1555,17 @@ export function OrbitView({
     : null
 
   const isOrbitTabWithTopbar = (t: OrbitTab) =>
-    t === 'discover' || t === 'chats' || t === 'following' || t === 'library' || t === 'personas' || t === 'options' || t === 'characters' || t === 'leaderboard'
+    t === 'discover' ||
+    t === 'chats' ||
+    t === 'following' ||
+    t === 'library' ||
+    t === 'personas' ||
+    t === 'options' ||
+    t === 'characters' ||
+    t === 'leaderboard' ||
+    (t === 'scripts' && !scriptEditorOpenLocal) ||
+    t === 'create' ||
+    t === 'edit'
 
   const isRouteWithTopbar = (kind: SubRoute['kind'], t: OrbitTab) =>
     (kind === 'tab' && isOrbitTabWithTopbar(t)) || kind === 'creator'
@@ -1234,9 +1591,11 @@ export function OrbitView({
         discoverSearchRef.current?.select()
       })
     }
-  }, [currentRoute.kind, tab, accountChecked, accessChecked, isAuthed, tailscaleReady])
+  }, [currentRoute.kind, tab, accountChecked, accessChecked, isAuthed, accessReady])
 
-  if (!accountChecked || !accessChecked) {
+  const needsAuthAndTunnel = !(currentRoute.kind === 'tab' && (tab === 'loregate' || tab === 'bio-editor' || tab === 'leaderboard'))
+
+  if (needsAuthAndTunnel && (!accountChecked || !accessChecked)) {
     const isCardGridTab = tab === 'discover' || tab === 'following' || tab === 'library' || tab === 'characters'
     return (
       <div className="page orbit-page">
@@ -1259,13 +1618,16 @@ export function OrbitView({
     )
   }
 
-  if (!isAuthed || !tailscaleReady) {
-    const tsInstalled = Boolean(accessStatus?.provider === 'tailscale' && accessStatus.installed)
-    const gateHeadline = !isAuthed && !tailscaleReady
+  if (needsAuthAndTunnel && (!isAuthed || !accessReady)) {
+    const providerLabel = isTailscaleProvider ? 'Tailscale' : 'Cloudflare'
+    const accessInstalled = Boolean(accessStatus?.installed)
+    const gateHeadline = !isAuthed && !accessReady
       ? 'Set up Orbit'
       : !isAuthed
         ? 'Sign in with JanitorAI'
-        : 'Connect Tailscale'
+        : isTailscaleProvider
+          ? 'Connect Tailscale'
+          : 'Set up Cloudflare Tunnel'
     return (
       <>
         <div className="page orbit-page orbit-gate-page">
@@ -1274,7 +1636,7 @@ export function OrbitView({
             <div className="orbit-gate rise">
               <h1><AsciiHeadline text={gateHeadline} /></h1>
               <p className="orbit-gate-sub">
-                Connect both your JanitorAI account and Tailscale Access to enter Orbit. Your permanent tunnel starts automatically in the background.
+                Connect your JanitorAI account and pick a remote tunnel to enter Orbit. Your tunnel starts automatically in the background.
               </p>
               {account?.expired && (
                 <div className="orbit-gate-warn">
@@ -1345,7 +1707,7 @@ export function OrbitView({
                         {gatePasteOpen && (
                           <div className="orbit-gate-paste-body">
                             <div className="orbit-options-import-hint">
-                              <span>Sign in on janitorai.com in an incognito tab, run the script in DevTools Console (F12), close the tab, and paste below.</span>
+                              <span>Sign in on janitorai.com, run the script in DevTools Console (F12), close the tab, and paste below.</span>
                               <button
                                 type="button"
                                 className="lg-wiki-textbtn"
@@ -1360,7 +1722,7 @@ export function OrbitView({
                             </div>
                             <div className="orbit-options-import-row">
                               <input
-                                type="password"
+                                type={gatePasteShow ? 'text' : 'password'}
                                 className="orbit-options-import-input"
                                 placeholder="Paste extracted session JSON…"
                                 value={gatePasteRaw}
@@ -1370,6 +1732,14 @@ export function OrbitView({
                                   if (e.key === 'Enter' && gatePasteRaw.trim()) void handleConnectSession(gatePasteRaw)
                                 }}
                               />
+                              <button
+                                type="button"
+                                className="lg-wiki-textbtn"
+                                disabled={gateBusy}
+                                onClick={() => setGatePasteShow((v) => !v)}
+                              >
+                                {gatePasteShow ? 'Hide' : 'Show'}
+                              </button>
                               <button
                                 type="button"
                                 className="btn small"
@@ -1388,33 +1758,56 @@ export function OrbitView({
 
                 <div className="orbit-gate-divider" />
 
-                {/* Step 2: Tailscale Access */}
-                <div className={`orbit-gate-step${tailscaleReady ? ' done' : ''}`}>
+                {/* Step 2: Remote Access (Cloudflare or Tailscale) */}
+                <div className={`orbit-gate-step${accessReady ? ' done' : ''}`}>
                   <div className="orbit-gate-step-head">
                     <div className="orbit-gate-step-title">
-                      <span className={`orbit-gate-check${tailscaleReady ? ' done' : ''}`} aria-hidden="true">
-                        {tailscaleReady ? <IconCheck /> : '2'}
+                      <span className={`orbit-gate-check${accessReady ? ' done' : ''}`} aria-hidden="true">
+                        {accessReady ? <IconCheck /> : '2'}
                       </span>
                       <div>
-                        <h3>Tailscale Access</h3>
+                        <h3>{isTailscaleProvider ? 'Tailscale Access' : 'Cloudflare Tunnel'}</h3>
                         <p className="quiet">
-                          {tailscaleReady
-                            ? 'Signed in — your permanent tunnel starts automatically in the background.'
-                            : !tsInstalled
-                              ? 'Install Tailscale once to get a permanent HTTPS link for Orbit proxy routes.'
-                              : 'Sign in to Tailscale once for your permanent HTTPS link. Checks off automatically.'}
+                          {accessReady
+                            ? isTailscaleProvider
+                              ? 'Signed in — your permanent tunnel starts automatically in the background.'
+                              : 'Ready — starts automatically in the background with no account needed.'
+                            : isTailscaleProvider
+                              ? !accessInstalled
+                                ? 'Install Tailscale once for a permanent HTTPS link for Orbit proxy routes.'
+                                : 'Sign in to Tailscale once for your permanent HTTPS link. Checks off automatically.'
+                              : 'No account needed — downloads cloudflared once and creates an HTTPS link (rotates on restart).'}
                         </p>
                       </div>
                     </div>
-                    {tailscaleReady && (
+                    {accessReady && (
                       <span className="orbit-gate-pill done">
                         <IconCheck /> Ready
                       </span>
                     )}
                   </div>
 
-                  {!tailscaleReady && (
+                  {!accessReady && (
                     <>
+                      <div className="seg" role="group" aria-label="Tunnel provider" style={{ alignSelf: 'flex-start' }}>
+                        <button
+                          type="button"
+                          className={!isTailscaleProvider ? 'on' : ''}
+                          disabled={accessBusy}
+                          onClick={() => void handleSwitchAccessProvider('cloudflare')}
+                        >
+                          Cloudflare
+                        </button>
+                        <button
+                          type="button"
+                          className={isTailscaleProvider ? 'on' : ''}
+                          disabled={accessBusy}
+                          onClick={() => void handleSwitchAccessProvider('tailscale')}
+                        >
+                          Tailscale
+                        </button>
+                      </div>
+
                       <button
                         type="button"
                         className="btn big"
@@ -1424,16 +1817,18 @@ export function OrbitView({
                       >
                         {accessBusy ? (
                           <>
-                            <Loader size={14} /> {!tsInstalled ? 'Installing Tailscale…' : 'Opening Tailscale sign-in…'}
+                            <Loader size={14} /> {!accessInstalled ? `Installing ${providerLabel}…` : isTailscaleProvider ? 'Opening Tailscale sign-in…' : 'Starting Cloudflare…'}
                           </>
-                        ) : tailscaleWaiting ? (
+                        ) : isTailscaleProvider && tailscaleWaiting ? (
                           <>
                             <Loader size={14} /> Waiting for Tailscale sign-in…
                           </>
-                        ) : !tsInstalled ? (
-                          'Install Tailscale'
-                        ) : (
+                        ) : !accessInstalled ? (
+                          `Install ${providerLabel}`
+                        ) : isTailscaleProvider ? (
                           'Sign in to Tailscale'
+                        ) : (
+                          'Start Cloudflare'
                         )}
                       </button>
 
@@ -1442,7 +1837,7 @@ export function OrbitView({
                           {accessStatus.error}
                         </span>
                       )}
-                      {tailscaleWaiting && !accessStatus?.error && (
+                      {isTailscaleProvider && tailscaleWaiting && !accessStatus?.error && (
                         <span className="quiet" style={{ font: '11.5px var(--mono)', textAlign: 'center' }}>
                           Finish sign-in in your browser — Orbit will unlock automatically.
                         </span>
@@ -1462,8 +1857,13 @@ export function OrbitView({
                       return (
                         <div key={sa.userId} className="orbit-gate-saved-row">
                           <div className="orbit-gate-saved-id">
-                            {sa.avatar ? (
-                              <img className="orbit-gate-saved-av" src={sa.avatar} alt="" />
+                            {sa.avatar && !gateBrokenAvatars[`${sa.userId}:${sa.avatar}`] ? (
+                              <img
+                                className="orbit-gate-saved-av"
+                                src={sa.avatar}
+                                alt=""
+                                onError={() => setGateBrokenAvatars((prev) => ({ ...prev, [`${sa.userId}:${sa.avatar}`]: true }))}
+                              />
                             ) : (
                               <div className="orbit-gate-saved-av fallback" aria-hidden="true">{init}</div>
                             )}
@@ -1509,7 +1909,7 @@ export function OrbitView({
         : jumpInput
   const isTopbarBusy =
     topbarRefreshing ||
-    (currentRoute.kind === 'tab' && tab === 'discover' && loadingFeed) ||
+    (currentRoute.kind === 'tab' && tab === 'discover' && (discoverMode === 'creators' ? loadingCreators : loadingFeed)) ||
     (currentRoute.kind === 'tab' && tab === 'following' && loadingFollowing) ||
     (currentRoute.kind === 'tab' && tab === 'library' && loadingLibrary) ||
     (currentRoute.kind === 'tab' && tab === 'characters' && (loadingMyCharacters || syncingMyCharacters)) ||
@@ -1528,18 +1928,10 @@ export function OrbitView({
     setTopbarRefreshing(true)
     try {
       if (tab === 'discover') {
-        if (q.trim() || tag !== 'All') {
-          setLoadingFeed(true)
-          setPage(1)
-          setFeedEpoch((e) => e + 1)
-        } else {
-          setLoadingFeed(true)
-          try {
-            await warmAuthenticatedFeed()
-          } finally {
-            setLoadingFeed(false)
-          }
-        }
+        forceRefreshRef.current = true
+        setLoadingFeed(true)
+        setPage(1)
+        setFeedEpoch((e) => e + 1)
       } else if (tab === 'chats') {
         const synced = (await desk.call('orbit:sessions:sync')) as OrbitChatSession[]
         if (Array.isArray(synced)) {
@@ -1548,11 +1940,18 @@ export function OrbitView({
         }
       } else if (tab === 'following') {
         setLoadingFollowing(true)
+        setFollowingError('')
         try {
-          const fol = (await desk.call('orbit:following')) as { ids: string[]; creators: OrbitCreator[] }
+          const fol = (await desk.call('orbit:following:sync')) as {
+            ok: boolean
+            ids: string[]
+            creators: OrbitCreator[]
+            error?: string
+          }
           if (fol) {
             setFollowingIds(fol.ids || [])
             setFollowingCreators(fol.creators || [])
+            if (!fol.ok && fol.error) say(fol.error)
             if ((fol.ids || []).length > 0) {
               const res = (await desk.call('orbit:following:feed', {
                 page: followingPage,
@@ -1562,57 +1961,73 @@ export function OrbitView({
                 items: OrbitCard[]
                 total?: number
                 hasMore?: boolean
+                source?: string
               }
               if (res && Array.isArray(res.items)) {
                 setFollowingPages((prev) => ({ ...prev, [followingPage]: res.items }))
                 setFollowingTotal(Number(res.total ?? res.items.length) || 0)
                 setFollowingHasMore(Boolean(res.hasMore))
+                setFollowingOffline(res.source === 'local_vault')
                 setFollowingFetched(true)
+              } else {
+                setFollowingError('Could not load Following feed.')
               }
             }
           }
+        } catch (e) {
+          setFollowingError(e instanceof Error ? e.message : 'Could not refresh Following feed.')
         } finally {
           setLoadingFollowing(false)
         }
       } else if (tab === 'library') {
         setLoadingLibrary(true)
         try {
-          const cards = (await desk.call('orbit:library:sync')) as OrbitCard[]
-          if (Array.isArray(cards)) {
-            setLibrary(cards)
-            say(`Synced ${cards.length} favorite${cards.length === 1 ? '' : 's'} from JanitorAI`)
+          const res = (await desk.call('orbit:library:syncDetailed')) as {
+            ok: boolean
+            complete: boolean
+            cards: OrbitCard[]
+            error?: string
           }
+          if (Array.isArray(res?.cards)) setLibrary(res.cards)
+          if (res?.ok) {
+            say(`Synced ${res.cards.length} favorite${res.cards.length === 1 ? '' : 's'} from JanitorAI`)
+          } else {
+            say(res?.error || 'Could not sync favorites from JanitorAI')
+          }
+        } catch (e) {
+          say(e instanceof Error ? e.message : 'Could not sync favorites from JanitorAI')
         } finally {
           setLoadingLibrary(false)
         }
       } else if (tab === 'personas') {
-        const per = (await desk.call('orbit:personas')) as {
-          activeId: string
-          items: OrbitPersona[]
-          groups?: OrbitPersonaGroup[]
-        }
-        if (per) {
-          setPersonas(per.items || [])
-          setPersonaGroups(per.groups || [])
-          if (per.activeId) setActivePersonaId(per.activeId)
-        }
+        await syncPersonasFromUpstream(false)
       } else if (tab === 'characters') {
         setLoadingMyCharacters(true)
         setSyncingMyCharacters(true)
-        myCharLoadedPagesRef.current = new Set(['all:created::1'])
+        myCharLoadedPagesRef.current = new Set()
         setMyCharPage(1)
         setMyCharPageLoading(false)
         try {
-          const cards = (await desk.call('orbit:characters:sync')) as OrbitCard[]
-          if (Array.isArray(cards)) {
-            setMyCharacters(cards)
-            say(`Synced ${cards.length} created character${cards.length === 1 ? '' : 's'} from JanitorAI`)
+          const res = (await desk.call('orbit:characters:syncDetailed')) as {
+            ok: boolean
+            complete: boolean
+            cards: OrbitCard[]
+            error?: string
+          }
+          if (res && Array.isArray(res.cards)) {
+            setMyCharacters(res.cards)
+            if (res.ok) {
+              say(`Synced ${res.cards.length} created character${res.cards.length === 1 ? '' : 's'} from JanitorAI`)
+            } else {
+              say(res.error || 'Could not sync all characters from JanitorAI')
+            }
           }
         } finally {
           setLoadingMyCharacters(false)
           setSyncingMyCharacters(false)
         }
       } else if (tab === 'options') {
+        setOptionsRefreshSeq((n) => n + 1)
         await loadVaultState()
       }
     } catch {
@@ -1623,7 +2038,7 @@ export function OrbitView({
   }
 
   return (
-    <div className={`page orbit-page${currentRoute.kind === 'chat' ? ' in-chat' : ''}${tab === 'options' && currentRoute.kind === 'tab' ? ' in-options' : ''}${hasOrbitTopbar ? ' has-topbar' : ''}`}>
+    <div className={`page orbit-page${currentRoute.kind === 'chat' ? ' in-chat' : ''}${tab === 'options' && currentRoute.kind === 'tab' ? ' in-options' : ''}${tab === 'loregate' && currentRoute.kind === 'tab' ? ' in-loregate' : ''}${hasOrbitTopbar ? ' has-topbar' : ''}`}>
       {tab === 'options' && currentRoute.kind === 'tab' && <JellyfishFlock className="orbit-options-flock" />}
       {hasOrbitTopbar && (
         <header className="orbit-discover-topbar">
@@ -1640,6 +2055,15 @@ export function OrbitView({
             </button>
           )}
           <div className="orbit-editor-topbar-center">
+            {currentRoute.kind === 'tab' && (tab === 'scripts' || tab === 'create' || tab === 'edit') ? (
+              <span className="orbit-topbar-page-title">
+                {tab === 'scripts'
+                  ? 'Scripts & Lorebooks'
+                  : tab === 'edit'
+                    ? (editSession?.botName ? `Update ${editSession.botName}` : 'Update character')
+                    : 'Create character'}
+              </span>
+            ) : (
             <div className="orbit-topbar-search-wrap">
               <div className="loregate-search-box">
                 <IconSearch />
@@ -1660,13 +2084,15 @@ export function OrbitView({
                     }
                   }}
                   onKeyDown={(e) => {
-                    if (!topbarIsCharacters && !topbarIsLeaderboard && e.key === 'Enter' && topbarVal.trim()) {
-                      void handleResolve(topbarIsDiscover ? q : undefined)
-                    }
+                    if (topbarIsCharacters || topbarIsLeaderboard || e.key !== 'Enter' || !topbarVal.trim()) return
+                    if (topbarIsDiscover && !looksLikeBotRef(q)) return
+                    void handleResolve(topbarIsDiscover ? q : undefined)
                   }}
                   placeholder={
                     topbarIsDiscover
-                      ? 'Search characters or Paste link'
+                      ? discoverMode === 'creators'
+                        ? 'Search creators or paste link'
+                        : 'Search characters or Paste link'
                       : topbarIsCharacters
                         ? 'Filter your characters…'
                         : topbarIsLeaderboard
@@ -1712,10 +2138,17 @@ export function OrbitView({
                   disabled={resolving}
                   onClick={() => void handleResolve(topbarIsDiscover ? q : undefined)}
                 >
-                  {resolving ? <Loader size={12} /> : 'Open'}
+                  {resolving ? (
+                    <Loader size={12} />
+                  ) : looksLikeInviteCode(topbarIsDiscover ? q : jumpInput) ? (
+                    "Join friend's bot"
+                  ) : (
+                    'Open'
+                  )}
                 </button>
               )}
             </div>
+            )}
           </div>
 
           {currentRoute.kind === 'creator' && creatorHasCustom && (
@@ -1735,6 +2168,25 @@ export function OrbitView({
                 Default
               </button>
             </div>
+          )}
+
+          <OrbitCollabButton
+            variant="icon"
+            className="orbit-topbar-collab-btn"
+            kind={tab === 'scripts' && pendingOpenScript ? 'script' : 'character'}
+            targetId={tab === 'edit' && editSession ? editSession.botId : tab === 'scripts' && pendingOpenScript ? pendingOpenScript.id : 'draft'}
+            targetName={tab === 'edit' && editSession ? editSession.botName : tab === 'scripts' && pendingOpenScript ? pendingOpenScript.name : 'Untitled character'}
+            allowHost={tab === 'create' || tab === 'edit' || tab === 'characters' || tab === 'scripts'}
+            collab={collab}
+            onToast={say}
+          />
+
+          {isAuthed && (
+            <OrbitNotifsButton
+              accountId={account?.userId}
+              onOpenBotId={openBotId}
+              onOpenCreator={openCreator}
+            />
           )}
 
           <button
@@ -1876,7 +2328,10 @@ export function OrbitView({
             activePersonaId={activePersonaId}
             editorSection={scriptSection ?? 'entries'}
             onEditorSectionChange={onScriptSectionChange}
-            onEditorOpenChange={onScriptEditorOpenChange}
+            onEditorOpenChange={(open) => {
+              setScriptEditorOpenLocal(open)
+              onScriptEditorOpenChange?.(open)
+            }}
             initialScript={pendingOpenScript}
             onInitialScriptConsumed={() => setPendingOpenScript(null)}
             say={say}
@@ -1886,8 +2341,10 @@ export function OrbitView({
           <OrbitBioEditorView say={say} />
         ) : tab === 'options' ? (
           <OrbitOptionsView
+            refreshSeq={optionsRefreshSeq}
             onSwitchAccount={handleSwitchAccount}
             onAddOrReconnect={() => handleBrowserLogin({ freshAccount: true })}
+            onReconnect={() => handleBrowserLogin({ freshAccount: false })}
             onConnectSession={handleConnectSession}
             onAccountsUpdated={(list) => setSavedAccounts(list)}
             onAccountChange={(next) => {
@@ -1969,13 +2426,13 @@ export function OrbitView({
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <strong style={{ fontSize: 12.5 }}>
                     {!accessStatus.installed
-                      ? 'Access tunnel is not installed'
-                      : !accessStatus.loggedIn || accessStatus.state === 'needs_login'
-                        ? 'Access tunnel needs sign-in'
-                        : 'Access tunnel is offline'}
+                      ? `${isTailscaleProvider ? 'Tailscale' : 'Cloudflare'} tunnel is not installed`
+                      : isTailscaleProvider && (!accessStatus.loggedIn || accessStatus.state === 'needs_login')
+                        ? 'Tailscale needs sign-in'
+                        : `${isTailscaleProvider ? 'Tailscale' : 'Cloudflare'} tunnel is offline`}
                   </strong>
                   <span className="quiet" style={{ fontSize: 11.5 }}>
-                    {accessStatus.error || 'Start Tailscale Access so Orbit proxy routes stay live while Orbit is open.'}
+                    {accessStatus.error || `Start ${isTailscaleProvider ? 'Tailscale' : 'Cloudflare'} so Orbit proxy routes stay live while Orbit is open.`}
                   </span>
                 </div>
                 <div className="row" style={{ gap: 8, flexShrink: 0 }}>
@@ -1983,11 +2440,11 @@ export function OrbitView({
                     {accessBusy ? (
                       <Loader size={12} />
                     ) : !accessStatus.installed ? (
-                      'Install & Start Access'
-                    ) : !accessStatus.loggedIn || accessStatus.state === 'needs_login' ? (
-                      'Sign in to Access'
+                      `Install & Start ${isTailscaleProvider ? 'Tailscale' : 'Cloudflare'}`
+                    ) : isTailscaleProvider && (!accessStatus.loggedIn || accessStatus.state === 'needs_login') ? (
+                      'Sign in to Tailscale'
                     ) : (
-                      'Start Access'
+                      'Start Tunnel'
                     )}
                   </button>
                   <button
@@ -2004,6 +2461,35 @@ export function OrbitView({
             {tab === 'discover' && (
               <>
                 <div className="orbit-toolbar">
+                  <div className="seg" role="group" aria-label="Search type">
+                    <button
+                      type="button"
+                      className={discoverMode === 'characters' ? 'on' : ''}
+                      onClick={() => {
+                        if (discoverMode !== 'characters') {
+                          setDiscoverMode('characters')
+                          setPage(1)
+                        }
+                      }}
+                    >
+                      Characters
+                    </button>
+                    <button
+                      type="button"
+                      className={discoverMode === 'creators' ? 'on' : ''}
+                      onClick={() => {
+                        if (discoverMode !== 'creators') {
+                          setDiscoverMode('creators')
+                          setPage(1)
+                        }
+                      }}
+                    >
+                      Creators
+                    </button>
+                  </div>
+
+                  {discoverMode === 'characters' && (
+                    <>
                   <div className="seg">
                     <button
                       type="button"
@@ -2059,7 +2545,162 @@ export function OrbitView({
                       minWidth={210}
                     />
                   </div>
+                    </>
+                  )}
                 </div>
+
+                {discoverMode === 'creators' ? (
+                  <>
+                    {creatorsOffline && !loadingCreators && (
+                      <div className="orbit-empty-note" role="status">
+                        Could not reach JanitorAI creator search.
+                      </div>
+                    )}
+
+                    {loadingCreators ? (
+                      <div className="orbit-creator-search-grid" aria-hidden="true">
+                        {Array.from({ length: 6 }).map((_, idx) => (
+                          <div key={idx} className="orbit-creator-search-card">
+                            <div className="orbit-creator-search-head">
+                              <span className="orbit-skel-bar" style={{ width: 40, height: 40, borderRadius: 7 }} />
+                              <div className="orbit-creator-search-meta" style={{ flex: 1 }}>
+                                <span className="orbit-skel-bar" style={{ width: '48%', height: 12 }} />
+                                <span className="orbit-skel-bar" style={{ width: '36%', height: 10, marginTop: 4 }} />
+                              </div>
+                              <span className="orbit-skel-bar" style={{ width: 64, height: 26, borderRadius: 6 }} />
+                            </div>
+                            <div className="orbit-creator-search-previews">
+                              <span className="orbit-skel-bar orbit-creator-preview-tile" />
+                              <span className="orbit-skel-bar orbit-creator-preview-tile" />
+                              <span className="orbit-skel-bar orbit-creator-preview-tile" />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : creatorItems.length === 0 ? (
+                      <div className="orbit-empty">
+                        <pre>{'  *  (   ·   )  *\nno matching creators'}</pre>
+                        <b>No creators matched</b>
+                        <span className="quiet" style={{ fontSize: 12.5 }}>Try another creator username.</span>
+                        {q.trim() && (
+                          <button
+                            type="button"
+                            className="btn small quiet"
+                            style={{ marginTop: 10 }}
+                            onClick={() => {
+                              setQ('')
+                              setPage(1)
+                            }}
+                          >
+                            Clear search
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="orbit-creator-search-grid">
+                          {creatorItems.map((cr) => {
+                            const isFollowing = followingSet.has(cr.id)
+                            const initial = (cr.username || '?').slice(0, 1).toUpperCase()
+                            return (
+                              <div key={cr.id} className="orbit-creator-search-card">
+                                <div className="orbit-creator-search-head">
+                                  <button
+                                    type="button"
+                                    className="orbit-creator-search-id"
+                                    onClick={() => openCreator(cr.id)}
+                                  >
+                                    {cr.avatar ? (
+                                      <img
+                                        className="orbit-creator-search-avatar"
+                                        src={cr.avatar}
+                                        alt=""
+                                        onError={(e) => {
+                                          e.currentTarget.style.display = 'none'
+                                        }}
+                                      />
+                                    ) : (
+                                      <span className="orbit-creator-search-avatar">{initial}</span>
+                                    )}
+                                    <div className="orbit-creator-search-meta">
+                                      <div className="orbit-creator-search-name">
+                                        <span>@{cr.username}</span>
+                                        {(cr.isVerified || cr.plusBadge) && (
+                                          <span className="orbit-creator-search-badge" title={cr.isVerified ? 'Verified creator' : 'Plus creator'}>
+                                            <IconCheck />
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="orbit-creator-search-stats">
+                                        {compactCount(cr.followers)} followers · {cr.totalBots} {cr.totalBots === 1 ? 'bot' : 'bots'}
+                                      </div>
+                                    </div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={`btn small${isFollowing ? ' quiet' : ''}`}
+                                    onClick={() =>
+                                      void toggleFollow(cr.id, {
+                                        id: cr.id,
+                                        username: cr.username,
+                                        displayName: cr.username,
+                                        avatar: cr.avatar,
+                                        bio: '',
+                                        followers: cr.followers,
+                                        totalBots: cr.totalBots,
+                                        badges: [],
+                                        updatedAt: Date.now(),
+                                      })
+                                    }
+                                  >
+                                    {isFollowing ? 'Following' : 'Follow'}
+                                  </button>
+                                </div>
+                                <div className="orbit-creator-search-previews">
+                                  {[0, 1, 2].map((slotIdx) => {
+                                    const bot = cr.previews[slotIdx]
+                                    if (!bot) {
+                                      return <div key={slotIdx} className="orbit-creator-preview-tile empty" aria-hidden="true" />
+                                    }
+                                    return (
+                                      <button
+                                        key={bot.id}
+                                        type="button"
+                                        className="orbit-creator-preview-tile"
+                                        title={bot.name || 'Open character'}
+                                        onClick={() => openBotId(bot.id)}
+                                      >
+                                        {bot.avatar && <img src={bot.avatar} alt={bot.name || ''} loading="lazy" />}
+                                        {bot.chatCount !== undefined && (
+                                          <span className="orbit-creator-preview-count">{compactCount(bot.chatCount)}</span>
+                                        )}
+                                        {bot.name && <span className="orbit-creator-preview-title">{bot.name}</span>}
+                                      </button>
+                                    )
+                                  })}
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                        <OrbitPagination
+                          page={page}
+                          totalPages={creatorTotalPages}
+                          totalItems={creatorTotal > creatorItems.length ? creatorTotal : undefined}
+                          pageSize={creatorPageSize}
+                          disabled={loadingCreators}
+                          onChange={goToCreatorsPage}
+                        />
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <>
+                {feedOffline && !loadingFeed && (
+                  <div className="orbit-empty-note" role="status">
+                    Showing cached results — could not reach JanitorAI.
+                  </div>
+                )}
 
                 {loadingFeed ? (
                   <>
@@ -2077,7 +2718,21 @@ export function OrbitView({
                   <div className="orbit-empty">
                     <pre>{'  *  (   ·   )  *\nno matching signals'}</pre>
                     <b>No characters matched</b>
-                    <span className="quiet" style={{ fontSize: 12.5 }}>Try another search term, tag, or turn off Unmasked only.</span>
+                    <span className="quiet" style={{ fontSize: 12.5 }}>Try another search term or tag.</span>
+                    {(q.trim() || tag !== 'All') && (
+                      <button
+                        type="button"
+                        className="btn small quiet"
+                        style={{ marginTop: 10 }}
+                        onClick={() => {
+                          setQ('')
+                          setTag('All')
+                          setPage(1)
+                        }}
+                      >
+                        Reset filters
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <>
@@ -2086,7 +2741,7 @@ export function OrbitView({
                         <OrbitCardTile
                           key={c.id}
                           card={c}
-                          saved={savedSet.has(c.id)}
+                          saved={savedSet.has(c.id.toLowerCase())}
                           onOpenBot={openBot}
                           onOpenCreator={openCreator}
                           onToggleSave={toggleSave}
@@ -2102,6 +2757,8 @@ export function OrbitView({
                       disabled={loadingFeed}
                       onChange={goToDiscoverPage}
                     />
+                  </>
+                )}
                   </>
                 )}
               </>
@@ -2132,7 +2789,29 @@ export function OrbitView({
                   </div>
                 )}
 
-                {loadingFollowing || (followingIds.length > 0 && currentFollowingItems === undefined) || (!followingFetched && followingIds.length > 0) ? (
+                {followingOffline && !loadingFollowing && !followingError && (
+                  <div className="orbit-empty-note" role="status">
+                    Showing cached results — could not reach JanitorAI.
+                  </div>
+                )}
+
+                {followingError && !loadingFollowing ? (
+                  <div className="orbit-empty">
+                    <b>Could not load Following feed</b>
+                    <span className="quiet" style={{ fontSize: 12.5 }}>{followingError}</span>
+                    <button
+                      type="button"
+                      className="btn small quiet"
+                      style={{ marginTop: 10 }}
+                      onClick={() => {
+                        followingForceRefreshRef.current = true
+                        setFollowingRetrySeq((n) => n + 1)
+                      }}
+                    >
+                      Retry
+                    </button>
+                  </div>
+                ) : loadingFollowing || (followingIds.length > 0 && currentFollowingItems === undefined) || (!followingFetched && followingIds.length > 0) ? (
                   <>
                     <OrbitCardSkeletonGrid count={GRID_PAGE_SIZE} />
                     <OrbitPagination
@@ -2146,7 +2825,7 @@ export function OrbitView({
                 ) : followingIds.length === 0 ? (
                   <div className="orbit-empty">
                     <b>Not following any creators yet</b>
-                    <span className="quiet" style={{ fontSize: 12.5 }}>Follow creators from any character card or manage your session in Settings.</span>
+                    <span className="quiet" style={{ fontSize: 12.5 }}>Follow creators from a bot page or creator profile.</span>
                   </div>
                 ) : !currentFollowingItems || currentFollowingItems.length === 0 ? (
                   <div className="orbit-empty">
@@ -2160,7 +2839,7 @@ export function OrbitView({
                         <OrbitCardTile
                           key={c.id}
                           card={c}
-                          saved={savedSet.has(c.id)}
+                          saved={savedSet.has(c.id.toLowerCase())}
                           onOpenBot={openBot}
                           onOpenCreator={openCreator}
                           onToggleSave={toggleSave}
@@ -2182,6 +2861,7 @@ export function OrbitView({
 
             {tab === 'library' && (
               <OrbitLibraryView
+                key={account?.userId || 'anon'}
                 library={library}
                 loadingLibrary={loadingLibrary}
                 onOpenBot={openBot}
@@ -2237,6 +2917,17 @@ export function OrbitView({
                   </div>
 
                   <div className="orbit-scripts-rail-group">
+                    <span className="orbit-scripts-rail-label">TAGS</span>
+                    <ChoiceSelect
+                      value={myCharTag}
+                      options={myCharTagOptions}
+                      onChange={setMyCharTag}
+                      ariaLabel="Filter by tag"
+                      variant="compact"
+                    />
+                  </div>
+
+                  <div className="orbit-scripts-rail-group">
                     <button
                       type="button"
                       className="orbit-chars-export-btn"
@@ -2251,17 +2942,6 @@ export function OrbitView({
                           : 'Download all cards'}
                       </span>
                     </button>
-                  </div>
-
-                  <div className="orbit-scripts-rail-group">
-                    <span className="orbit-scripts-rail-label">TAGS</span>
-                    <ChoiceSelect
-                      value={myCharTag}
-                      options={myCharTagOptions}
-                      onChange={setMyCharTag}
-                      ariaLabel="Filter by tag"
-                      variant="compact"
-                    />
                   </div>
                 </aside>
 
@@ -2287,9 +2967,14 @@ export function OrbitView({
                     <span className="quiet" style={{ fontSize: 12.5 }}>
                       Public and private bots created on your JanitorAI account will appear here.
                     </span>
-                    <button type="button" className="btn small" onClick={() => setTab('create')}>
-                      <IconPlus /> Create your first character
-                    </button>
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                      <button type="button" className="btn small" onClick={() => setTab('create')}>
+                        <IconPlus /> Create your first character
+                      </button>
+                      <button type="button" className="btn small quiet" disabled={topbarRefreshing || syncingMyCharacters} onClick={() => void handleTopbarRefresh()}>
+                        Sync
+                      </button>
+                    </div>
                   </div>
                 ) : filteredMyCharacters.length === 0 ? (
                   <div className="orbit-empty">
@@ -2316,7 +3001,7 @@ export function OrbitView({
                         <OrbitCardTile
                           key={c.id}
                           card={c}
-                          saved={savedSet.has(c.id)}
+                          saved={savedSet.has(c.id.toLowerCase())}
                           showVisibility={true}
                           hideSaveButton={true}
                           onOpenBot={openBot}
@@ -2350,9 +3035,13 @@ export function OrbitView({
 
             {tab === 'personas' && (
               <OrbitPersonasView
+                key={account?.userId || 'anon'}
                 personas={personas}
                 groups={personaGroups}
                 activeId={activePersonaId}
+                loading={loadingPersonas}
+                error={personasError}
+                onSync={() => void syncPersonasFromUpstream(false)}
                 onChange={(next) => {
                   setPersonas(next.items)
                   if (next.groups) setPersonaGroups(next.groups)
@@ -2363,7 +3052,7 @@ export function OrbitView({
             )}
           </>
         )}
-        {loregateMounted && (
+        {showLoregate && (
           <OrbitLoregateView active={currentRoute.kind === 'tab' && tab === 'loregate'} />
         )}
       </div>
@@ -2372,9 +3061,6 @@ export function OrbitView({
         <div
           className="orbit-modal-backdrop"
           onClick={() => { if (!startingChat) setPendingStart(null) }}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' && !startingChat) setPendingStart(null)
-          }}
         >
           <div className="orbit-modal" role="dialog" aria-modal="true" aria-label="Choose Persona for New Chat" onClick={(e) => e.stopPropagation()}>
             <div className="orbit-modal-head">
@@ -2522,15 +3208,17 @@ export function OrbitView({
         <div
           className="orbit-modal-backdrop"
           onClick={() => { if (!deletingBot) setPendingDeleteBot(null) }}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' && !deletingBot) setPendingDeleteBot(null)
-          }}
         >
           <div className="orbit-modal orbit-confirm-modal" role="dialog" aria-modal="true" aria-label="Delete Character Confirmation" onClick={(e) => e.stopPropagation()}>
             <div className="orbit-modal-head">
               <div className="orbit-confirm-head-info">
-                {pendingDeleteBot.avatar && (
-                  <img className="orbit-confirm-thumb" src={pendingDeleteBot.avatar} alt="" />
+                {pendingDeleteBot.avatar && !confirmThumbErr && (
+                  <img
+                    className="orbit-confirm-thumb"
+                    src={pendingDeleteBot.avatar}
+                    alt=""
+                    onError={() => setConfirmThumbErr(true)}
+                  />
                 )}
                 <div>
                   <h3>Delete Character?</h3>

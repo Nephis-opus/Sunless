@@ -16,9 +16,9 @@
 
 /* Frame */
 [data-look=neyra] .app{grid-template-columns:208px minmax(0,1fr)}
-[data-look=neyra] .app.creator-hub{grid-template-columns:minmax(0,1fr) 208px}
+[data-look=neyra] .app.creator-hub{grid-template-columns:208px minmax(0,1fr)}
 [data-look=neyra] .sidebar{padding:0 10px 12px;border-right:1px solid var(--line)}
-[data-look=neyra] .app.creator-hub>.sidebar{border-right:none;border-left:1px solid var(--line)}
+[data-look=neyra] .app.creator-hub>.sidebar{border-left:none;border-right:1px solid var(--line)}
 [data-look=neyra] .sbitem,[data-look=neyra] .sbroom{position:relative;height:30px;border-radius:3px;font-size:13.5px}
 [data-look=neyra] .sbitem.on,[data-look=neyra] .sbroom.on{font-weight:500}
 [data-look=neyra] .sbroom{padding:0 8px 0 24px}

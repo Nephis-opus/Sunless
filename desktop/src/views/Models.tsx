@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import { MODEL_CATALOG, MODEL_PROVIDERS, groupModelsList, resolveCodexModel, type CatalogModel, type ModelGroup, type ModelProviderId } from '../../shared/models'
 import type { AgentInfo } from '../../shared/types'
 import { Loader, Mark } from '../ui/bits'
@@ -38,14 +38,17 @@ export function ModelsView({ go, say }: { go: (v: View) => void; say: (text: str
 
   const [kimiLive, setKimiLive] = useState<CatalogModel[]>([])
   const [loadingLive, setLoadingLive] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
+  const [liveError, setLiveError] = useState('')
   const [openMenuCard, setOpenMenuCard] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const kimiAgent = useMemo(() => agents.find((a) => a.id === 'kimi'), [agents])
   const codexAgent = useMemo(() => agents.find((a) => a.id === 'codex-oauth'), [agents])
 
-  const loadLiveModels = useCallback(async (forceRefresh = false) => {
+  const loadLiveModels = useCallback(async (forceRefresh = false): Promise<boolean> => {
     setLoadingLive(true)
+    setLiveError('')
     try {
       const collected: CatalogModel[] = []
       const res = await desk.call('kimi:models', forceRefresh)
@@ -91,8 +94,10 @@ export function ModelsView({ go, say }: { go: (v: View) => void; say: (text: str
         }
       }
       setKimiLive(collected)
-    } catch {
-      setKimiLive([])
+      return true
+    } catch (e) {
+      setLiveError(e instanceof Error ? e.message : 'Could not load Kimi models.')
+      return false
     } finally {
       setLoadingLive(false)
     }
@@ -155,14 +160,26 @@ export function ModelsView({ go, say }: { go: (v: View) => void; say: (text: str
   }
 
   const setAgentModel = async (agentId: string, modelId: string, openNewRoom = false) => {
-    await reload.settings({ models: { ...settings.models, [agentId]: modelId } })
-    say(openNewRoom ? `Selected ${modelName(modelId)} for new room` : `Default model set to ${modelId}`)
-    if (openNewRoom) go({ name: 'new' })
+    try {
+      await reload.settings({ models: { ...settings.models, [agentId]: modelId } })
+      say(openNewRoom ? `Selected ${modelName(modelId)} for new room` : `Default model set to ${modelId}`)
+      if (openNewRoom) go({ name: 'new' })
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not update default model')
+    }
   }
 
   const refreshAll = async () => {
-    await Promise.all([loadLiveModels(true), reload.agents()])
-    say('Models refreshed')
+    if (refreshing) return
+    setRefreshing(true)
+    try {
+      const [kimiOk] = await Promise.all([loadLiveModels(true), reload.agents()])
+      say(kimiOk ? 'Models refreshed' : 'Could not refresh Kimi models')
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not refresh models')
+    } finally {
+      setRefreshing(false)
+    }
   }
 
   const sections: { provider: ModelProviderId; agent?: AgentInfo; groups: ModelGroup[]; emptyText: string }[] = [
@@ -185,8 +202,8 @@ export function ModelsView({ go, say }: { go: (v: View) => void; say: (text: str
       <div className="pagebody wide">
         <header className="pagehead row rise">
           <div className="grow"><h1>Models</h1></div>
-          <button className="btn small quiet" onClick={() => void refreshAll()} disabled={loadingLive}>
-            {loadingLive ? <Loader size={10} /> : <IconReload />}
+          <button className="btn small quiet" onClick={() => void refreshAll()} disabled={loadingLive || refreshing}>
+            {loadingLive || refreshing ? <Loader size={10} /> : <IconReload />}
             Refresh
           </button>
         </header>
@@ -216,6 +233,13 @@ export function ModelsView({ go, say }: { go: (v: View) => void; say: (text: str
 
                 {isLoading ? (
                   <div className="cookieempty"><Loader size={14} /></div>
+                ) : sect.provider === 'kimi' && liveError && !sect.groups.length ? (
+                  <div className="cookieempty">
+                    <span>{liveError}</span>
+                    <button type="button" className="btn small quiet" style={{ marginLeft: 8 }} onClick={() => void loadLiveModels(true)}>
+                      Retry
+                    </button>
+                  </div>
                 ) : !sect.groups.length ? (
                   <p className="cookieempty">{sect.emptyText}</p>
                 ) : (
@@ -273,7 +297,6 @@ function ModelGroupCard({
   go: (v: View) => void
 }) {
   const [pickedVariantId, setPickedVariantId] = useState<string | null>(null)
-  const userPickedRef = useRef(false)
   const variants = group.variants
   const agentKey = agent?.id ?? (group.provider === 'codex' ? 'codex-oauth' : 'kimi')
 
@@ -333,7 +356,6 @@ function ModelGroupCard({
                       className={`modelvariantopt${selected ? ' selected' : ''}`}
                       onClick={(e) => {
                         e.stopPropagation()
-                        userPickedRef.current = true
                         setPickedVariantId(v.model.id)
                         setOpenMenuCard(null)
                       }}

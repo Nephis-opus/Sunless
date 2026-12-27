@@ -136,9 +136,11 @@ export function RoomView({ id, access, setAccess, open, focus, say, compact = fa
       // j and k move between messages when nothing is being typed.
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target as HTMLElement)?.tagName ?? '') || (e.target as HTMLElement)?.isContentEditable
       if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'j' || e.key === 'k')) {
+        const transcript = document.querySelector('.transcript')
+        if (!transcript) return
         const list = [...document.querySelectorAll<HTMLElement>('.transcript .column > .ev, .transcript .column > .mine')]
         if (!list.length) return
-        const box = document.querySelector('.transcript')!.getBoundingClientRect()
+        const box = transcript.getBoundingClientRect()
         const cur = list.findIndex((el) => el.classList.contains('kfocus'))
         const from = cur >= 0 ? cur : list.findIndex((el) => el.getBoundingClientRect().bottom > box.top + 40)
         const next = list[Math.max(0, Math.min(list.length - 1, from + (e.key === 'j' ? 1 : -1)))]
@@ -168,7 +170,10 @@ export function RoomView({ id, access, setAccess, open, focus, say, compact = fa
   }
   function stop() {
     setStopping(true)
-    desk.call('room:stop', id)
+    desk.call('room:stop', id).catch((e) => {
+      setStopping(false)
+      say(reason(e))
+    })
   }
 
   // Defined before the loading return: the shortcut can fire while the room is still loading.
@@ -190,9 +195,20 @@ export function RoomView({ id, access, setAccess, open, focus, say, compact = fa
     pick: (a, who) => desk.call('room:pick', id, a, who),
     answer: (run, a) => desk.call('run:answer', run, a),
     kill: (run) => desk.call('run:kill', run),
-    pin: (ev) => { desk.call('room:pin', id, ev); say('Pinned to shared memory') },
+    pin: (ev) => {
+      void desk.call('room:pin', id, ev)
+        .then(() => say('Pinned to shared memory'))
+        .catch((e) => say(reason(e)))
+    },
     ask: (text) => desk.call('room:send', id, text, access, false),
-    fork: async (ev) => { const copy = await desk.call('room:fork', id, ev); if (copy) open(copy.id) },
+    fork: async (ev) => {
+      try {
+        const copy = await desk.call('room:fork', id, ev)
+        if (copy) open(copy.id)
+      } catch (e) {
+        say(reason(e))
+      }
+    },
     checkpoint: (ev) => !!meta.checkpoints?.some((c) => c.event === ev),
     changed: async (ev) => (await desk.call('room:changed', id, ev).catch(() => [])) ?? [],
     rewind: async (target) => {
@@ -309,7 +325,7 @@ export function RoomView({ id, access, setAccess, open, focus, say, compact = fa
           expanded={fileExpanded}
           onToggleExpand={() => setFileExpanded((v) => !v)}
         />
-      ) : panel && <Panel meta={meta} events={events} live={live} agents={agents} />}
+      ) : panel && <Panel meta={meta} events={events} live={live} agents={agents} say={say} />}
       {review && (
         <Changes room={id} event={review} title={reviewed?.kind === 'you' ? reviewed.text.split('\n')[0].slice(0, 80) : 'this message'}
           close={() => setReview(null)} rewind={() => actions.rewind({ event: review })} />
@@ -362,10 +378,26 @@ function RoomMenu({ id, meta, canReplay, replay, open, say }: { id: string; meta
           <button className="item" disabled={!canReplay} onClick={() => { replay(); close() }}>
             <span className="grow"><b>Replay</b><span>Watch the room happen again, faster</span></span>
           </button>
-          <button className="item" onClick={async () => { close(); const s = await desk.call('room:skill', id); say(s ? `Saved “${s.name}” as a skill. Type / in any composer to use it.` : 'Nothing to learn from yet') }}>
+          <button className="item" onClick={async () => {
+            close()
+            try {
+              const s = await desk.call('room:skill', id)
+              say(s ? `Saved “${s.name}” as a skill. Type / in any composer to use it.` : 'Nothing to learn from yet')
+            } catch (e) {
+              say(reason(e))
+            }
+          }}>
             <span className="grow"><b>Save as skill</b><span>Keep the brief and the steps that worked</span></span>
           </button>
-          <button className="item" onClick={async () => { close(); const c = await desk.call('room:fork', id, ''); if (c) open(c.id) }}>
+          <button className="item" onClick={async () => {
+            close()
+            try {
+              const c = await desk.call('room:fork', id, '')
+              if (c) open(c.id)
+            } catch (e) {
+              say(reason(e))
+            }
+          }}>
             <span className="grow"><b>Fork room</b><span>Try another direction, keep this one as it is</span></span>
           </button>
           <button className="item" onClick={() => { close(); dispatchEvent(new Event('hs:rename')) }}>
@@ -378,15 +410,27 @@ function RoomMenu({ id, meta, canReplay, replay, open, say }: { id: string; meta
           <button className="item" onClick={() => { desk.call('room:mark', id, { archived: !meta.archived }); close(); say(meta.archived ? 'Back in your rooms' : 'Archived. Find it under Archived in the sidebar.') }}>
             <span className="grow"><b>{meta.archived ? 'Unarchive' : 'Archive'}</b><span>{meta.archived ? 'Bring it back to your rooms' : 'Out of the list, nothing deleted'}</span></span>
           </button>
-          <button className="item" onClick={() => { desk.call('reveal', meta.workspace); close() }}>
+          <button className="item" onClick={() => {
+            close()
+            void desk.call('reveal', meta.workspace)
+              .then((res) => { if (res === 'missing') say('Folder could not be found') })
+              .catch((e) => say(reason(e)))
+          }}>
             <span className="grow"><b>Open folder</b><span>{short(meta.workspace)}</span></span>
           </button>
           <div className="sep" />
-          <button className="item" onClick={async () => { close(); if (await desk.call('room:export', id, 'html')) say('Replay saved. Open it in any browser and press Play.') }}>
+          <button className="item" onClick={async () => {
+            close()
+            try {
+              if (await desk.call('room:export', id, 'html')) say('Replay saved. Open it in any browser and press Play.')
+            } catch (e) {
+              say(reason(e))
+            }
+          }}>
             <span className="grow"><b>Export replay</b><span>One HTML file that plays the room back</span></span>
           </button>
           <div className="sep" />
-          <Sure className="item danger" act={() => { desk.call('room:remove', id); close() }}>
+          <Sure className="item danger" act={() => { close(); void desk.call('room:remove', id).catch((e) => say(reason(e))) }}>
             {(sure) => <span className="grow"><b>{sure ? 'Click again to delete' : 'Delete room'}</b><span>The folder and its files stay where they are</span></span>}
           </Sure>
         </>
@@ -477,13 +521,15 @@ function Transcript({ events, live, agents, actions, focus, empty, onQuote }: { 
       raf = 0
     }
     raf = requestAnimationFrame(follow)
-    const stop = setTimeout(() => {
-      if (raf) cancelAnimationFrame(raf)
-      raf = 0
-    }, working ? 1e9 : 1500)
+    const stop = working
+      ? null
+      : setTimeout(() => {
+          if (raf) cancelAnimationFrame(raf)
+          raf = 0
+        }, 1500)
     return () => {
       if (raf) cancelAnimationFrame(raf)
-      clearTimeout(stop)
+      if (stop) clearTimeout(stop)
     }
   }, [working, size])
   // A turn that finishes swaps its live row for the saved event. The swap must not play the
@@ -1024,7 +1070,9 @@ function Picture({ path, prompt, size }: { path: string; prompt: string; size?: 
   const [showPrompt, setShowPrompt] = useState(false)
   useEffect(() => {
     let alive = true
-    desk.call('file:image', path).then((url: string | null) => { if (!alive) return; if (url) setSrc(url); else setMissing(true) })
+    desk.call('file:image', path)
+      .then((url: string | null) => { if (!alive) return; if (url) setSrc(url); else setMissing(true) })
+      .catch(() => { if (alive) setMissing(true) })
     return () => { alive = false }
   }, [path])
   const trimmedPrompt = cleanPicPrompt(prompt)
@@ -1460,9 +1508,10 @@ function MineBar({ e, actions }: { e: Extract<Event, { kind: 'you' }>; actions: 
       <button
         type="button"
         onClick={() => {
-          void navigator.clipboard?.writeText(e.text)
-          setCopied(true)
-          window.setTimeout(() => setCopied(false), 1200)
+          void navigator.clipboard?.writeText(e.text).then(() => {
+            setCopied(true)
+            window.setTimeout(() => setCopied(false), 1200)
+          }).catch(() => {})
         }}
         title={copied ? 'Copied' : 'Copy message'}
       >
@@ -1607,6 +1656,7 @@ function ConfirmUndoModal({
 }
 
 function Tools({ e, actions }: { e: Extract<Event, { kind: 'say' | 'hands' }>; actions: Actions }) {
+  const [copied, setCopied] = useState(false)
   const text = e.kind === 'say' ? e.text : e.answer
   const u = e.usage
   return (
@@ -1615,7 +1665,19 @@ function Tools({ e, actions }: { e: Extract<Event, { kind: 'say' | 'hands' }>; a
       {u && u.input + u.output > 0 ? <span>{tokens(u.input + u.output + u.cached)} tokens{u.cached ? `, ${Math.round((u.cached / (u.input + u.cached)) * 100)}% cached` : ''}</span> : null}
       {u && u.cost > 0 ? <span>{money(u.cost)}</span> : null}
       <span className="spacer" />
-      {text && <button onClick={() => navigator.clipboard.writeText(text)} title="Copy"><IconCopy /></button>}
+      {text && (
+        <button
+          onClick={() => {
+            void navigator.clipboard?.writeText(text).then(() => {
+              setCopied(true)
+              window.setTimeout(() => setCopied(false), 1200)
+            }).catch(() => {})
+          }}
+          title={copied ? 'Copied' : 'Copy'}
+        >
+          <IconCopy />
+        </button>
+      )}
       {text && <button onClick={() => actions.pin(e.id)} title="Pin to shared memory"><IconPin /></button>}
       {text && <Review e={e} actions={actions} />}
       <button onClick={() => actions.fork(e.id)} title="Fork the room from here"><IconFork /></button>
@@ -1731,7 +1793,7 @@ function RunBlock({ run, answer, kill, keys = true }: { run: RunView; answer?: A
 }
 
 // The room at a glance: animated Four Seasons ASCII scene, crew, progress, and shared memory.
-function Panel({ meta, events, live, agents }: { meta: RoomMeta; events: Event[]; live: Live; agents: AgentInfo[] }) {
+function Panel({ meta, events, live, agents, say }: { meta: RoomMeta; events: Event[]; live: Live; agents: AgentInfo[]; say: (t: string) => void }) {
   const crew = meta.crew.map((id) => agentOf(id, agents))
 
   const state = live.waiting ? 'waiting' : live.active ? 'working' : 'idle'
@@ -1781,7 +1843,7 @@ function Panel({ meta, events, live, agents }: { meta: RoomMeta; events: Event[]
         </section>
       )}
 
-      <Memory meta={meta} crew={crew} />
+      <Memory meta={meta} crew={crew} say={say} />
       <Receipt meta={meta} events={events} agents={agents} />
     </aside>
   )
@@ -1867,7 +1929,7 @@ const ORDER = (id: string) => (id === 'brief' ? 0 : id === 'decisions' ? 1 : id 
 
 // What the room knows, and whether each agent has the latest of it. An agent that is behind only
 // gets the changes on its next turn, never the whole thing again.
-function Memory({ meta, crew }: { meta: RoomMeta; crew: AgentInfo[] }) {
+function Memory({ meta, crew, say }: { meta: RoomMeta; crew: AgentInfo[]; say: (t: string) => void }) {
   const [open, setOpen] = useState<string | null>(null)
   const [draft, setDraft] = useState<string | null>(null)
   const blocks = [...meta.blocks].sort((a, b) => ORDER(a.id) - ORDER(b.id) || b.at - a.at)
@@ -1896,11 +1958,23 @@ function Memory({ meta, crew }: { meta: RoomMeta; crew: AgentInfo[] }) {
                   {draft === null ? (
                     <>
                       {b.id !== 'files' && <button className="btn small quiet" onClick={() => setDraft(b.text)}>Edit</button>}
-                      {b.id !== 'brief' && <button className="btn small quiet" onClick={() => { desk.call('room:block', meta.id, b.id, null); setOpen(null) }}>Remove</button>}
+                      {b.id !== 'brief' && (
+                        <Sure className="btn small quiet" act={() => {
+                          void desk.call('room:block', meta.id, b.id, null)
+                            .then(() => setOpen(null))
+                            .catch((e) => say(reason(e)))
+                        }}>
+                          {(sure) => (sure ? 'Confirm?' : 'Remove')}
+                        </Sure>
+                      )}
                     </>
                   ) : (
                     <>
-                      <button className="btn small" onClick={() => { desk.call('room:block', meta.id, b.id, draft); setDraft(null) }}>Save</button>
+                      <button className="btn small" onClick={() => {
+                        void desk.call('room:block', meta.id, b.id, draft)
+                          .then(() => setDraft(null))
+                          .catch((e) => say(reason(e)))
+                      }}>Save</button>
                       <button className="btn small quiet" onClick={() => setDraft(null)}>Cancel</button>
                     </>
                   )}

@@ -2,7 +2,7 @@
 
 Desktop-only multi-agent AI workspace, OpenAI-compatible proxy gateway, and JanitorAI / Orbit creator studio built with Electron 45, React 19, TypeScript 7, and Vite 8.
 
-Active code lives in [`desktop/`](file:///home/insomniac/Desktop/ActualShit/Singularity/Sunless/desktop). There is no Android app (`phone/`), legacy Python server, `templates/` folder, or `BOT-MAKER.md` in this repo.
+Active code lives in [`desktop/`](./desktop). There is no Android app (`phone/`), legacy Python server, `templates/` folder, or `BOT-MAKER.md` in this repo.
 
 ---
 
@@ -84,9 +84,9 @@ Copyright © 2026 InsomniacZero (Nephis-opus). All rights reserved. See [`LICENS
 
 ## Documentation Index
 
-- [ARCHITECTURE.md](file:///home/insomniac/Desktop/ActualShit/Singularity/Sunless/ARCHITECTURE.md) — full architecture, ports, IPC, data paths, and active modules
-- [AGENTS.md](file:///home/insomniac/Desktop/ActualShit/Singularity/Sunless/AGENTS.md) — agent instructions, workflow rules, commands, and gotchas
-- [desktop/README.md](file:///home/insomniac/Desktop/ActualShit/Singularity/Sunless/desktop/README.md) — desktop app overview and quick start
-- [desktop/docs/architecture.md](file:///home/insomniac/Desktop/ActualShit/Singularity/Sunless/desktop/docs/architecture.md) — quick internals reference
-- [desktop/docs/packs.md](file:///home/insomniac/Desktop/ActualShit/Singularity/Sunless/desktop/docs/packs.md) — room pack JSON format
-- [desktop/CONTRIBUTING.md](file:///home/insomniac/Desktop/ActualShit/Singularity/Sunless/desktop/CONTRIBUTING.md) & [desktop/SECURITY.md](file:///home/insomniac/Desktop/ActualShit/Singularity/Sunless/desktop/SECURITY.md) — contribution & security notes
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — full architecture, ports, IPC, data paths, and active modules
+- [AGENTS.md](./AGENTS.md) — agent instructions, workflow rules, commands, and gotchas
+- [desktop/README.md](./desktop/README.md) — desktop app overview and quick start
+- [desktop/docs/architecture.md](./desktop/docs/architecture.md) — quick internals reference
+- [desktop/docs/packs.md](./desktop/docs/packs.md) — room pack JSON format
+- [desktop/CONTRIBUTING.md](./desktop/CONTRIBUTING.md) & [desktop/SECURITY.md](./desktop/SECURITY.md) — contribution & security notes

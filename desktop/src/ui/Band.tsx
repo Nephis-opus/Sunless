@@ -81,6 +81,12 @@ export function Band({ rows = 18, label = '', word, busy = false, patterned = fa
       const baseCols = Math.floor(w / cw)
       if (baseCols <= 0) { ctx.setTransform(dpr, 0, 0, dpr, 0, 0); return }
 
+      // Clip to canvas bounds so fallback monospace font width drift on Windows never spills past edges.
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, 0, w, h)
+      ctx.clip()
+
       // Scale dot-matrix letters proportionally for the denser grid so they stay crisp and balanced.
       let lit: Set<number> | null = null, w0 = 0, wordW = 1, s = 1
       let dWord: ReturnType<typeof dots> | null = null
@@ -94,7 +100,7 @@ export function Band({ rows = 18, label = '', word, busy = false, patterned = fa
       ctx.setTransform(dpr * s, 0, 0, dpr * s, 0, 0)
       const cols = Math.floor(w / (cw * s))
       const effRows = s < 1 ? Math.max(rows, Math.round(h / (LH * s))) : rows
-      if (cols <= 0) return
+      if (cols <= 0) { ctx.restore(); return }
       if (cols !== bufCols) {
         bufCols = cols
         bufs = Array.from({ length: STEPS }, () => Array<string>(cols).fill(' '))
@@ -114,7 +120,7 @@ export function Band({ rows = 18, label = '', word, busy = false, patterned = fa
         }
       }
 
-      // Label cut-out: sized around a crisp 12px centered label so it stays legible over the dense ASCII field.
+      // Label cut-out: measure in exact CSS pixels so the cleared box stays dead-centered on every OS font.
       const text = shownWord && wordK > 0.5 ? '' : shownLabel
       const labelFont = '500 12px "JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace'
       const asciiFont = '7.5px "JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace'
@@ -125,8 +131,6 @@ export function Band({ rows = 18, label = '', word, busy = false, patterned = fa
         labelPxW = ctx.measureText(text).width
         ctx.font = asciiFont
       }
-      const padCols = Math.ceil((labelPxW + 24) / (cw * s))
-      const l0 = Math.floor((cols - padCols) / 2), l1 = l0 + padCols
 
       const sweep = ((t * 16) % (cols + 80)) - 40
       const labelPhase = Math.floor(sec * 24)
@@ -142,10 +146,6 @@ export function Band({ rows = 18, label = '', word, busy = false, patterned = fa
           if (c > rowMax[st]) rowMax[st] = c
         }
         for (let c = 0; c < cols; c++) {
-          if (text && r >= mid - 2 && r <= mid + 2 && c >= l0 && c < l1) {
-            continue
-          }
-
           let ch: string, a: number
           if (pattern) {
             const v = pattern(c, r, t, cols, effRows)
@@ -179,7 +179,10 @@ export function Band({ rows = 18, label = '', word, busy = false, patterned = fa
         }
       }
       if (text) {
-        // Draw the cutout label at full legible 12px centered in the cleared slot.
+        // Clear the label slot in exact pixels after drawing ASCII rows, then center the label at w / 2.
+        const cutW = labelPxW + 24
+        const logicalW = w / s
+        ctx.clearRect((logicalW - cutW) / 2, (mid - 2) * LH, cutW, 5 * LH)
         let shown = ''
         for (let i = 0; i < text.length; i++) {
           const settled = sec - labelAt > 0.06 + i * 0.022
@@ -188,11 +191,12 @@ export function Band({ rows = 18, label = '', word, busy = false, patterned = fa
         ctx.font = labelFont
         ctx.globalAlpha = 0.94
         ctx.textAlign = 'center'
-        ctx.fillText(shown, (cols * cw) / 2, (mid + 0.5) * LH)
+        ctx.fillText(shown, logicalW / 2, (mid + 0.5) * LH)
         ctx.textAlign = 'left'
         ctx.font = asciiFont
       }
       ctx.globalAlpha = 1
+      ctx.restore()
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     }
 

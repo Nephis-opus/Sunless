@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, extname, isAbsolute, join, resolve } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { basename, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import vm from 'node:vm'
 import {
   normalizeLorebookEntry,
@@ -31,6 +31,7 @@ import {
   type SubtitleCue,
 } from './loregate'
 import {
+  isSafePublicWikiUrl,
   listLoregateVaults,
   listVaultFiles,
   readVaultFile,
@@ -65,6 +66,15 @@ export type LoregateWatchState = {
   paused: boolean
   commentsSlug?: string
   updatedAt: number
+}
+
+function resolveVaultPathInsideWorkspace(raw: string, workspaceDir: string): string | null {
+  const wsRoot = resolve(workspaceDir)
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const candidate = isAbsolute(trimmed) ? resolve(trimmed) : resolve(wsRoot, 'Loregate', trimmed)
+  if (candidate === wsRoot || candidate.startsWith(wsRoot + sep)) return candidate
+  return null
 }
 
 export type CreatorWorkerLoregateHost = {
@@ -274,6 +284,8 @@ function summarizeDraft(draft: OrbitCharacterDraft, myCount: number) {
   }
 }
 
+const MAX_IMAGE_SOURCE_BYTES = 20 * 1024 * 1024
+
 async function readImageSource(
   source: string,
   workspace: string,
@@ -281,9 +293,19 @@ async function readImageSource(
 ): Promise<{ base64: string; filename: string; mimeType: string }> {
   const trimmed = source.trim()
   if (/^https?:\/\//i.test(trimmed)) {
-    const res = await fetch(trimmed)
+    if (!isSafePublicWikiUrl(trimmed)) {
+      throw new Error('Disallowed image URL (must be a public http/https URL).')
+    }
+    const res = await fetch(trimmed, { signal: AbortSignal.timeout(15_000) })
     if (!res.ok) throw new Error(`Failed to fetch image URL (${res.status})`)
+    const lenHdr = Number(res.headers.get('content-length') || '0')
+    if (lenHdr > MAX_IMAGE_SOURCE_BYTES) {
+      throw new Error('Image URL exceeds 20 MB limit.')
+    }
     const buf = Buffer.from(await res.arrayBuffer())
+    if (buf.byteLength === 0 || buf.byteLength > MAX_IMAGE_SOURCE_BYTES) {
+      throw new Error('Image URL is empty or exceeds 20 MB limit.')
+    }
     const ct = res.headers.get('content-type')?.split(';')[0]?.trim()
     const urlPath = new URL(trimmed).pathname
     const filename = basename(urlPath) || 'image.png'
@@ -291,8 +313,16 @@ async function readImageSource(
     return optimize ? optimizeImageForUpload(buf, filename, mimeType) : { base64: buf.toString('base64'), filename, mimeType }
   }
 
-  const abs = isAbsolute(trimmed) ? trimmed : resolve(workspace, trimmed)
+  const wsRoot = resolve(workspace)
+  const abs = isAbsolute(trimmed) ? resolve(trimmed) : resolve(wsRoot, trimmed)
+  if (abs !== wsRoot && !abs.startsWith(wsRoot + sep)) {
+    throw new Error('Image path must be inside the active workspace.')
+  }
   if (!existsSync(abs)) throw new Error(`File not found: ${abs}`)
+  const st = statSync(abs)
+  if (!st.isFile() || st.size <= 0 || st.size > MAX_IMAGE_SOURCE_BYTES) {
+    throw new Error('Image file is invalid, empty, or exceeds 20 MB limit.')
+  }
   const buf = readFileSync(abs)
   const filename = basename(abs) || 'image.png'
   const mimeType = MIME_BY_EXT[extname(filename).toLowerCase()] ?? 'image/png'
@@ -406,8 +436,8 @@ export function creatorWorkerTools(h: CreatorWorkerHost): Tool[] {
           next.custom_tags = [
             ...new Set(
               args.custom_tags
-                .map((t) => String(t ?? '').trim().replace(/^#/, ''))
-                .filter((t) => t.length >= 2 && t.length <= 32),
+                .map((t) => String(t ?? '').trim().toLowerCase().replace(/^#/, '').replace(/[^a-z0-9]/g, ''))
+                .filter((t) => t.length >= 3 && t.length <= 21),
             ),
           ]
         }
@@ -438,21 +468,22 @@ export function creatorWorkerTools(h: CreatorWorkerHost): Tool[] {
         },
       },
       run: async (args) => {
-        if (
-          args.tab === 'characters' ||
-          args.tab === 'scripts' ||
-          args.tab === 'loregate' ||
-          args.tab === 'leaderboard' ||
-          args.tab === 'bio-editor' ||
-          args.tab === 'create'
-        ) {
-          h.emitTab(args.tab)
+        const editSess = h.getEditSession?.() ?? null
+        const validTabs = new Set(['characters', 'scripts', 'loregate', 'leaderboard', 'bio-editor', 'create', 'edit'])
+        const reqTab = typeof args.tab === 'string' && validTabs.has(args.tab) ? (args.tab as CreatorTab) : null
+        if (reqTab === 'edit' && !editSess) {
+          return json({ ok: false, error: 'No active Updating Bot session. Call creator_open_bot_for_edit first.' })
+        }
+        if (reqTab) {
+          h.emitTab(reqTab)
         }
         if (args.section === 'overview' || args.section === 'bio' || args.section === 'definition') {
-          h.emitTab('create')
+          const targetTab: CreatorTab = reqTab === 'edit' || (!reqTab && editSess) ? 'edit' : 'create'
+          h.emitTab(targetTab)
           h.emitSection(args.section)
+          return json({ ok: true, tab: targetTab, section: args.section })
         }
-        return json({ ok: true, tab: args.tab ?? 'create', section: args.section ?? null })
+        return json({ ok: true, tab: reqTab ?? (editSess ? 'edit' : 'create'), section: null })
       },
     },
     {
@@ -485,13 +516,14 @@ export function creatorWorkerTools(h: CreatorWorkerHost): Tool[] {
         const resolvedAvatar = uploadedPath || uploadedUrl
         const target = args.target === 'bio' ? 'bio' : 'avatar'
         if (target === 'avatar') {
+          const editSess = h.getEditSession?.() ?? null
           const current = normalizeCharacterDraft(h.getDraft())
           const saved = h.saveDraft({
             ...current,
             avatar: resolvedAvatar,
             avatarUrl: uploadedUrl || current.avatarUrl,
           })
-          h.emitTab('create')
+          h.emitTab(editSess ? 'edit' : 'create')
           h.emitDraft(saved)
         }
         return json({ ok: true, target, filename: uploadedPath, path: resolvedAvatar, url: uploadedUrl, avatarUrl: uploadedUrl })
@@ -528,6 +560,13 @@ export function creatorWorkerTools(h: CreatorWorkerHost): Tool[] {
         }
         const shouldApply = args.apply !== false
         if (shouldApply) {
+          const editSess = h.getEditSession?.() ?? null
+          if (editSess) {
+            return json({
+              ok: false,
+              error: `An Updating Bot session is currently active for "${editSess.botName}" (${editSess.botId}). Pass apply=false to inspect the PNG without overwriting it, or finish/cancel the update first.`,
+            })
+          }
           const uploaded = await h.uploadBotImage(img)
           const uploadedPath = (uploaded.filename ?? uploaded.path ?? '').trim()
           const uploadedUrl = (uploaded.avatarUrl ?? uploaded.url ?? '').trim()
@@ -1677,11 +1716,17 @@ function buildScriptWorkerTools(h: CreatorWorkerHost, sh: CreatorWorkerScriptsHo
         if (!res.ok || !res.script) {
           return json({ ok: false, error: res.error || 'Failed to sync assigned characters to JanitorAI.' })
         }
-        sh.emitScriptLive(res.script, { dirty: false })
+        // Preserve any unpublished live draft fields (code/entries/config) and leave dirty untouched!
+        const merged: OrbitScript = {
+          ...sc,
+          attachedCharacters: res.script.attachedCharacters,
+          characterCount: res.script.characterCount,
+        }
+        sh.emitScriptLive(merged)
         return json({
           ok: true,
-          scriptId: res.script.id,
-          assignedCharacters: res.script.attachedCharacters.map((c) => ({ id: c.id, name: c.name || c.id })),
+          scriptId: merged.id,
+          assignedCharacters: merged.attachedCharacters.map((c) => ({ id: c.id, name: c.name || c.id })),
         })
       },
     },
@@ -2404,10 +2449,11 @@ function buildLoregateWorkerTools(h: CreatorWorkerHost, lh: CreatorWorkerLoregat
       },
       required: [],
       run: async (args) => {
-        const root =
-          typeof args.root_dir === 'string' && args.root_dir.trim()
-            ? args.root_dir.trim()
-            : join(h.workspace, 'Loregate')
+        const rawRoot = typeof args.root_dir === 'string' && args.root_dir.trim() ? args.root_dir.trim() : ''
+        const root = rawRoot
+          ? resolveVaultPathInsideWorkspace(rawRoot, h.workspace)
+          : join(h.workspace, 'Loregate')
+        if (!root) return json({ ok: false, error: 'root_dir must be inside the active workspace.' })
         const vaults = listLoregateVaults(root)
         return json({ ok: true, root, count: vaults.length, vaults })
       },
@@ -2419,7 +2465,7 @@ function buildLoregateWorkerTools(h: CreatorWorkerHost, lh: CreatorWorkerLoregat
       input: {
         vault: {
           type: 'string',
-          description: 'Vault series name (e.g. "Jujutsu Kaisen") or absolute path to the vault folder',
+          description: 'Vault series name (e.g. "Jujutsu Kaisen") or path inside the workspace Loregate folder',
         },
         query: {
           type: 'string',
@@ -2435,7 +2481,8 @@ function buildLoregateWorkerTools(h: CreatorWorkerHost, lh: CreatorWorkerLoregat
         const ref = typeof args.vault === 'string' ? args.vault.trim() : ''
         const query = typeof args.query === 'string' ? args.query.trim() : ''
         if (!ref || !query) return json({ ok: false, error: 'vault and query are required.' })
-        const vaultPath = isAbsolute(ref) ? ref : join(h.workspace, 'Loregate', ref)
+        const vaultPath = resolveVaultPathInsideWorkspace(ref, h.workspace)
+        if (!vaultPath) return json({ ok: false, error: 'vault path must be inside the active workspace.' })
         const limit = Math.max(1, Math.min(40, Number(args.limit) || 20))
         const hits = searchVaultFiles(vaultPath, query, limit)
         return json({ ok: true, vaultPath, query, count: hits.length, hits })
@@ -2448,7 +2495,7 @@ function buildLoregateWorkerTools(h: CreatorWorkerHost, lh: CreatorWorkerLoregat
       input: {
         vault: {
           type: 'string',
-          description: 'Vault series name (e.g. "Jujutsu Kaisen") or absolute path to the vault folder',
+          description: 'Vault series name (e.g. "Jujutsu Kaisen") or path inside the workspace Loregate folder',
         },
         rel_path: {
           type: 'string',
@@ -2459,7 +2506,8 @@ function buildLoregateWorkerTools(h: CreatorWorkerHost, lh: CreatorWorkerLoregat
       run: async (args) => {
         const ref = typeof args.vault === 'string' ? args.vault.trim() : ''
         if (!ref) return json({ ok: false, error: 'vault is required.' })
-        const vaultPath = isAbsolute(ref) ? ref : join(h.workspace, 'Loregate', ref)
+        const vaultPath = resolveVaultPathInsideWorkspace(ref, h.workspace)
+        if (!vaultPath) return json({ ok: false, error: 'vault path must be inside the active workspace.' })
         const rel = typeof args.rel_path === 'string' ? args.rel_path.trim() : ''
         if (!rel) {
           const sections = listVaultFiles(vaultPath)

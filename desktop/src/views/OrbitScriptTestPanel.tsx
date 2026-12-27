@@ -76,6 +76,14 @@ export function OrbitScriptTestPanel({
   const [assignedOpen, setAssignedOpen] = useState(true)
   const [scriptOrderByBot, setScriptOrderByBot] = useState<Record<string, string[]>>({})
 
+  useEffect(() => {
+    void (desk.call('orbit:script:order:get') as Promise<Record<string, string[]>>)
+      .then((map) => {
+        if (map && typeof map === 'object') setScriptOrderByBot(map)
+      })
+      .catch(() => {})
+  }, [])
+
   // Test Chat sessions state
   const [botSessions, setBotSessions] = useState<OrbitChatSession[]>([])
   const [sessionsLoading, setSessionsLoading] = useState(false)
@@ -146,10 +154,11 @@ export function OrbitScriptTestPanel({
       entries: script.kind === 'lorebook' ? liveEntries : script.entries,
       code: script.kind === 'script' ? liveCode : script.code,
     }
+    const botLower = selectedBotId.toLowerCase()
     const list = allScripts
       .map((s) => (s.id === script.id ? liveCurrent : s))
-      .filter((s) => s.attachedCharacters.some((c) => c.id === selectedBotId))
-    const savedOrder = scriptOrderByBot[selectedBotId]
+      .filter((s) => s.attachedCharacters.some((c) => String(c.id || '').trim().toLowerCase() === botLower))
+    const savedOrder = scriptOrderByBot[botLower] ?? scriptOrderByBot[selectedBotId]
     if (!savedOrder?.length) return list
     const rank = new Map(savedOrder.map((id, i) => [id, i]))
     return [...list].sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999))
@@ -163,7 +172,9 @@ export function OrbitScriptTestPanel({
       const ids = assignedScriptsForBot.map((s) => s.id)
       const [moved] = ids.splice(idx, 1)
       ids.splice(nextIdx, 0, moved)
-      setScriptOrderByBot((prev) => ({ ...prev, [selectedBotId]: ids }))
+      const botLower = selectedBotId.toLowerCase()
+      setScriptOrderByBot((prev) => ({ ...prev, [botLower]: ids }))
+      void desk.call('orbit:script:order:set', botLower, ids).catch(() => {})
     },
     [selectedBotId, assignedScriptsForBot],
   )
@@ -210,23 +221,9 @@ export function OrbitScriptTestPanel({
     } catch {}
   }, [])
 
-  const handleOpenExistingChat = useCallback(
-    async (s: OrbitChatSession) => {
-      if (activePersona && s.personaId !== activePersona.id) {
-        try {
-          await desk.call('orbit:persona:activate', activePersona.id)
-          await desk.call('orbit:session:save', {
-            ...s,
-            personaId: activePersona.id,
-            personaName: activePersona.name,
-            personaAvatar: activePersona.avatar || '',
-          })
-        } catch {}
-      }
-      setActiveSessionId(s.id)
-    },
-    [activePersona],
-  )
+  const handleOpenExistingChat = useCallback((s: OrbitChatSession) => {
+    setActiveSessionId(s.id)
+  }, [])
 
   const handleStartNewChat = useCallback(async () => {
     if (!selectedBot || creatingChat) return

@@ -7,17 +7,166 @@ import {
   type OrbitCard,
   type OrbitCharacterSettingsPatch,
   type OrbitReview,
+  type OrbitReviewGifItem,
   type OrbitReviewReply,
   type OrbitScript,
 } from '../../../shared/orbit'
 import { desk } from '../../lib/desk'
 import { Loader, Toggle } from '../../ui/bits'
-import { IconBack, IconCheck, IconCopy, IconPlay, IconShare } from '../../ui/icons'
+import { IconBack, IconCheck, IconCopy, IconDownload, IconPlay, IconShare } from '../../ui/icons'
 import { OrbitCardFallbackAscii } from './OrbitAscii'
 import { OrbitCardSkeletonGrid, OrbitCardTile } from './OrbitCardTile'
-import { compactCount, formatOrbitDate, renderOrbitRichHtml, sanitizeOrbitBio } from './utils'
+import { buildStandaloneBioHtml, compactCount, formatOrbitDate, renderOrbitRichHtml, sanitizeOrbitBio } from './utils'
 
 type DetailTab = 'bio' | 'personality' | 'greetings' | 'scenario'
+
+const klipyClientCache = new Map<string, OrbitReviewGifItem | null>()
+const klipyClientInflight = new Map<string, Promise<OrbitReviewGifItem | null>>()
+
+function fetchKlipyGif(contentType: string, slug: string): Promise<OrbitReviewGifItem | null> {
+  const key = `${contentType}:${slug}`
+  if (klipyClientCache.has(key)) return Promise.resolve(klipyClientCache.get(key) ?? null)
+  const existing = klipyClientInflight.get(key)
+  if (existing) return existing
+  const p = (desk.call('orbit:review:gif', contentType, slug) as Promise<OrbitReviewGifItem | null>)
+    .then((item) => {
+      const normalized = item && (item.animatedUrl || item.previewUrl || item.stillUrl) ? item : null
+      if (klipyClientCache.size > 400) {
+        const oldest = klipyClientCache.keys().next().value
+        if (oldest) klipyClientCache.delete(oldest)
+      }
+      klipyClientCache.set(key, normalized)
+      return normalized
+    })
+    .catch(() => null)
+    .finally(() => {
+      klipyClientInflight.delete(key)
+    })
+  klipyClientInflight.set(key, p)
+  return p
+}
+
+function humanizeKlipySlug(slug: string): string {
+  return slug.replace(/--[^-]+$/, '').replace(/[-_]+/g, ' ').trim() || 'GIF'
+}
+
+function OrbitKlipyGif({ contentType, slug }: { contentType: string; slug: string }) {
+  const key = `${contentType}:${slug}`
+  const [item, setItem] = useState<OrbitReviewGifItem | null | undefined>(() =>
+    klipyClientCache.has(key) ? klipyClientCache.get(key) ?? null : undefined,
+  )
+  const [imgSrcIdx, setImgSrcIdx] = useState(0)
+
+  useEffect(() => {
+    setImgSrcIdx(0)
+    if (klipyClientCache.has(key)) {
+      setItem(klipyClientCache.get(key) ?? null)
+      return
+    }
+    setItem(undefined)
+    let alive = true
+    void fetchKlipyGif(contentType, slug).then((res) => {
+      if (alive) setItem(res)
+    })
+    return () => { alive = false }
+  }, [key, contentType, slug])
+
+  if (item === undefined) {
+    return <span className="orbit-review-gif-skel" aria-label="Loading GIF" />
+  }
+
+  const sources = item
+    ? [item.animatedUrl, item.previewUrl, item.stillUrl].filter((u): u is string => Boolean(u))
+    : []
+  const activeSrc = sources[imgSrcIdx]
+
+  if (!item || !activeSrc) {
+    return (
+      <span className="orbit-review-gif-fallback">
+        GIF · {humanizeKlipySlug(slug)}
+      </span>
+    )
+  }
+
+  const ratio = item.width > 0 && item.height > 0 ? `${item.width} / ${item.height}` : undefined
+  return (
+    <span className="orbit-review-gif-wrap" style={ratio ? { aspectRatio: ratio } : undefined}>
+      <img
+        className="orbit-review-gif"
+        src={activeSrc}
+        alt={item.title || humanizeKlipySlug(slug)}
+        loading="lazy"
+        onError={() => {
+          if (imgSrcIdx + 1 < sources.length) setImgSrcIdx((i) => i + 1)
+        }}
+      />
+      <span className="orbit-review-gif-badge" aria-hidden="true">KLIPY</span>
+    </span>
+  )
+}
+
+type ReviewPart =
+  | { kind: 'text'; text: string }
+  | { kind: 'klipy'; contentType: string; slug: string }
+  | { kind: 'image'; url: string; alt: string }
+
+const REVIEW_MEDIA_RE =
+  /\[\[(gif|sticker|clip|meme):klipy:([a-zA-Z0-9._-]+)\]\]|!\[([^\]]*)\]\((https:\/\/[^)\s]+)\)|(https:\/\/[^\s<>"]+\.(?:gif|webp|png|jpe?g)(?:\?[^\s<>"]*)?)/gi
+
+function parseReviewContent(raw: string): ReviewPart[] {
+  const parts: ReviewPart[] = []
+  let last = 0
+  REVIEW_MEDIA_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = REVIEW_MEDIA_RE.exec(raw)) !== null) {
+    if (m.index > last) {
+      parts.push({ kind: 'text', text: raw.slice(last, m.index) })
+    }
+    if (m[1] && m[2]) {
+      parts.push({ kind: 'klipy', contentType: m[1].toLowerCase(), slug: m[2] })
+    } else if (m[4]) {
+      parts.push({ kind: 'image', alt: m[3] || 'image', url: m[4] })
+    } else if (m[5]) {
+      parts.push({ kind: 'image', alt: 'image', url: m[5] })
+    }
+    last = m.index + m[0].length
+  }
+  if (last < raw.length) {
+    parts.push({ kind: 'text', text: raw.slice(last) })
+  }
+  return parts
+}
+
+function OrbitReviewContent({ text, fontSize }: { text: string; fontSize: number }) {
+  const parts = useMemo(() => parseReviewContent(text), [text])
+  const hasMedia = parts.some((p) => p.kind !== 'text')
+  if (!hasMedia) {
+    return <div className="orbit-prose" style={{ fontSize }}>{text}</div>
+  }
+  return (
+    <div className="orbit-prose orbit-review-content" style={{ fontSize }}>
+      {parts.map((p, idx) => {
+        if (p.kind === 'text') {
+          const trimmed = p.text
+          if (!trimmed.trim()) return null
+          return <span key={idx}>{trimmed.replace(/^\n+|\n+$/g, '')}</span>
+        }
+        if (p.kind === 'klipy') {
+          return <OrbitKlipyGif key={`${p.contentType}:${p.slug}:${idx}`} contentType={p.contentType} slug={p.slug} />
+        }
+        return (
+          <img
+            key={`${p.url}:${idx}`}
+            className="orbit-review-gif"
+            src={p.url}
+            alt={p.alt}
+            loading="lazy"
+          />
+        )
+      })}
+    </div>
+  )
+}
 
 export function OrbitBotDetail({
   botId,
@@ -60,11 +209,14 @@ export function OrbitBotDetail({
 }) {
   const [bot, setBot] = useState<OrbitCard | null>(initialBot ?? null)
   const [loading, setLoading] = useState(!initialBot)
+  const [loadError, setLoadError] = useState('')
+  const [retrySeq, setRetrySeq] = useState(0)
   const [imgErr, setImgErr] = useState(false)
   const [creatorImgErr, setCreatorImgErr] = useState(false)
   const [detailTab, setDetailTab] = useState<DetailTab>('bio')
   const [greetingIdx, setGreetingIdx] = useState(0)
   const [copiedTab, setCopiedTab] = useState(false)
+  const [copiedBioHtml, setCopiedBioHtml] = useState(false)
 
   // Definition / Unmask / Manual import
   const [unmasking, setUnmasking] = useState(false)
@@ -118,6 +270,7 @@ export function OrbitBotDetail({
     setReplyDraft('')
     setSettingsOpen(false)
     setSettingError('')
+    setLoadError('')
     ;(desk
       .call('orbit:bot', botId) as Promise<OrbitCard | null>)
       .then((res) => {
@@ -127,12 +280,17 @@ export function OrbitBotDetail({
           setDefPersonality(res.personality || '')
           setDefScenario(res.scenario || '')
           setDefFirstMsg(res.firstMessage || '')
+        } else {
+          setLoadError('Character could not be loaded.')
         }
       })
-      .catch(() => {})
+      .catch((e) => {
+        if (!alive) return
+        setLoadError(e instanceof Error ? e.message : 'Could not load character.')
+      })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [botId])
+  }, [botId, retrySeq])
 
   const resolvedIsOwner = Boolean(isOwned || (currentUserId && bot?.creatorId && currentUserId === bot.creatorId))
 
@@ -431,13 +589,21 @@ export function OrbitBotDetail({
   if (!bot) {
     return (
       <div className="orbit-empty">
-        <b>Character not found</b>
-        <button type="button" className="btn quiet" onClick={onBack}><IconBack /> Back to Discover</button>
+        <b>{loadError ? 'Could not load character' : 'Character not found'}</b>
+        {loadError && <span className="quiet" style={{ fontSize: 12.5 }}>{loadError}</span>}
+        <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+          {loadError && (
+            <button type="button" className="btn small" onClick={() => setRetrySeq((n) => n + 1)}>
+              Retry
+            </button>
+          )}
+          <button type="button" className="btn quiet" onClick={onBack}><IconBack /> Back to Discover</button>
+        </div>
       </div>
     )
   }
 
-  const saved = savedIds.has(bot.id)
+  const saved = savedIds.has(bot.id.toLowerCase())
   const isOwner = Boolean(isOwned || (currentUserId && bot.creatorId && currentUserId === bot.creatorId))
   const following = Boolean(bot.creatorId && followingIds.has(bot.creatorId))
 
@@ -514,6 +680,37 @@ export function OrbitBotDetail({
       say('Copied to clipboard')
       setTimeout(() => setCopiedTab(false), 1600)
     })
+  }
+
+  const copyBioHtml = () => {
+    const html = richBioHtml.trim()
+    if (!html) return
+    navigator.clipboard.writeText(html).then(() => {
+      setCopiedBioHtml(true)
+      say('Bio HTML copied')
+      setTimeout(() => setCopiedBioHtml(false), 1600)
+    })
+  }
+
+  const downloadBioHtml = () => {
+    const html = richBioHtml.trim()
+    if (!html) return
+    const standalone = buildStandaloneBioHtml(bot.name, html)
+    const slug = (bot.name || 'character')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 64) || 'character'
+    const blob = new Blob([standalone], { type: 'text/html;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${slug}-bio.html`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    say(`Downloaded ${slug}-bio.html`)
   }
 
   return (
@@ -699,9 +896,19 @@ export function OrbitBotDetail({
                     {editingDef ? 'Cancel' : 'Edit / Paste'}
                   </button>
                 )}
+                {detailTab === 'bio' && richBioHtml && (
+                  <>
+                    <button type="button" className="btn small quiet" onClick={downloadBioHtml}>
+                      <IconDownload /> Download Bio
+                    </button>
+                    <button type="button" className="btn small quiet" onClick={copyBioHtml}>
+                      {copiedBioHtml ? <IconCheck /> : <IconCopy />} {copiedBioHtml ? 'Copied HTML' : 'Copy HTML'}
+                    </button>
+                  </>
+                )}
                 {activeMeta.copyText.trim() && (
                   <button type="button" className="btn small quiet" onClick={copyActiveSection}>
-                    {copiedTab ? <IconCheck /> : <IconCopy />} {copiedTab ? 'Copied' : activeMeta.copyLabel}
+                    {copiedTab ? <IconCheck /> : <IconCopy />} {copiedTab ? 'Copied' : detailTab === 'bio' ? 'Copy Text' : activeMeta.copyLabel}
                   </button>
                 )}
               </div>
@@ -819,7 +1026,7 @@ export function OrbitBotDetail({
                     <OrbitCardTile
                       key={c.id}
                       card={c}
-                      saved={savedIds.has(c.id)}
+                      saved={savedIds.has(c.id.toLowerCase())}
                       onOpenBot={onOpenBot}
                       onOpenCreator={onOpenCreator}
                       onToggleSave={onToggleSave}
@@ -905,7 +1112,7 @@ export function OrbitBotDetail({
                       <span className="spacer" />
                       <span>{formatOrbitDate(rev.createdAt)}</span>
                     </div>
-                    <div className="orbit-prose" style={{ fontSize: 12.5 }}>{rev.content}</div>
+                    <OrbitReviewContent text={rev.content} fontSize={12.5} />
                     <div className="orbit-review-actions">
                       <button
                         type="button"
@@ -986,7 +1193,7 @@ export function OrbitBotDetail({
                               <span className="spacer" />
                               <span>{formatOrbitDate(rep.createdAt)}</span>
                             </div>
-                            <div className="orbit-prose" style={{ fontSize: 12 }}>{rep.content}</div>
+                            <OrbitReviewContent text={rep.content} fontSize={12} />
                             <div className="orbit-review-actions">
                               <button
                                 type="button"

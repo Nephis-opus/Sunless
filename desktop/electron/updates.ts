@@ -7,8 +7,10 @@ import { bundlePath, canReplace, parseFeed, pick, prepare, swapOnExit } from './
 
 export { bundlePath, canReplace, parseFeed, pick }
 
-// Remote auto-updates and notices are disabled until Sunless hosts its own signed releases.
-export const UPDATES_ENABLED = false
+// Remote auto-updates check GitHub Releases for Nephis-opus/Sunless in packaged builds.
+export const UPDATES_ENABLED = true
+// Signed announcement feed stays off until a public signing key is configured.
+const NOTICES_ENABLED = false
 
 const RELEASES = 'https://github.com/Nephis-opus/Sunless'
 const FEED = 'https://raw.githubusercontent.com/Nephis-opus/Sunless/main/notices.json'
@@ -66,8 +68,10 @@ export class Updates {
 
   start() {
     if (!UPDATES_ENABLED) return
-    this.feed()
-    setInterval(() => this.feed(), HOUR / 2)
+    if (NOTICES_ENABLED) {
+      this.feed()
+      setInterval(() => this.feed(), HOUR / 2)
+    }
     if (!app.isPackaged) return
     if (mac) {
       // Installed when the app quits, the way electron-updater does it on Windows and Linux.
@@ -194,7 +198,7 @@ export class Updates {
   }
 
   async feed() {
-    if (!UPDATES_ENABLED) return
+    if (!UPDATES_ENABLED || !NOTICES_ENABLED) return
     try {
       const res = await net.fetch(`${FEED}?t=${Math.floor(Date.now() / 60e3)}`, { cache: 'no-store' })
       if (!res.ok) return

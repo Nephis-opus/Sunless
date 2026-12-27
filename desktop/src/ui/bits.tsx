@@ -8,7 +8,6 @@ export const still = () => matchMedia('(prefers-reduced-motion: reduce)').matche
 // Hand-drawn 7 by 7 dot marks.
 const MARKS: Record<string, string[]> = {
   sunless: ['..###..', '.#...#.', '#..#..#', '#.#.#.#', '#..#..#', '.#...#.', '..###..'],
-  singularity: ['..###..', '.#...#.', '#..#..#', '#.#.#.#', '#..#..#', '.#...#.', '..###..'],
 }
 
 // Any other tool gets its initial from the same dot font as the wordmark.

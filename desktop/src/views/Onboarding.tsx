@@ -2,7 +2,8 @@ import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties, type
 import { Band } from '../ui/Band'
 import { Logo } from '../ui/Logo'
 import { flow } from '../App'
-import { reload, useApp } from '../lib/desk'
+import { readAvatar } from '../lib/avatar'
+import { reason, reload, useApp } from '../lib/desk'
 
 const STEPS = 3
 const r = (i: number) => ({ '--i': i }) as CSSProperties
@@ -14,9 +15,15 @@ export function Onboarding(props: {
   const [step, setStep] = useState(0)
   const [label, setLabel] = useState('')
   const [leaving, setLeaving] = useState(false)
+  const doneTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const next = () => flow(() => setStep((s) => Math.min(STEPS - 1, s + 1)))
   const back = () => flow(() => setStep((s) => Math.max(0, s - 1)))
-  const done = () => { setLeaving(true); setTimeout(() => onDone(null), 560) }
+  const done = () => {
+    setLeaving(true)
+    if (doneTimer.current) clearTimeout(doneTimer.current)
+    doneTimer.current = setTimeout(() => onDone(null), 560)
+  }
+  useEffect(() => () => { if (doneTimer.current) clearTimeout(doneTimer.current) }, [])
 
   useEffect(() => {
     if (step === 0) setLabel('')
@@ -69,32 +76,11 @@ function Welcome({ onNext }: { onNext: () => void }) {
   )
 }
 
-async function readAvatar(file: File): Promise<string> {
-  const raw = await new Promise<string>((ok, fail) => {
-    const reader = new FileReader()
-    reader.onload = () => ok(String(reader.result ?? ''))
-    reader.onerror = () => fail(reader.error)
-    reader.readAsDataURL(file)
-  })
-  const img = await new Promise<HTMLImageElement>((ok, fail) => {
-    const el = new Image()
-    el.onload = () => ok(el)
-    el.onerror = fail
-    el.src = raw
-  })
-  const max = 256
-  const scale = Math.min(1, max / Math.max(img.width || 1, img.height || 1))
-  const c = document.createElement('canvas')
-  c.width = Math.max(1, Math.round(img.width * scale))
-  c.height = Math.max(1, Math.round(img.height * scale))
-  c.getContext('2d')?.drawImage(img, 0, 0, c.width, c.height)
-  return c.toDataURL('image/png')
-}
-
 function Profile({ onNext }: { onNext: () => void }) {
   const current = useApp((s) => s.settings.profile)
   const [name, setName] = useState(current?.name ?? '')
   const [avatar, setAvatar] = useState(current?.avatar ?? '')
+  const [err, setErr] = useState('')
   const [saving, setSaving] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
 
@@ -102,18 +88,23 @@ function Profile({ onNext }: { onNext: () => void }) {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    try { setAvatar(await readAvatar(file)) } catch {}
+    setErr('')
+    try { setAvatar(await readAvatar(file)) } catch (ex) { setErr(reason(ex, 'Could not load that image.')) }
   }
 
   const saveAndNext = async () => {
     const clean = name.trim()
     if (!clean && !avatar) { onNext(); return }
     setSaving(true)
+    setErr('')
     try {
       await reload.settings({ profile: { ...(clean ? { name: clean } : {}), ...(avatar ? { avatar } : {}) } })
-    } catch {}
-    setSaving(false)
-    onNext()
+      setSaving(false)
+      onNext()
+    } catch (ex) {
+      setSaving(false)
+      setErr(reason(ex, 'Could not save profile.'))
+    }
   }
 
   useEnter(saveAndNext, !saving)
@@ -130,15 +121,16 @@ function Profile({ onNext }: { onNext: () => void }) {
         <div className="obpfpact">
           <div className="row">
             <button type="button" className="btn small" onClick={() => fileRef.current?.click()}>{avatar ? 'Change picture' : 'Upload picture'}</button>
-            {avatar && <button type="button" className="btn small quiet" onClick={() => setAvatar('')}>Remove</button>}
+            {avatar && <button type="button" className="btn small quiet" onClick={() => { setAvatar(''); setErr('') }}>Remove</button>}
           </div>
           <small>Optional PNG, JPG, or WebP.</small>
         </div>
       </div>
       <label className="field rise" style={r(2)}>
         <span>Username</span>
-        <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Optional display name" onKeyDown={(e) => { if (e.key === 'Enter') saveAndNext() }} />
+        <input type="text" value={name} onChange={(e) => { setName(e.target.value); setErr('') }} placeholder="Optional display name" onKeyDown={(e) => { if (e.key === 'Enter') saveAndNext() }} />
       </label>
+      {err && <p className="pferr rise" role="alert" style={r(2)}>{err}</p>}
       <div className="obactions rise" style={r(3)}>
         <button className="btn big" disabled={saving} onClick={saveAndNext}>Continue <kbd>↵</kbd></button>
         <button className="btn quiet" disabled={saving} onClick={onNext}>Skip</button>

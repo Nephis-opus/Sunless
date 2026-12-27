@@ -13,6 +13,7 @@ import {
 } from '../../shared/orbit'
 import { desk, reason } from '../lib/desk'
 import { IconBack, IconCheck, IconCopy, IconDown, IconPlus, IconSearch } from '../ui/icons'
+import { OrbitCollabButton, useCollabState } from './orbit/OrbitCollabButton'
 import { OrbitScriptTerminal, OrbitScriptTestPanel } from './OrbitScriptTestPanel'
 
 function SidebarToggleSvg() {
@@ -225,6 +226,7 @@ export function OrbitScriptEditorView({
   onSectionChange,
   onSelectScript,
   onScriptUpdated,
+  onScriptDeleted,
   onBack,
   say,
 }: {
@@ -237,6 +239,7 @@ export function OrbitScriptEditorView({
   onSectionChange: (s: OrbitScriptEditorSection) => void
   onSelectScript: (sc: OrbitScript) => void
   onScriptUpdated: (sc: OrbitScript) => void
+  onScriptDeleted?: (id: string) => void
   onBack: () => void
   say: (msg: string) => void
 }) {
@@ -244,6 +247,11 @@ export function OrbitScriptEditorView({
   const [code, setCode] = useState<string>(script.code ?? '')
   const [dirty, setDirty] = useState(false)
   const [publishing, setPublishing] = useState(false)
+  const [confirmDeleteEntryId, setConfirmDeleteEntryId] = useState<string | null>(null)
+  const confirmDeleteEntryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [confirmDeleteScript, setConfirmDeleteScript] = useState(false)
+  const [deletingScript, setDeletingScript] = useState(false)
+  const confirmDeleteScriptTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [hydrating, setHydrating] = useState(false)
   const [hydrateError, setHydrateError] = useState<string | null>(null)
 
@@ -447,6 +455,51 @@ export function OrbitScriptEditorView({
     }
   }, [script.id, onScriptUpdated, onSectionChange])
 
+  // Sunless Multiplayer: live script/lorebook co-writing
+  const collab = useCollabState()
+  const isCollabScript = Boolean(collab?.active && collab.kind === 'script' && (collab.role === 'guest' || collab.targetId === script.id))
+  const isCollabGuest = isCollabScript && collab?.role === 'guest'
+  const skipCollabPushRef = useRef(false)
+
+  useEffect(() => {
+    if (!isCollabScript) return
+    const offScripts = desk.on('orbit:scripts', (list: unknown) => {
+      if (!Array.isArray(list)) return
+      const match = (list as OrbitScript[]).find((sc) => sc.id === script.id || (collab?.targetId && sc.id === collab.targetId))
+      if (!match) return
+      skipCollabPushRef.current = true
+      if (match.kind === 'lorebook' && Array.isArray(match.entries)) {
+        setEntries(match.entries.map(normalizeLorebookEntry))
+      } else if (typeof match.code === 'string') {
+        setCode(match.code)
+      }
+      onScriptUpdated(match)
+    })
+    return () => offScripts()
+  }, [isCollabScript, script.id, collab?.targetId, onScriptUpdated])
+
+  useEffect(() => {
+    if (!isCollabScript || hydrating) return
+    if (skipCollabPushRef.current) {
+      skipCollabPushRef.current = false
+      return
+    }
+    const timer = window.setTimeout(() => {
+      void desk.call('collab:pushScript', {
+        id: script.id,
+        name: script.name,
+        kind: script.kind,
+        description: script.description,
+        color: script.color,
+        depth: script.depth,
+        entries: script.kind === 'lorebook' ? entries : undefined,
+        code: script.kind === 'script' ? code : undefined,
+        updatedAt: new Date().toISOString(),
+      }).catch(() => {})
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [isCollabScript, hydrating, script.id, script.name, script.kind, script.description, script.color, script.depth, entries, code])
+
   // Sync Raw JSON text when switching to JSON view
   useEffect(() => {
     if (viewMode === 'json') {
@@ -536,6 +589,17 @@ export function OrbitScriptEditorView({
     if (publishing) return
     setPublishing(true)
     try {
+      if (script.kind === 'script') {
+        const syntax = (await desk.call('orbit:script:check-syntax', code)) as {
+          ok: boolean
+          error?: string
+          line?: number
+        }
+        if (syntax && !syntax.ok) {
+          say(`Syntax error${syntax.line ? ` (line ${syntax.line})` : ''}: ${syntax.error || 'Invalid JS'}`)
+          return
+        }
+      }
       const patch =
         script.kind === 'lorebook'
           ? { entries, depth: script.depth ?? 3 }
@@ -569,6 +633,41 @@ export function OrbitScriptEditorView({
     }
   }, [publishing, script, entries, code, historyList, onScriptUpdated, say])
 
+  const handleDeleteCurrentScript = useCallback(async () => {
+    if (deletingScript) return
+    if (!confirmDeleteScript) {
+      setConfirmDeleteScript(true)
+      if (confirmDeleteScriptTimerRef.current) clearTimeout(confirmDeleteScriptTimerRef.current)
+      confirmDeleteScriptTimerRef.current = setTimeout(() => setConfirmDeleteScript(false), 3500)
+      return
+    }
+    if (confirmDeleteScriptTimerRef.current) clearTimeout(confirmDeleteScriptTimerRef.current)
+    setConfirmDeleteScript(false)
+    setDeletingScript(true)
+    try {
+      const res = (await desk.call('orbit:script:delete', script.id)) as { ok?: boolean; error?: string }
+      if (!res?.ok) {
+        say(res?.error || 'Failed to delete script on JanitorAI.')
+        return
+      }
+      setConfigureOpen(false)
+      say(`Deleted "${script.name}".`)
+      if (onScriptDeleted) onScriptDeleted(script.id)
+      else onBack()
+    } catch (e) {
+      say(reason(e))
+    } finally {
+      setDeletingScript(false)
+    }
+  }, [deletingScript, confirmDeleteScript, script.id, script.name, onScriptDeleted, onBack, say])
+
+  useEffect(() => {
+    return () => {
+      if (confirmDeleteEntryTimerRef.current) clearTimeout(confirmDeleteEntryTimerRef.current)
+      if (confirmDeleteScriptTimerRef.current) clearTimeout(confirmDeleteScriptTimerRef.current)
+    }
+  }, [])
+
   const handleSaveConfigure = useCallback(async () => {
     const cleanTitle = cfgTitle.trim()
     if (!cleanTitle || savingCfg) return
@@ -589,7 +688,6 @@ export function OrbitScriptEditorView({
       }
       if (res.script) onScriptUpdated(res.script)
       setConfigureOpen(false)
-      onSectionChange('entries')
       say('Saved script settings to JanitorAI.')
     } catch (e) {
       say(reason(e))
@@ -890,6 +988,13 @@ export function OrbitScriptEditorView({
         </div>
 
         <div className="orbit-editor-topbar-right">
+          <OrbitCollabButton
+            kind="script"
+            targetId={script.id}
+            targetName={script.name}
+            collab={collab}
+            onToast={say}
+          />
           <button
             type="button"
             className="btn ghost small"
@@ -906,7 +1011,7 @@ export function OrbitScriptEditorView({
             onClick={handleExportWorldInfo}
             title="Export SillyTavern World Info / JSON"
           >
-            Script page
+            Export JSON
           </button>
           <button
             type="button"
@@ -921,10 +1026,11 @@ export function OrbitScriptEditorView({
           <button
             type="button"
             className="btn primary small"
-            disabled={publishing}
+            disabled={publishing || isCollabGuest}
+            title={isCollabGuest ? 'Only the owner can publish this' : undefined}
             onClick={() => void handlePublish()}
           >
-            {publishing ? 'Publishing…' : 'Publish'}
+            {publishing ? 'Publishing…' : isCollabGuest ? 'Owner publishes' : 'Publish'}
           </button>
         </div>
       </header>
@@ -1226,11 +1332,26 @@ export function OrbitScriptEditorView({
                             <button
                               type="button"
                               className="orbit-script-icon-btn"
-                              onClick={() => deleteEntry(entry.id)}
-                              title="Delete entry"
-                              aria-label={`Delete ${entry.name}`}
+                              disabled={isCollabGuest}
+                              style={confirmDeleteEntryId === entry.id ? { width: 'auto', padding: '0 8px', color: '#f87171', borderColor: 'rgba(248,113,113,0.4)', fontSize: 11 } : undefined}
+                              onClick={() => {
+                                if (isCollabGuest) return
+                                if (confirmDeleteEntryId !== entry.id) {
+                                  setConfirmDeleteEntryId(entry.id)
+                                  if (confirmDeleteEntryTimerRef.current) clearTimeout(confirmDeleteEntryTimerRef.current)
+                                  confirmDeleteEntryTimerRef.current = setTimeout(() => {
+                                    setConfirmDeleteEntryId((cur) => (cur === entry.id ? null : cur))
+                                  }, 3000)
+                                  return
+                                }
+                                if (confirmDeleteEntryTimerRef.current) clearTimeout(confirmDeleteEntryTimerRef.current)
+                                setConfirmDeleteEntryId(null)
+                                deleteEntry(entry.id)
+                              }}
+                              title={isCollabGuest ? 'Only the owner can delete entries' : confirmDeleteEntryId === entry.id ? 'Click again to delete entry' : 'Delete entry'}
+                              aria-label={confirmDeleteEntryId === entry.id ? `Confirm delete ${entry.name}` : `Delete ${entry.name}`}
                             >
-                              <TrashSvg />
+                              {confirmDeleteEntryId === entry.id ? 'Confirm?' : <TrashSvg />}
                             </button>
                           </div>
                         </div>
@@ -1872,6 +1993,15 @@ export function OrbitScriptEditorView({
               </div>
 
               <div className="orbit-editor-cfg-foot">
+                <button
+                  type="button"
+                  className="btn ghost small"
+                  style={{ marginRight: 'auto', color: '#f87171', borderColor: confirmDeleteScript ? 'rgba(248,113,113,0.5)' : 'rgba(248,113,113,0.22)' }}
+                  disabled={deletingScript}
+                  onClick={() => void handleDeleteCurrentScript()}
+                >
+                  {deletingScript ? 'Deleting…' : confirmDeleteScript ? 'Confirm delete?' : 'Delete'}
+                </button>
                 <button type="button" className="btn ghost small" onClick={() => setConfigureOpen(false)}>
                   Cancel
                 </button>

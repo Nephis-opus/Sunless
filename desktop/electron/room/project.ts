@@ -2,9 +2,10 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Block, RoomMeta } from '../../shared/types'
 
-const START = '<!-- singularity:memory -->'
-const END = '<!-- /singularity:memory -->'
+const START = '<!-- sunless:memory -->'
+const END = '<!-- /sunless:memory -->'
 const LEGACY_SPANS = [
+  ['<!-- singularity:memory -->', '<!-- /singularity:memory -->'],
   ['<!-- hysails:memory -->', '<!-- /hysails:memory -->'],
   ['<!-- lunchbox:memory -->', '<!-- /lunchbox:memory -->'],
 ] as const
@@ -13,7 +14,7 @@ const KEEP = 1600
 
 // Room text holding one of the markers would end the section early on the next merge and leave
 // the rest of it behind in the file, so the markers are taken out of anything the room says.
-const MARKER = /<!--\s*\/?\s*(?:singularity|hysails|lunchbox):memory\s*-->/gi
+const MARKER = /<!--\s*\/?\s*(?:sunless|singularity|hysails|lunchbox):memory\s*-->/gi
 const clean = (text: string) => text.replace(MARKER, '')
 
 const rank = (b: Block) => (b.id === 'brief' ? 0 : b.id === 'decisions' ? 1 : b.id.startsWith('pin-') || b.id.startsWith('note-') ? 2 : b.id === 'files' ? 4 : 3)

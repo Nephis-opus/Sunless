@@ -97,7 +97,18 @@ export function Changes({ room, event, title, close, rewind }: {
                   <div className="patchhead mono">
                     {file.from && <span className="quiet">{file.from} → </span>}{file.path}
                     <span className="spacer" />
-                    {file.status !== 'deleted' && <button className="ghostbtn mono" onClick={() => desk.call('room:show', room, file.path)}>Show in folder</button>}
+                    {file.status !== 'deleted' && (
+                      <button
+                        className="ghostbtn mono"
+                        onClick={() => {
+                          void desk.call('room:show', room, file.path).then((res) => {
+                            if (res === 'missing') setError('That file is no longer in the folder.')
+                          }).catch((e) => setError(reason(e)))
+                        }}
+                      >
+                        Show in folder
+                      </button>
+                    )}
                   </div>
                   {file.binary ? <p className="hint pad">A binary file. Open it to see the new version.</p>
                     : !lines.length ? <p className="hint pad">{file.status === 'renamed' ? 'Renamed without changes.' : 'An empty file.'}</p>

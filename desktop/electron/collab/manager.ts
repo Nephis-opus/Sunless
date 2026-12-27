@@ -1,0 +1,807 @@
+// Sunless Multiplayer session manager (zero npm deps).
+// Uses built-in WebSocket + node:crypto AES-256-GCM so the relay never sees plaintext or keys.
+// Automatically saves a local "Before sharing" snapshot with 1-click Revert.
+
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import {
+  DEFAULT_COLLAB_RELAY_URL,
+  emptyCollabState,
+  enforceCharacterOwnerLocks,
+  enforceScriptOwnerLocks,
+  generateInviteCode,
+  makeInviteLink,
+  normalizeRelayUrl,
+  parseInviteCode,
+  sanitizeSharedCharacterDraft,
+  sanitizeSharedScript,
+  sanitizeSharedWatchState,
+  type CollabInnerMessage,
+  type CollabKind,
+  type CollabPatchMessage,
+  type CollabPeer,
+  type CollabRole,
+  type CollabSafetySnapshot,
+  type CollabSessionState,
+  type CollabSharedScriptPayload,
+  type CollabWatchState,
+  type CollabWireEnvelope,
+} from '../../shared/collab'
+import type { OrbitCharacterDraft } from '../../shared/orbit'
+import { deriveRoomCredentials, openPayload, sealPayload } from './crypto'
+import type { DiscordPresence } from './discord'
+
+type StoredSnapshotRecord = CollabSafetySnapshot & {
+  characterDraft?: OrbitCharacterDraft
+  script?: CollabSharedScriptPayload
+}
+
+type CollabManagerCallbacks = {
+  getRelayUrl: () => string
+  getProfile: () => { name: string; avatar: string }
+  getCharacterDraft: (targetId: string) => OrbitCharacterDraft | null
+  applyCharacterDraft: (targetId: string, draft: OrbitCharacterDraft) => void
+  getScriptPayload: (targetId: string) => CollabSharedScriptPayload | null
+  applyScriptPayload: (targetId: string, script: CollabSharedScriptPayload) => void
+  getWatchState?: (targetId: string) => CollabWatchState | null
+  applyWatchState?: (targetId: string, watch: CollabWatchState) => void
+  onState: (state: CollabSessionState) => void
+  onRemoteJoinedTarget: (info: { kind: CollabKind; targetId: string; targetName: string }) => void
+  discord?: DiscordPresence
+}
+
+const HEARTBEAT_MS = 20_000
+const PEER_STALE_MS = 45_000
+const MAX_RECONNECT_DELAY_MS = 15_000
+
+export class CollabManager {
+  private snapshotFile: string
+  private cb: CollabManagerCallbacks
+  private state: CollabSessionState
+  private selfId = randomUUID()
+  private ws: WebSocket | null = null
+  private roomId = ''
+  private roomKey: Buffer | null = null
+  private editingField = ''
+  private reconnectTimer: NodeJS.Timeout | null = null
+  private heartbeatTimer: NodeJS.Timeout | null = null
+  private pruneTimer: NodeJS.Timeout | null = null
+  private reconnectAttempt = 0
+  private manualClose = false
+  private lastAppliedChar: OrbitCharacterDraft | null = null
+  private lastAppliedScript: CollabSharedScriptPayload | null = null
+  private discordConnected = false
+  private idlePresence: { details: string; state?: string } | null = null
+
+  constructor(dataDir: string, cb: CollabManagerCallbacks) {
+    this.snapshotFile = join(dataDir, 'orbit', 'collab-snapshots.json')
+    this.cb = cb
+    this.state = {
+      ...emptyCollabState(cb.getRelayUrl() || DEFAULT_COLLAB_RELAY_URL, false),
+      selfId: this.selfId,
+    }
+  }
+
+  getState(): CollabSessionState {
+    const relayUrl = normalizeRelayUrl(this.cb.getRelayUrl() || DEFAULT_COLLAB_RELAY_URL)
+    return {
+      ...this.state,
+      relayUrl,
+      relayConfigured: Boolean(relayUrl),
+      discordConnected: this.discordConnected,
+      peers: [...this.state.peers],
+    }
+  }
+
+  setDiscordConnected(connected: boolean) {
+    this.discordConnected = connected
+    this.emitState()
+  }
+
+  setIdlePresence(activity: { details: string; state?: string } | null) {
+    this.idlePresence = activity && activity.details.trim()
+      ? { details: activity.details.trim().slice(0, 128), state: activity.state?.trim().slice(0, 128) }
+      : null
+    this.syncDiscordPresence()
+  }
+
+  private emitState() {
+    const relayUrl = normalizeRelayUrl(this.cb.getRelayUrl() || DEFAULT_COLLAB_RELAY_URL)
+    this.state = {
+      ...this.state,
+      relayUrl,
+      relayConfigured: Boolean(relayUrl),
+      discordConnected: this.discordConnected,
+      selfId: this.selfId,
+      updatedAt: Date.now(),
+    }
+    this.cb.onState(this.getState())
+    this.syncDiscordPresence()
+  }
+
+  private syncDiscordPresence() {
+    if (!this.cb.discord) return
+    if (!this.state.active || !this.state.kind) {
+      if (this.idlePresence) {
+        this.cb.discord.setActivity({
+          details: this.idlePresence.details,
+          state: this.idlePresence.state,
+        })
+      } else {
+        this.cb.discord.setActivity(null)
+      }
+      return
+    }
+    const label = this.state.targetName.trim() || (this.state.kind === 'script' ? 'a lorebook' : this.state.kind === 'watch' ? 'anime' : 'a character')
+    const peerCount = 1 + this.state.peers.length
+    const isWatch = this.state.kind === 'watch'
+    this.cb.discord.setActivity({
+      details: isWatch ? `Watching ${label}` : `Editing ${label}`,
+      state: isWatch
+        ? (peerCount > 1 ? `Watch party (${peerCount} watching)` : 'Watch party open')
+        : (peerCount > 1 ? `Co-writing (${peerCount} people)` : 'Open for co-writing'),
+      joinCode: this.state.code || undefined,
+      partyId: this.roomId ? this.roomId.slice(0, 24) : undefined,
+      partySize: peerCount,
+      partyMax: 8,
+    })
+  }
+
+  private readSnapshots(): Record<string, StoredSnapshotRecord> {
+    try {
+      if (!existsSync(this.snapshotFile)) return {}
+      const parsed = JSON.parse(readFileSync(this.snapshotFile, 'utf8'))
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, StoredSnapshotRecord>) : {}
+    } catch {
+      return {}
+    }
+  }
+
+  private writeSnapshots(map: Record<string, StoredSnapshotRecord>) {
+    try {
+      const dir = dirname(this.snapshotFile)
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+      writeFileSync(this.snapshotFile, JSON.stringify(map))
+    } catch {}
+  }
+
+  private snapshotKey(kind: CollabKind, targetId: string) {
+    return `${kind}:${targetId || 'default'}`
+  }
+
+  private saveBeforeSharingSnapshot(kind: CollabKind, targetId: string, label: string): CollabSafetySnapshot {
+    const rec: StoredSnapshotRecord = {
+      id: randomUUID(),
+      kind,
+      targetId,
+      label: label || 'Before sharing',
+      savedAt: Date.now(),
+    }
+    if (kind === 'character') {
+      const draft = this.cb.getCharacterDraft(targetId)
+      if (draft) rec.characterDraft = sanitizeSharedCharacterDraft(draft)
+    } else {
+      const script = this.cb.getScriptPayload(targetId)
+      if (script) rec.script = sanitizeSharedScript(script)
+    }
+    const all = this.readSnapshots()
+    all[this.snapshotKey(kind, targetId)] = rec
+    this.writeSnapshots(all)
+    return {
+      id: rec.id,
+      kind: rec.kind,
+      targetId: rec.targetId,
+      label: rec.label,
+      savedAt: rec.savedAt,
+    }
+  }
+
+  getLatestSnapshot(kind: CollabKind, targetId: string): CollabSafetySnapshot | null {
+    const rec = this.readSnapshots()[this.snapshotKey(kind, targetId)]
+    if (!rec) return null
+    return { id: rec.id, kind: rec.kind, targetId: rec.targetId, label: rec.label, savedAt: rec.savedAt }
+  }
+
+  async hostSession(input: { kind: CollabKind; targetId: string; targetName: string }): Promise<{ ok: boolean; error?: string; state: CollabSessionState }> {
+    const relayUrl = normalizeRelayUrl(this.cb.getRelayUrl() || DEFAULT_COLLAB_RELAY_URL)
+    if (!relayUrl) {
+      return {
+        ok: false,
+        error: 'No sharing server is set yet. Add one in Settings → Sharing & Discord.',
+        state: this.getState(),
+      }
+    }
+
+    this.disconnectSocketOnly()
+    const code = generateInviteCode()
+    const { roomId, key } = deriveRoomCredentials(code)
+    this.roomId = roomId
+    this.roomKey = key
+    this.manualClose = false
+    this.reconnectAttempt = 0
+    this.editingField = ''
+
+    const snap = input.kind === 'watch'
+      ? null
+      : this.saveBeforeSharingSnapshot(input.kind, input.targetId, 'Before sharing')
+
+    if (input.kind === 'character') {
+      const d = this.cb.getCharacterDraft(input.targetId)
+      this.lastAppliedChar = d ? sanitizeSharedCharacterDraft(d) : null
+      this.lastAppliedScript = null
+    } else if (input.kind === 'script') {
+      const s = this.cb.getScriptPayload(input.targetId)
+      this.lastAppliedScript = s ? sanitizeSharedScript(s) : null
+      this.lastAppliedChar = null
+    } else {
+      this.lastAppliedChar = null
+      this.lastAppliedScript = null
+    }
+
+    this.state = {
+      active: true,
+      status: 'connecting',
+      kind: input.kind,
+      targetId: input.targetId,
+      targetName: input.targetName || (input.kind === 'script' ? 'Lorebook' : input.kind === 'watch' ? 'Watch party' : 'Character'),
+      role: 'owner',
+      code,
+      link: makeInviteLink(code),
+      relayUrl,
+      relayConfigured: true,
+      selfId: this.selfId,
+      peers: [],
+      snapshot: snap,
+      error: '',
+      discordConnected: this.discordConnected,
+      updatedAt: Date.now(),
+    }
+    this.emitState()
+    this.openWebSocket()
+    return { ok: true, state: this.getState() }
+  }
+
+  async joinSession(rawInput: string): Promise<{ ok: boolean; error?: string; state: CollabSessionState }> {
+    const code = parseInviteCode(rawInput)
+    if (!code) {
+      return { ok: false, error: "That doesn't look like a valid invite code.", state: this.getState() }
+    }
+    const relayUrl = normalizeRelayUrl(this.cb.getRelayUrl() || DEFAULT_COLLAB_RELAY_URL)
+    if (!relayUrl) {
+      return {
+        ok: false,
+        error: 'No sharing server is set yet. Add one in Settings → Sharing & Discord.',
+        state: this.getState(),
+      }
+    }
+
+    this.disconnectSocketOnly()
+    const { roomId, key } = deriveRoomCredentials(code)
+    this.roomId = roomId
+    this.roomKey = key
+    this.manualClose = false
+    this.reconnectAttempt = 0
+    this.editingField = ''
+    this.lastAppliedChar = null
+    this.lastAppliedScript = null
+
+    this.state = {
+      active: true,
+      status: 'connecting',
+      kind: null,
+      targetId: '',
+      targetName: 'Joining…',
+      role: 'guest',
+      code,
+      link: makeInviteLink(code),
+      relayUrl,
+      relayConfigured: true,
+      selfId: this.selfId,
+      peers: [],
+      snapshot: null,
+      error: '',
+      discordConnected: this.discordConnected,
+      updatedAt: Date.now(),
+    }
+    this.emitState()
+    this.openWebSocket()
+    return { ok: true, state: this.getState() }
+  }
+
+  async stopSession(closeForEveryone = true): Promise<CollabSessionState> {
+    if (this.state.active && this.roomKey && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (this.state.role === 'owner' && closeForEveryone) {
+        this.sendEncrypted('close', { t: 'close', reason: 'owner_stopped', at: Date.now() }, { close: true })
+      } else {
+        this.sendEncrypted('leave', { t: 'leave', peerId: this.selfId, at: Date.now() })
+      }
+    }
+    this.manualClose = true
+    this.disconnectSocketOnly()
+    this.roomId = ''
+    this.roomKey = null
+    this.editingField = ''
+    this.lastAppliedChar = null
+    this.lastAppliedScript = null
+    const snap = this.state.snapshot
+    this.state = {
+      ...emptyCollabState(this.cb.getRelayUrl() || DEFAULT_COLLAB_RELAY_URL, this.discordConnected),
+      selfId: this.selfId,
+      snapshot: snap,
+    }
+    this.emitState()
+    return this.getState()
+  }
+
+  async revertToSnapshot(kind?: CollabKind, targetId?: string): Promise<{ ok: boolean; error?: string; state: CollabSessionState }> {
+    const k = kind ?? this.state.kind
+    const tId = targetId ?? this.state.targetId
+    if (!k) return { ok: false, error: 'No safety copy saved yet.', state: this.getState() }
+    const rec = this.readSnapshots()[this.snapshotKey(k, tId)]
+    if (!rec) return { ok: false, error: 'No safety copy found for this item.', state: this.getState() }
+
+    if (k === 'character' && rec.characterDraft) {
+      const clean = sanitizeSharedCharacterDraft({ ...rec.characterDraft, updatedAt: Date.now() })
+      this.lastAppliedChar = clean
+      this.cb.applyCharacterDraft(tId, clean)
+      if (this.state.active && this.state.kind === 'character') {
+        this.pushCharacterPatch(clean)
+      }
+      return { ok: true, state: this.getState() }
+    }
+    if (k === 'script' && rec.script) {
+      const clean = sanitizeSharedScript({ ...rec.script, updatedAt: new Date().toISOString() })
+      this.lastAppliedScript = clean
+      this.cb.applyScriptPayload(tId, clean)
+      if (this.state.active && this.state.kind === 'script') {
+        this.pushScriptPatch(clean)
+      }
+      return { ok: true, state: this.getState() }
+    }
+    return { ok: false, error: 'Safety copy is empty.', state: this.getState() }
+  }
+
+  setEditingField(field: string) {
+    const next = String(field || '').slice(0, 60)
+    if (next === this.editingField) return
+    this.editingField = next
+    if (!this.state.active || !this.roomKey || !this.ws || this.ws.readyState !== WebSocket.OPEN) return
+    const prof = this.cb.getProfile()
+    this.sendEncrypted('presence', {
+      t: 'presence',
+      peerId: this.selfId,
+      name: prof.name,
+      avatar: prof.avatar,
+      role: this.state.role || 'guest',
+      editingField: this.editingField,
+      at: Date.now(),
+    })
+  }
+
+  pushCharacterPatch(draft: OrbitCharacterDraft) {
+    if (!this.state.active || this.state.kind !== 'character' || !this.roomKey) return
+    const clean = sanitizeSharedCharacterDraft(draft)
+    const guarded = this.lastAppliedChar && this.state.role === 'guest'
+      ? enforceCharacterOwnerLocks(this.lastAppliedChar, clean, 'guest')
+      : clean
+    this.lastAppliedChar = guarded
+    if (guarded.name.trim() && guarded.name !== this.state.targetName) {
+      this.state.targetName = guarded.name.trim()
+      this.syncDiscordPresence()
+    }
+    const payload: CollabPatchMessage = {
+      type: 'character',
+      draft: guarded,
+      targetId: this.state.targetId,
+      at: Date.now(),
+    }
+    const msgKind = this.state.role === 'owner' ? 'snapshot' : 'patch'
+    const msg: CollabInnerMessage =
+      msgKind === 'snapshot'
+        ? { t: 'snapshot', kind: 'character', targetId: this.state.targetId, targetName: this.state.targetName, role: 'owner', payload, at: Date.now() }
+        : { t: 'patch', role: 'guest', payload, at: Date.now() }
+    this.sendEncrypted(msgKind, msg)
+  }
+
+  pushScriptPatch(script: CollabSharedScriptPayload) {
+    if (!this.state.active || this.state.kind !== 'script' || !this.roomKey) return
+    const clean = sanitizeSharedScript(script)
+    const guarded = this.lastAppliedScript && this.state.role === 'guest'
+      ? enforceScriptOwnerLocks(this.lastAppliedScript, clean, 'guest')
+      : clean
+    this.lastAppliedScript = guarded
+    if (guarded.name.trim() && guarded.name !== this.state.targetName) {
+      this.state.targetName = guarded.name.trim()
+      this.syncDiscordPresence()
+    }
+    const payload: CollabPatchMessage = {
+      type: 'script',
+      script: guarded,
+      targetId: this.state.targetId,
+      at: Date.now(),
+    }
+    const msgKind = this.state.role === 'owner' ? 'snapshot' : 'patch'
+    const msg: CollabInnerMessage =
+      msgKind === 'snapshot'
+        ? { t: 'snapshot', kind: 'script', targetId: this.state.targetId, targetName: this.state.targetName, role: 'owner', payload, at: Date.now() }
+        : { t: 'patch', role: 'guest', payload, at: Date.now() }
+    this.sendEncrypted(msgKind, msg)
+  }
+
+  pushWatchState(watch: CollabWatchState) {
+    if (!this.state.active || this.state.kind !== 'watch' || !this.roomKey) return
+    const clean = sanitizeSharedWatchState(watch)
+    if (clean.animeTitle.trim()) {
+      const label = clean.epNo ? `${clean.animeTitle.trim()} · Ep ${clean.epNo}` : clean.animeTitle.trim()
+      if (label !== this.state.targetName) {
+        this.state.targetName = label
+        this.syncDiscordPresence()
+      }
+    }
+    const payload: CollabPatchMessage = {
+      type: 'watch',
+      watch: clean,
+      targetId: clean.animeId || this.state.targetId,
+      at: Date.now(),
+    }
+    const msgKind = this.state.role === 'owner' ? 'snapshot' : 'patch'
+    const msg: CollabInnerMessage =
+      msgKind === 'snapshot'
+        ? { t: 'snapshot', kind: 'watch', targetId: payload.targetId, targetName: this.state.targetName, role: 'owner', payload, at: Date.now() }
+        : { t: 'patch', role: 'guest', payload, at: Date.now() }
+    this.sendEncrypted(msgKind, msg)
+  }
+
+  private openWebSocket() {
+    if (this.manualClose || !this.roomId || !this.roomKey) return
+    const relayUrl = normalizeRelayUrl(this.cb.getRelayUrl() || DEFAULT_COLLAB_RELAY_URL)
+    if (!relayUrl) {
+      this.state.status = 'error'
+      this.state.error = 'No sharing server is set yet.'
+      this.emitState()
+      return
+    }
+    const endpoint = `${relayUrl}/ws?room=${encodeURIComponent(this.roomId)}`
+    let sock: WebSocket
+    try {
+      sock = new WebSocket(endpoint)
+    } catch (e) {
+      this.state.status = 'error'
+      this.state.error = e instanceof Error ? e.message : 'Could not connect to sharing server.'
+      this.emitState()
+      this.scheduleReconnect()
+      return
+    }
+    this.ws = sock
+
+    sock.addEventListener('open', () => {
+      if (this.ws !== sock) return
+      this.reconnectAttempt = 0
+      this.state.status = 'connected'
+      this.state.error = ''
+      this.emitState()
+      this.startTimers()
+      this.sendHelloAndInitialSnapshot()
+    })
+
+    sock.addEventListener('message', (evt) => {
+      if (this.ws !== sock) return
+      const raw = typeof evt.data === 'string' ? evt.data : ''
+      if (!raw) return
+      this.handleRelayMessage(raw)
+    })
+
+    sock.addEventListener('close', (evt) => {
+      if (this.ws !== sock) return
+      this.stopTimers()
+      this.ws = null
+      if (this.manualClose) return
+      if (evt.code === 1000 && evt.reason === 'Room closed by owner') {
+        this.state.status = 'closed'
+        this.state.active = false
+        this.state.error = 'The host stopped sharing this room.'
+        this.emitState()
+        return
+      }
+      this.state.status = 'reconnecting'
+      this.emitState()
+      this.scheduleReconnect()
+    })
+
+    sock.addEventListener('error', () => {
+      if (this.ws !== sock) return
+      if (this.state.status === 'connecting') {
+        this.state.error = 'Could not reach the sharing server. Retrying…'
+        this.emitState()
+      }
+    })
+  }
+
+  private sendHelloAndInitialSnapshot() {
+    const prof = this.cb.getProfile()
+    const peer: CollabPeer = {
+      id: this.selfId,
+      name: prof.name,
+      avatar: prof.avatar,
+      role: this.state.role || 'guest',
+      editingField: this.editingField,
+      lastSeen: Date.now(),
+    }
+    this.sendEncrypted('hello', {
+      t: 'hello',
+      peer,
+      kind: this.state.kind || 'character',
+      targetId: this.state.targetId,
+      targetName: this.state.targetName,
+    })
+
+    if (this.state.role === 'owner' && this.state.kind) {
+      if (this.state.kind === 'character') {
+        const draft = this.cb.getCharacterDraft(this.state.targetId)
+        if (draft) {
+          this.pushCharacterPatch(draft)
+        }
+      } else if (this.state.kind === 'script') {
+        const script = this.cb.getScriptPayload(this.state.targetId)
+        if (script) {
+          this.pushScriptPatch(script)
+        }
+      } else if (this.state.kind === 'watch') {
+        const watch = this.cb.getWatchState?.(this.state.targetId)
+        if (watch) {
+          this.pushWatchState(watch)
+        }
+      }
+    }
+  }
+
+  private sendEncrypted(kind: string, msg: CollabInnerMessage, extra?: { close?: boolean }) {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.roomKey) return
+    try {
+      const box = sealPayload(this.roomKey, msg, this.roomId)
+      this.ws.send(JSON.stringify({
+        t: 'env',
+        sender: this.selfId,
+        kind,
+        data: JSON.stringify(box),
+        ...(extra?.close ? { close: true } : {}),
+      }))
+    } catch {}
+  }
+
+  private handleRelayMessage(raw: string) {
+    let parsed: { t?: string; env?: CollabWireEnvelope }
+    try {
+      parsed = JSON.parse(raw)
+    } catch {
+      return
+    }
+    if (parsed.t === 'pong' || parsed.t !== 'env' || !parsed.env || !this.roomKey) return
+    const env = parsed.env
+    if (env.sender === this.selfId) return
+
+    let box: unknown
+    try {
+      box = JSON.parse(env.data)
+    } catch {
+      return
+    }
+    let inner: CollabInnerMessage
+    try {
+      inner = openPayload<CollabInnerMessage>(this.roomKey, box, this.roomId)
+    } catch {
+      // Wrong key or tampered packet — silently drop.
+      return
+    }
+
+    this.handleInnerMessage(env.sender, inner)
+  }
+
+  private upsertPeer(peer: CollabPeer) {
+    if (!peer.id || peer.id === this.selfId) return
+    const next = this.state.peers.filter((p) => p.id !== peer.id)
+    next.push({
+      id: peer.id.slice(0, 64),
+      name: (peer.name || 'Friend').slice(0, 48),
+      avatar: typeof peer.avatar === 'string' && (peer.avatar.startsWith('http') || peer.avatar.startsWith('data:image/'))
+        ? peer.avatar
+        : '',
+      role: peer.role === 'owner' ? 'owner' : 'guest',
+      editingField: String(peer.editingField || '').slice(0, 60),
+      lastSeen: Date.now(),
+    })
+    this.state.peers = next
+  }
+
+  private handleInnerMessage(senderId: string, msg: CollabInnerMessage) {
+    if (msg.t === 'hello') {
+      this.upsertPeer({ ...msg.peer, id: msg.peer?.id || senderId })
+      // Owner replies with fresh snapshot so late-joining guests always stay in sync.
+      if (this.state.role === 'owner' && this.state.kind) {
+        if (this.state.kind === 'character') {
+          const d = this.cb.getCharacterDraft(this.state.targetId)
+          if (d) this.pushCharacterPatch(d)
+        } else if (this.state.kind === 'script') {
+          const s = this.cb.getScriptPayload(this.state.targetId)
+          if (s) this.pushScriptPatch(s)
+        } else if (this.state.kind === 'watch') {
+          const w = this.cb.getWatchState?.(this.state.targetId)
+          if (w) this.pushWatchState(w)
+        }
+      }
+      this.emitState()
+      return
+    }
+
+    if (msg.t === 'presence') {
+      this.upsertPeer({
+        id: msg.peerId || senderId,
+        name: msg.name,
+        avatar: msg.avatar,
+        role: msg.role,
+        editingField: msg.editingField,
+        lastSeen: Date.now(),
+      })
+      this.emitState()
+      return
+    }
+
+    if (msg.t === 'leave') {
+      this.state.peers = this.state.peers.filter((p) => p.id !== (msg.peerId || senderId))
+      this.emitState()
+      return
+    }
+
+    if (msg.t === 'close') {
+      this.manualClose = true
+      this.disconnectSocketOnly()
+      this.state.active = false
+      this.state.status = 'closed'
+      this.state.error = 'The host stopped sharing this room.'
+      this.emitState()
+      return
+    }
+
+    if (msg.t === 'snapshot' || msg.t === 'patch') {
+      const payload = msg.payload
+      if (!payload) return
+      const senderRole: CollabRole = msg.t === 'snapshot' ? 'owner' : (msg.role === 'owner' ? 'owner' : 'guest')
+
+      if (payload.type === 'character') {
+        const wasUnbound = this.state.kind === null
+        const targetId = this.state.role === 'guest' ? 'collab-draft' : (this.state.targetId || payload.targetId)
+        if (wasUnbound) {
+          this.state.kind = 'character'
+          this.state.targetId = targetId
+          this.state.snapshot = this.saveBeforeSharingSnapshot('character', targetId, 'Before joining')
+        }
+        const incoming = sanitizeSharedCharacterDraft(payload.draft)
+        const applied = this.lastAppliedChar
+          ? enforceCharacterOwnerLocks(this.lastAppliedChar, incoming, senderRole)
+          : incoming
+        this.lastAppliedChar = applied
+        if (applied.name.trim()) this.state.targetName = applied.name.trim()
+        this.cb.applyCharacterDraft(targetId, applied)
+        if (wasUnbound) {
+          this.cb.onRemoteJoinedTarget({ kind: 'character', targetId, targetName: this.state.targetName })
+        }
+        // If a guest tried a locked change (rating or greeting delete), owner broadcasts the authoritative state back.
+        if (
+          this.state.role === 'owner' &&
+          (applied.is_nsfw !== incoming.is_nsfw || applied.first_messages.length !== incoming.first_messages.length)
+        ) {
+          this.pushCharacterPatch(applied)
+        }
+        this.emitState()
+        return
+      }
+
+      if (payload.type === 'script') {
+        const wasUnbound = this.state.kind === null
+        const targetId = this.state.targetId || payload.targetId || payload.script.id
+        if (wasUnbound) {
+          this.state.kind = 'script'
+          this.state.targetId = targetId
+          this.state.snapshot = this.saveBeforeSharingSnapshot('script', targetId, 'Before joining')
+        }
+        const incoming = sanitizeSharedScript(payload.script)
+        const applied = this.lastAppliedScript
+          ? enforceScriptOwnerLocks(this.lastAppliedScript, incoming, senderRole)
+          : incoming
+        this.lastAppliedScript = applied
+        if (applied.name.trim()) this.state.targetName = applied.name.trim()
+        this.cb.applyScriptPayload(targetId, applied)
+        if (wasUnbound) {
+          this.cb.onRemoteJoinedTarget({ kind: 'script', targetId, targetName: this.state.targetName })
+        }
+        if (
+          this.state.role === 'owner' &&
+          applied.kind === 'lorebook' &&
+          Array.isArray(applied.entries) &&
+          Array.isArray(incoming.entries) &&
+          applied.entries.length !== incoming.entries.length
+        ) {
+          this.pushScriptPatch(applied)
+        }
+        this.emitState()
+        return
+      }
+
+      if (payload.type === 'watch') {
+        const wasUnbound = this.state.kind === null
+        const clean = sanitizeSharedWatchState(payload.watch)
+        const targetId = clean.animeId || this.state.targetId || payload.targetId
+        if (wasUnbound) {
+          this.state.kind = 'watch'
+          this.state.targetId = targetId
+        }
+        if (clean.animeTitle.trim()) {
+          this.state.targetName = clean.epNo ? `${clean.animeTitle.trim()} · Ep ${clean.epNo}` : clean.animeTitle.trim()
+        }
+        this.cb.applyWatchState?.(targetId, clean)
+        if (wasUnbound) {
+          this.cb.onRemoteJoinedTarget({ kind: 'watch', targetId, targetName: this.state.targetName })
+        }
+        this.emitState()
+      }
+    }
+  }
+
+  private startTimers() {
+    this.stopTimers()
+    this.heartbeatTimer = setInterval(() => {
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        try { this.ws.send(JSON.stringify({ t: 'ping' })) } catch {}
+        const prof = this.cb.getProfile()
+        this.sendEncrypted('presence', {
+          t: 'presence',
+          peerId: this.selfId,
+          name: prof.name,
+          avatar: prof.avatar,
+          role: this.state.role || 'guest',
+          editingField: this.editingField,
+          at: Date.now(),
+        })
+      }
+    }, HEARTBEAT_MS)
+    this.pruneTimer = setInterval(() => {
+      const cutoff = Date.now() - PEER_STALE_MS
+      const kept = this.state.peers.filter((p) => p.lastSeen >= cutoff)
+      if (kept.length !== this.state.peers.length) {
+        this.state.peers = kept
+        this.emitState()
+      }
+    }, 10_000)
+  }
+
+  private stopTimers() {
+    if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null }
+    if (this.pruneTimer) { clearInterval(this.pruneTimer); this.pruneTimer = null }
+  }
+
+  private scheduleReconnect() {
+    if (this.reconnectTimer || this.manualClose) return
+    const delay = Math.min(MAX_RECONNECT_DELAY_MS, 1000 * Math.pow(2, this.reconnectAttempt))
+    this.reconnectAttempt += 1
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null
+      this.openWebSocket()
+    }, delay)
+  }
+
+  private disconnectSocketOnly() {
+    this.stopTimers()
+    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null }
+    if (this.ws) {
+      const old = this.ws
+      this.ws = null
+      try { old.close(1000, 'closing') } catch {}
+    }
+  }
+
+  dispose() {
+    this.manualClose = true
+    this.disconnectSocketOnly()
+  }
+}

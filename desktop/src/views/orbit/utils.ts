@@ -56,6 +56,84 @@ function resolveOrbitMediaUrl(url: string): string {
   return clean
 }
 
+function sanitizeInlineStyle(raw: string): string {
+  return String(raw ?? '')
+    .replace(/expression\s*\(/gi, 'invalid(')
+    .replace(/javascript\s*:/gi, 'invalid:')
+    .replace(/vbscript\s*:/gi, 'invalid:')
+    .replace(/-moz-binding\s*:/gi, 'invalid:')
+    .replace(/behavior\s*:/gi, 'invalid:')
+    .replace(/url\s*\([^)]*\)/gi, 'none')
+    .replace(/[<>"]/g, '')
+    .trim()
+}
+
+/**
+ * Neutralizes CPU-heavy repeating SVG <feTurbulence> noise layers inside inline url(...)
+ * tokens while preserving gradients, ritual circle SVGs, and multi-layer background indices.
+ */
+function stripHeavyNoiseSvgLayers(html: string): string {
+  const lower = html.toLowerCase()
+  if (!lower.includes('feturbulence')) return html
+  let out = ''
+  let i = 0
+  while (i < html.length) {
+    const idx = lower.indexOf('url(', i)
+    if (idx === -1) {
+      out += html.slice(i)
+      break
+    }
+    out += html.slice(i, idx)
+    let j = idx + 4
+    while (j < html.length && /\s/.test(html[j])) j++
+    let end = -1
+    if (html[j] === "'" || html[j] === '"') {
+      const q = html[j]
+      let closeQ = j + 1
+      while (closeQ < html.length) {
+        if (html[closeQ] === q && html[closeQ - 1] !== '\\') {
+          let after = closeQ + 1
+          while (after < html.length && /\s/.test(html[after])) after++
+          if (html[after] === ')') {
+            end = after + 1
+            break
+          }
+        }
+        closeQ++
+      }
+    } else if (lower.startsWith('&quot;', j)) {
+      const closeEnt = lower.indexOf('&quot;', j + 6)
+      if (closeEnt !== -1) {
+        let after = closeEnt + 6
+        while (after < html.length && /\s/.test(html[after])) after++
+        if (html[after] === ')') end = after + 1
+      }
+    } else {
+      let depth = 1
+      let k = j
+      while (k < html.length && depth > 0) {
+        if (html[k] === '(') depth++
+        else if (html[k] === ')') depth--
+        k++
+      }
+      if (depth === 0) end = k
+    }
+    if (end === -1) {
+      out += html.slice(idx, idx + 4)
+      i = idx + 4
+      continue
+    }
+    const token = html.slice(idx, end)
+    if (/data:image\/svg\+xml/i.test(token) && /feTurbulence/i.test(token)) {
+      out += 'none'
+    } else {
+      out += token
+    }
+    i = end
+  }
+  return out
+}
+
 export function renderOrbitRichHtml(raw?: string | null): string {
   if (!raw) return ''
   let text = String(raw)
@@ -82,24 +160,34 @@ export function renderOrbitRichHtml(raw?: string | null): string {
     .replace(/\son\w+\s*=\s*[^>\s]+/gi, '')
     .replace(/javascript:/gi, '')
 
+  // Drop full-area SVG feTurbulence procedural noise layers that kill scroll framerate in Chromium
+  text = stripHeavyNoiseSvgLayers(text)
+
   text = text.replace(/```[\w]*\n?([\s\S]*?)```/g, (_, code) => saveToken(`<pre class="orbit-rich-code"><code>${escapeHtml(code)}</code></pre>`))
   text = text.replace(/`([^`\n]+)`/g, (_, code) => saveToken(`<code>${escapeHtml(code)}</code>`))
 
-  // Normalize HTML <img> tags safely
+  // Normalize HTML <img> tags safely (preserving sanitized inline style for borders/radius/sizing)
   text = text.replace(/<img\s+([^>]*?)>/gi, (_, attrs) => {
-    const srcMatch = attrs.match(/src=["']([^"']+)["']/i)
-    const src = srcMatch ? resolveOrbitMediaUrl(srcMatch[1]) : ''
+    const srcMatch = attrs.match(/\bsrc=(["'])([\s\S]*?)\1/i)
+    const src = srcMatch ? resolveOrbitMediaUrl(srcMatch[2]) : ''
     if (!src) return ''
-    const altMatch = attrs.match(/alt=["']([^"']*)["']/i)
-    const alt = escapeHtml(altMatch ? altMatch[1] : '')
-    return saveToken(`<img src="${escapeHtml(src)}" alt="${alt}" loading="lazy" />`)
+    const altMatch = attrs.match(/\balt=(["'])([\s\S]*?)\1/i)
+    const alt = escapeHtml(altMatch ? altMatch[2] : '')
+    const styleMatch = attrs.match(/\bstyle=(["'])([\s\S]*?)\1/i)
+    const style = styleMatch ? sanitizeInlineStyle(styleMatch[2]) : ''
+    const styleAttr = style ? ` style="${escapeHtml(style)}"` : ''
+    return saveToken(`<img src="${escapeHtml(src)}" alt="${alt}"${styleAttr} loading="lazy" />`)
   })
 
-  // Normalize HTML <a> tags safely
-  text = text.replace(/<a\s+([^>]*?)href=["']([^"']+)["']([^>]*?)>([\s\S]*?)<\/a>/gi, (_, _before, href, _after, body) => {
-    const cleanHref = String(href || '').trim()
+  // Normalize HTML <a> tags safely (preserving sanitized inline style for styled CTA buttons)
+  text = text.replace(/<a\s+([^>]*?)>([\s\S]*?)<\/a>/gi, (_, attrs, body) => {
+    const hrefMatch = attrs.match(/\bhref=(["'])([\s\S]*?)\1/i)
+    const cleanHref = hrefMatch ? String(hrefMatch[2] || '').trim() : ''
     if (!/^https?:\/\//i.test(cleanHref)) return body
-    return saveToken(`<a href="${escapeHtml(cleanHref)}" target="_blank" rel="noopener noreferrer">${body}</a>`)
+    const styleMatch = attrs.match(/\bstyle=(["'])([\s\S]*?)\1/i)
+    const style = styleMatch ? sanitizeInlineStyle(styleMatch[2]) : ''
+    const styleAttr = style ? ` style="${escapeHtml(style)}"` : ''
+    return saveToken(`<a href="${escapeHtml(cleanHref)}"${styleAttr} target="_blank" rel="noopener noreferrer">${body}</a>`)
   })
 
   const hasBlockHtml = /<(?:article|section|div|p|details|summary|table|ul|ol|h[1-6]|header|footer|aside|blockquote)\b/i.test(text)
@@ -169,6 +257,54 @@ export function renderOrbitRichHtml(raw?: string | null): string {
   }
 
   return text.replace(/\uE000OTOK\d+E\uE001/g, '').trim()
+}
+
+export function buildStandaloneBioHtml(title: string, richHtml: string): string {
+  const safeTitle = escapeHtml((title || 'Character Bio').trim() || 'Character Bio')
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${safeTitle} — Bio</title>
+<style>
+  *,*::before,*::after{box-sizing:border-box}
+  html,body{margin:0;padding:0;background:#0a0a0b;color:#f4f4f5;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;line-height:1.65}
+  .bio-wrap{max-width:860px;margin:28px auto;padding:20px;border-radius:12px;background:#111113;border:1px solid rgba(255,255,255,.08)}
+  .bio-wrap img{display:block;max-width:100%;height:auto}
+  .bio-wrap a{color:inherit}
+  @keyframes loading{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+  @keyframes custom-light-off{0%{opacity:1}100%{opacity:0}}
+  @keyframes custom-flicker{0%,19%,21%,23%,25%,54%,56%,100%{opacity:1}20%,24%,55%{opacity:.2}}
+  @keyframes blink{0%,49%{opacity:1}50%,100%{opacity:0}}
+  @keyframes stopgenerate{0%,100%{opacity:1}50%{opacity:.2}}
+  @keyframes sonner-spin{0%{opacity:1}100%{opacity:.15}}
+  @keyframes sonner-fade-in{0%{opacity:0;transform:scale(.8)}100%{opacity:1;transform:scale(1)}}
+  @keyframes sonner-fade-out{0%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(.8)}}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+  @keyframes _pulse_ubrhm_65{0%,100%{opacity:1}50%{opacity:.5}}
+  @keyframes _fadeIn_uv3v7_1{from{opacity:0}to{opacity:1}}
+  @keyframes _iosShimmer_ajdre_1{0%{background-position:-200% 0}100%{background-position:200% 0}}
+  @keyframes dot{0%,100%{opacity:.25;transform:translateY(0)}50%{opacity:1;transform:translateY(-2px)}}
+  @keyframes jump{0%,100%{transform:translateY(0)}50%{transform:translateY(-6px)}}
+  @keyframes shine{0%{background-position:-200% center}100%{background-position:200% center}}
+  @keyframes glowing{0%,100%{opacity:.65}50%{opacity:1}}
+  @keyframes glowinglogo{0%,100%{opacity:.7}50%{opacity:1}}
+  @keyframes bdFlow{0%{background-position:0% 50%}100%{background-position:200% 50%}}
+  @keyframes plus-shiny-username{0%{background-position:0% 50%}100%{background-position:200% 50%}}
+  @keyframes stella-portrait-fade{from{opacity:0}to{opacity:1}}
+  @keyframes warnFlicker{0%,18%,22%,62%,64%,70%,100%{opacity:1}20%,63%,68%{opacity:.35}}
+  @keyframes warnLag{0%,92%,100%{transform:translateX(0)}93%{transform:translateX(-2px)}95%{transform:translateX(2px)}97%{transform:translateX(-1px)}}
+  @keyframes warnSplit{0%,90%,100%{transform:translate(0,0);opacity:1}92%{transform:translate(2px,-1px);opacity:.75}94%{transform:translate(-2px,1px);opacity:.9}}
+</style>
+</head>
+<body>
+<div class="bio-wrap">
+${richHtml}
+</div>
+</body>
+</html>
+`
 }
 
 export function compactCount(n?: number | null): string {

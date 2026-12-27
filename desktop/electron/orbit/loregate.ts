@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { net } from 'electron'
 
@@ -512,29 +513,134 @@ export async function resolveHiAnimeStream(params: {
 let mediaServer: Server | null = null
 let mediaPort = 0
 
-const LOREGATE_CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-  'Access-Control-Allow-Headers': '*',
-  'Access-Control-Allow-Private-Network': 'true',
-  'Cross-Origin-Resource-Policy': 'cross-origin',
+const MAX_SEG_BYTES = 32 * 1024 * 1024
+const MAX_FFMPEG_STREAMS = 2
+let activeFfmpegStreams = 0
+
+function isAllowedLocalOrigin(origin?: string): boolean {
+  if (!origin) return true
+  if (origin === 'null' || origin.startsWith('file://')) return true
+  try {
+    const u = new URL(origin)
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]'
+  } catch {
+    return false
+  }
+}
+
+function safeHeaderVal(raw: string): string {
+  return String(raw || '').replace(/[\r\n\0]+/g, ' ').trim()
+}
+
+function isSafePublicMediaUrl(raw: string): boolean {
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return false
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (!host) return false
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^(fc|fd|fe80)/i.test(host)
+  ) {
+    return false
+  }
+  return true
+}
+
+function corsHeadersFor(origin?: string): Record<string, string> {
+  const allow = origin && isAllowedLocalOrigin(origin) ? origin : 'http://127.0.0.1'
+  return {
+    'Access-Control-Allow-Origin': allow,
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': 'Range, Content-Type',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+    Vary: 'Origin',
+  }
+}
+
+export function closeLoregateMediaServer() {
+  if (mediaServer) {
+    try {
+      mediaServer.close()
+    } catch {}
+    mediaServer = null
+    mediaPort = 0
+  }
+}
+
+export function downloadLoregateEpisode(
+  opts: { url: string; referer?: string; filename: string },
+  cwd: string,
+  onEvent: (kind: 'out' | 'err' | 'exit', text: string, code?: number | null) => void,
+): { ok: boolean; error?: string; filePath?: string } {
+  const targetUrl = String(opts?.url || '').trim()
+  if (!isSafePublicMediaUrl(targetUrl)) {
+    return { ok: false, error: 'Refusing invalid or private download URL.' }
+  }
+  const safeBase = basename(String(opts?.filename || 'episode.mp4')).replace(/[^a-zA-Z0-9._-]+/g, '_') || 'episode.mp4'
+  const outName = safeBase.endsWith('.mp4') ? safeBase : `${safeBase}.mp4`
+  const outPath = join(cwd, outName)
+  const cleanRef = safeHeaderVal(opts?.referer || `${HIANIME_BASE}/`)
+  const hdrs = `Referer: ${cleanRef}\r\nUser-Agent: ${USER_AGENT}\r\n`
+  const ffArgs = [
+    '-y',
+    '-headers', hdrs,
+    '-i', targetUrl,
+    '-c', 'copy',
+    '-bsf:a', 'aac_adtstoasc',
+    outPath,
+  ]
+  const child = spawn('ffmpeg', ffArgs, { shell: false, cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+  child.stdout?.on('data', (chunk) => onEvent('out', String(chunk)))
+  child.stderr?.on('data', (chunk) => onEvent('err', String(chunk)))
+  child.on('error', (err) => {
+    const msg = (err as NodeJS.ErrnoException)?.code === 'ENOENT'
+      ? 'ffmpeg is not installed on this system (required for episode downloads).'
+      : `Download failed: ${err.message}`
+    onEvent('err', msg)
+    onEvent('exit', '', 1)
+  })
+  child.on('close', (code) => {
+    onEvent('exit', '', code ?? 0)
+  })
+  return { ok: true, filePath: outPath }
 }
 
 export async function ensureLoregateMediaServer(): Promise<number> {
   if (mediaServer && mediaPort > 0) return mediaPort
   mediaServer = createServer(async (req, res) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined
+    const cors = corsHeadersFor(origin)
     try {
+      if (!isAllowedLocalOrigin(origin)) {
+        res.writeHead(403)
+        res.end('Forbidden origin')
+        return
+      }
       if (req.method === 'OPTIONS') {
-        res.writeHead(204, LOREGATE_CORS_HEADERS)
+        res.writeHead(204, cors)
         res.end()
         return
       }
       const u = new URL(req.url || '/', 'http://127.0.0.1')
       const targetUrl = u.searchParams.get('url') || ''
-      const ref = u.searchParams.get('ref') || HIANIME_BASE + '/'
-      if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
-        res.writeHead(400, LOREGATE_CORS_HEADERS)
-        res.end('Bad URL')
+      const ref = safeHeaderVal(u.searchParams.get('ref') || `${HIANIME_BASE}/`)
+      if (!targetUrl || !isSafePublicMediaUrl(targetUrl)) {
+        res.writeHead(400, cors)
+        res.end('Bad or disallowed URL')
         return
       }
 
@@ -566,7 +672,7 @@ export async function ensureLoregateMediaServer(): Promise<number> {
           })
           .join('\n')
         res.writeHead(200, {
-          ...LOREGATE_CORS_HEADERS,
+          ...cors,
           'Content-Type': 'application/vnd.apple.mpegurl',
           'Cache-Control': 'no-store',
         })
@@ -580,13 +686,24 @@ export async function ensureLoregateMediaServer(): Promise<number> {
           signal: AbortSignal.timeout(20_000),
         })
         if (!upstream.ok) {
-          res.writeHead(upstream.status, LOREGATE_CORS_HEADERS)
+          res.writeHead(upstream.status, cors)
           res.end()
           return
         }
+        const cl = Number(upstream.headers.get('content-length') || 0)
+        if (cl > MAX_SEG_BYTES) {
+          res.writeHead(413, cors)
+          res.end('Segment too large')
+          return
+        }
         const buf = Buffer.from(await upstream.arrayBuffer())
+        if (buf.length > MAX_SEG_BYTES) {
+          res.writeHead(413, cors)
+          res.end('Segment too large')
+          return
+        }
         res.writeHead(200, {
-          ...LOREGATE_CORS_HEADERS,
+          ...cors,
           'Content-Type': 'video/mp2t',
           'Content-Length': String(buf.length),
           'Cache-Control': 'public, max-age=300',
@@ -603,12 +720,12 @@ export async function ensureLoregateMediaServer(): Promise<number> {
           signal: AbortSignal.timeout(30_000),
         })
         if (!upstream.ok && upstream.status !== 206) {
-          res.writeHead(upstream.status, LOREGATE_CORS_HEADERS)
+          res.writeHead(upstream.status, cors)
           res.end()
           return
         }
         const outHeaders: Record<string, string> = {
-          ...LOREGATE_CORS_HEADERS,
+          ...cors,
           'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
           'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
           'Cache-Control': 'no-store',
@@ -637,7 +754,7 @@ export async function ensureLoregateMediaServer(): Promise<number> {
           vtt = 'WEBVTT\n\n' + vtt.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')
         }
         res.writeHead(200, {
-          ...LOREGATE_CORS_HEADERS,
+          ...cors,
           'Content-Type': 'text/vtt; charset=utf-8',
         })
         res.end(vtt)
@@ -645,81 +762,70 @@ export async function ensureLoregateMediaServer(): Promise<number> {
       }
 
       if (u.pathname === '/loregate/stream') {
+        if (activeFfmpegStreams >= MAX_FFMPEG_STREAMS) {
+          res.writeHead(429, cors)
+          res.end('Too many active streams')
+          return
+        }
         const format = (u.searchParams.get('format') || 'mp4').toLowerCase()
         const hdrs = `Referer: ${ref}\r\nUser-Agent: ${USER_AGENT}\r\n`
         const ffArgs =
           format === 'webm'
             ? [
-                '-loglevel',
-                'error',
-                '-allowed_extensions',
-                'ALL',
-                '-headers',
-                hdrs,
-                '-i',
-                targetUrl,
-                '-c:v',
-                'libvpx',
-                '-deadline',
-                'realtime',
-                '-cpu-used',
-                '8',
-                '-b:v',
-                '2M',
-                '-c:a',
-                'libopus',
-                '-f',
-                'webm',
+                '-loglevel', 'error',
+                '-headers', hdrs,
+                '-i', targetUrl,
+                '-c:v', 'libvpx',
+                '-deadline', 'realtime',
+                '-cpu-used', '8',
+                '-b:v', '2M',
+                '-c:a', 'libopus',
+                '-f', 'webm',
                 'pipe:1',
               ]
             : [
-                '-loglevel',
-                'error',
-                '-allowed_extensions',
-                'ALL',
-                '-headers',
-                hdrs,
-                '-i',
-                targetUrl,
-                '-c',
-                'copy',
-                '-bsf:a',
-                'aac_adtstoasc',
-                '-f',
-                'mp4',
-                '-movflags',
-                'frag_keyframe+empty_moov+default_base_moof',
+                '-loglevel', 'error',
+                '-headers', hdrs,
+                '-i', targetUrl,
+                '-c', 'copy',
+                '-bsf:a', 'aac_adtstoasc',
+                '-f', 'mp4',
+                '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
                 'pipe:1',
               ]
-        const ff = spawn('ffmpeg', ffArgs, { stdio: ['ignore', 'pipe', 'pipe'] })
-
+        activeFfmpegStreams += 1
+        const ff = spawn('ffmpeg', ffArgs, { shell: false, stdio: ['ignore', 'pipe', 'pipe'] })
+        ff.stderr?.resume()
+        let released = false
+        const release = () => {
+          if (released) return
+          released = true
+          activeFfmpegStreams = Math.max(0, activeFfmpegStreams - 1)
+          if (!ff.killed) {
+            try { ff.kill('SIGKILL') } catch {}
+          }
+        }
         res.writeHead(200, {
-          ...LOREGATE_CORS_HEADERS,
+          ...cors,
           'Content-Type': format === 'webm' ? 'video/webm' : 'video/mp4',
           'Cache-Control': 'no-store',
         })
-
         ff.stdout.pipe(res)
-        const cleanup = () => {
-          if (!ff.killed) {
-            try {
-              ff.kill('SIGKILL')
-            } catch {}
-          }
-        }
-        req.on('close', cleanup)
-        res.on('close', cleanup)
+        req.on('close', release)
+        res.on('close', release)
+        ff.on('exit', release)
         ff.on('error', () => {
-          if (!res.headersSent) res.writeHead(500)
+          release()
+          if (!res.headersSent) res.writeHead(503, cors)
           res.end()
         })
         return
       }
 
-      res.writeHead(404)
+      res.writeHead(404, cors)
       res.end('Not found')
     } catch (e) {
-      if (!res.headersSent) res.writeHead(502)
+      if (!res.headersSent) res.writeHead(502, cors)
       res.end(e instanceof Error ? e.message : 'Proxy error')
     }
   })
@@ -1176,24 +1282,40 @@ const MEDIA_CARD_FIELDS = `
 `
 
 async function queryAniList(query: string, variables: Record<string, unknown> = {}): Promise<any> {
-  const res = await netFetch(ANILIST_ENDPOINT, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      'User-Agent': USER_AGENT,
-    },
-    body: JSON.stringify({ query, variables }),
-    signal: AbortSignal.timeout(14_000),
-  })
-  if (!res.ok) {
-    throw new Error(`AniList HTTP ${res.status}`)
+  let lastErr: unknown = null
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await netFetch(ANILIST_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'User-Agent': USER_AGENT,
+        },
+        body: JSON.stringify({ query, variables }),
+        signal: AbortSignal.timeout(18_000),
+      })
+      if (!res.ok) {
+        if ((res.status >= 500 || res.status === 429) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 600))
+          continue
+        }
+        throw new Error(`AniList HTTP ${res.status}`)
+      }
+      const j = (await res.json()) as { data?: any; errors?: { message?: string }[] }
+      if (j.errors?.length && !j.data) {
+        throw new Error(j.errors[0]?.message || 'AniList query failed')
+      }
+      return j.data
+    } catch (e) {
+      lastErr = e
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 600))
+        continue
+      }
+    }
   }
-  const j = (await res.json()) as { data?: any; errors?: { message?: string }[] }
-  if (j.errors?.length && !j.data) {
-    throw new Error(j.errors[0]?.message || 'AniList query failed')
-  }
-  return j.data
+  throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || 'AniList request failed'))
 }
 
 export async function fetchLoregateDiscover(force = false, adult = false): Promise<DiscoverPayload> {

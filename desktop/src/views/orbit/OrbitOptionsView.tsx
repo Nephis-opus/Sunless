@@ -23,16 +23,20 @@ function formatLastUsed(ts: number): string {
 }
 
 export function OrbitOptionsView({
+  refreshSeq = 0,
   onAccountChange,
   onSwitchAccount,
   onAddOrReconnect,
+  onReconnect,
   onConnectSession,
   onAccountsUpdated,
   say,
 }: {
+  refreshSeq?: number
   onAccountChange?: (status: OrbitAccountStatus) => void
   onSwitchAccount?: (userId: string) => Promise<boolean>
   onAddOrReconnect?: () => Promise<boolean>
+  onReconnect?: () => Promise<boolean>
   onConnectSession?: (raw: string) => Promise<boolean>
   onAccountsUpdated?: (accounts: OrbitSavedAccountSummary[]) => void
   say: (t: string) => void
@@ -40,34 +44,61 @@ export function OrbitOptionsView({
   const [info, setInfo] = useState<OrbitInfo | null>(null)
   const [busyAuth, setBusyAuth] = useState(false)
   const [switchingId, setSwitchingId] = useState<string | null>(null)
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [importRaw, setImportRaw] = useState('')
+  const [showImportRaw, setShowImportRaw] = useState(false)
   const [copiedScript, setCopiedScript] = useState(false)
   const [switchOpen, setSwitchOpen] = useState(false)
   const [pickedUserId, setPickedUserId] = useState<string>('')
   const [switchQuery, setSwitchQuery] = useState('')
+  const [brokenAvatars, setBrokenAvatars] = useState<Record<string, boolean>>({})
+
+  const markAvatarBroken = (key: string) => {
+    setBrokenAvatars((prev) => (prev[key] ? prev : { ...prev, [key]: true }))
+  }
 
   const load = async () => {
-    const inf = (await desk.call('orbit:info')) as OrbitInfo
-    setInfo(inf)
-    if (Array.isArray(inf?.accounts)) {
-      onAccountsUpdated?.(inf.accounts)
+    try {
+      const inf = (await desk.call('orbit:info')) as OrbitInfo
+      setInfo(inf)
+      if (Array.isArray(inf?.accounts)) {
+        onAccountsUpdated?.(inf.accounts)
+      }
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not load account info')
     }
   }
 
   useEffect(() => {
     void load()
-  }, [])
+  }, [refreshSeq])
 
-  const handleBrowserLogin = async () => {
+  useEffect(() => {
+    if (!switchOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !switchingId) setSwitchOpen(false)
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [switchOpen, switchingId])
+
+  useEffect(() => {
+    if (!confirmRemoveId) return
+    const t = window.setTimeout(() => setConfirmRemoveId(null), 3500)
+    return () => window.clearTimeout(t)
+  }, [confirmRemoveId])
+
+  const handleBrowserLogin = async (opts?: { reconnect?: boolean }) => {
     setBusyAuth(true)
     try {
-      if (onAddOrReconnect) {
-        await onAddOrReconnect()
+      const fn = opts?.reconnect && onReconnect ? onReconnect : onAddOrReconnect
+      if (fn) {
+        await fn()
         await load()
         return
       }
-      const res = (await desk.call('orbit:account:login', { freshAccount: true })) as {
+      const res = (await desk.call('orbit:account:login', { freshAccount: !opts?.reconnect })) as {
         ok: boolean
         status: OrbitAccountStatus
         accounts?: OrbitSavedAccountSummary[]
@@ -79,21 +110,23 @@ export function OrbitOptionsView({
       } else {
         await load()
         onAccountChange?.(res.status)
-        say(`Connected${res.status.username ? ` as @${res.status.username}` : ''}`)
+        say(`Connected${res.status.username ? ` as @${res.status.username.replace(/^@/, '')}` : ''}`)
       }
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Sign-in failed')
     } finally {
       setBusyAuth(false)
     }
   }
 
-  const handleSwitch = async (userId: string) => {
+  const handleSwitch = async (userId: string): Promise<boolean> => {
     setBusyAuth(true)
     setSwitchingId(userId)
     try {
       if (onSwitchAccount) {
-        await onSwitchAccount(userId)
+        const ok = await onSwitchAccount(userId)
         await load()
-        return
+        return ok
       }
       const res = (await desk.call('orbit:account:switch', userId)) as {
         ok: boolean
@@ -103,10 +136,14 @@ export function OrbitOptionsView({
       await load()
       if (res.ok) {
         onAccountChange?.(res.status)
-        say(`Switched to${res.status.username ? ` @${res.status.username}` : ' account'}`)
-      } else if (res.error) {
-        say(res.error)
+        say(`Switched to${res.status.username ? ` @${res.status.username.replace(/^@/, '')}` : ' account'}`)
+        return true
       }
+      if (res.error) say(res.error)
+      return false
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Account switch failed')
+      return false
     } finally {
       setSwitchingId(null)
       setBusyAuth(false)
@@ -114,6 +151,11 @@ export function OrbitOptionsView({
   }
 
   const handleRemoveAccount = async (sa: OrbitSavedAccountSummary) => {
+    if (confirmRemoveId !== sa.userId) {
+      setConfirmRemoveId(sa.userId)
+      return
+    }
+    setConfirmRemoveId(null)
     setBusyAuth(true)
     try {
       const res = (await desk.call('orbit:account:remove', sa.userId)) as {
@@ -121,6 +163,7 @@ export function OrbitOptionsView({
         wasActive: boolean
         status: OrbitAccountStatus
         accounts: OrbitSavedAccountSummary[]
+        error?: string
       }
       if (res.ok) {
         setInfo((prev) => (prev ? { ...prev, account: res.status, accounts: res.accounts } : { account: res.status, accounts: res.accounts }))
@@ -129,7 +172,11 @@ export function OrbitOptionsView({
           onAccountChange?.(res.status)
         }
         say(`Removed @${sa.username.replace(/^@/, '')}`)
+      } else {
+        say(res.error || 'Could not remove account')
       }
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not remove account')
     } finally {
       setBusyAuth(false)
     }
@@ -143,6 +190,7 @@ export function OrbitOptionsView({
         status: OrbitAccountStatus
         error?: string
         importedFollowing: number
+        importedPersonas?: number
         importedFavorites?: number
         importedMyCharacters?: number
         importedChats?: number
@@ -150,12 +198,15 @@ export function OrbitOptionsView({
       await load()
       onAccountChange?.(res.status)
       const parts = [
+        res.importedPersonas ? `${res.importedPersonas} personas` : '',
         res.importedFollowing ? `${res.importedFollowing} creators` : '',
         res.importedFavorites ? `${res.importedFavorites} favorites` : '',
         res.importedMyCharacters ? `${res.importedMyCharacters} characters` : '',
         res.importedChats ? `${res.importedChats} chats` : '',
       ].filter(Boolean)
       say(res.ok ? `Account synced${parts.length ? ` (${parts.join(', ')})` : ''}` : (res.error || 'Sync failed — check your JanitorAI session'))
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Sync failed — check your JanitorAI session')
     } finally {
       setBusyAuth(false)
     }
@@ -170,6 +221,7 @@ export function OrbitOptionsView({
         const ok = await onConnectSession(clean)
         if (ok) {
           setImportRaw('')
+          setShowImportRaw(false)
           setImportOpen(false)
           await load()
         }
@@ -184,21 +236,31 @@ export function OrbitOptionsView({
         if (res.error) say(res.error)
       } else {
         setImportRaw('')
+        setShowImportRaw(false)
         setImportOpen(false)
         await load()
         onAccountChange?.(res.status)
         say(`Connected${res.status.username ? ` as @${res.status.username.replace(/^@/, '')}` : ''}`)
       }
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Failed to connect session')
     } finally {
       setBusyAuth(false)
     }
   }
 
   const handleDisconnect = async () => {
-    const next = (await desk.call('orbit:account:disconnect')) as OrbitAccountStatus
-    await load()
-    onAccountChange?.(next)
-    say('Janitor account disconnected')
+    setBusyAuth(true)
+    try {
+      const next = (await desk.call('orbit:account:disconnect')) as OrbitAccountStatus
+      await load()
+      onAccountChange?.(next)
+      say('Janitor account disconnected')
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not disconnect account')
+    } finally {
+      setBusyAuth(false)
+    }
   }
 
   const acct = info?.account
@@ -222,7 +284,7 @@ export function OrbitOptionsView({
         <div>
           <h1 className="lg-wiki-page-title"><AsciiHeadline text="Settings" /></h1>
           <p className="lg-wiki-page-sub">
-            Manage your JanitorAI accounts, background token renewal, and isolated account sync.
+            JanitorAI accounts and session sync.
           </p>
         </div>
       </div>
@@ -233,8 +295,13 @@ export function OrbitOptionsView({
         {acct?.connected ? (
           <div className="orbit-options-account">
             <div className="orbit-options-identity">
-              {acct.avatar ? (
-                <img className="orbit-options-avatar" src={acct.avatar} alt="" />
+              {acct.avatar && !brokenAvatars[`active:${acct.avatar}`] ? (
+                <img
+                  className="orbit-options-avatar"
+                  src={acct.avatar}
+                  alt=""
+                  onError={() => markAvatarBroken(`active:${acct.avatar}`)}
+                />
               ) : (
                 <div className="orbit-options-avatar fallback" aria-hidden="true">{initial}</div>
               )}
@@ -246,33 +313,46 @@ export function OrbitOptionsView({
             </div>
 
             <div className="orbit-options-actions">
-              <button
-                type="button"
-                className="btn small"
-                disabled={busyAuth}
-                onClick={handleSyncAccount}
-              >
-                {busyAuth && !switchingId ? 'Syncing…' : 'Sync Account'}
-              </button>
-              <button
-                type="button"
-                className="lg-wiki-textbtn"
-                disabled={busyAuth}
-                onClick={() => {
-                  const activeId = allAccounts.find((a) => a.active)?.userId || acct.userId || ''
-                  const firstOther = otherAccounts[0]?.userId || ''
-                  setPickedUserId(firstOther || activeId)
-                  setSwitchQuery('')
-                  setSwitchOpen(true)
-                }}
-              >
-                Switch
-              </button>
+              {acct.expired ? (
+                <button
+                  type="button"
+                  className="btn small"
+                  disabled={busyAuth}
+                  onClick={() => void handleBrowserLogin({ reconnect: true })}
+                >
+                  Reconnect
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn small"
+                  disabled={busyAuth}
+                  onClick={() => void handleSyncAccount()}
+                >
+                  {busyAuth && !switchingId ? 'Syncing…' : 'Sync Account'}
+                </button>
+              )}
+              {otherAccounts.length > 0 && (
+                <button
+                  type="button"
+                  className="lg-wiki-textbtn"
+                  disabled={busyAuth}
+                  onClick={() => {
+                    const firstOther = otherAccounts[0]?.userId || ''
+                    setPickedUserId(firstOther)
+                    setSwitchQuery('')
+                    setSwitchOpen(true)
+                  }}
+                >
+                  Switch
+                </button>
+              )}
               <button
                 type="button"
                 className="lg-wiki-textbtn orbit-options-disconnect"
                 disabled={busyAuth}
-                onClick={handleDisconnect}
+                title="Sign out without deleting saved local data"
+                onClick={() => void handleDisconnect()}
               >
                 Disconnect
               </button>
@@ -283,7 +363,7 @@ export function OrbitOptionsView({
             <div className="orbit-options-meta">
               <h2 className="orbit-options-handle">Not connected</h2>
               <p className="orbit-options-desc">
-                Sign in with JanitorAI to sync your characters, following feed, chats, and automatic background session renewal.
+                Sign in to sync your characters, following feed, chats, and personas.
               </p>
             </div>
             <div className="orbit-options-actions">
@@ -291,7 +371,7 @@ export function OrbitOptionsView({
                 type="button"
                 className="btn"
                 disabled={busyAuth}
-                onClick={handleBrowserLogin}
+                onClick={() => void handleBrowserLogin()}
               >
                 <IconGoogle /> Sign in with JanitorAI
               </button>
@@ -318,7 +398,7 @@ export function OrbitOptionsView({
               type="button"
               className="lg-wiki-textbtn orbit-options-add-btn"
               disabled={busyAuth}
-              onClick={handleBrowserLogin}
+              onClick={() => void handleBrowserLogin()}
             >
               <IconPlus /> Add Account
             </button>
@@ -329,7 +409,7 @@ export function OrbitOptionsView({
           <div className="orbit-options-import">
             <div className="orbit-options-import-hint">
               <span>
-                For email/password accounts (e.g. Yahoo): sign in on janitorai.com in an incognito tab, run the script in DevTools Console (F12), close the tab so auto-refresh stays exclusive, then paste here.
+                Sign in on janitorai.com, run the script in DevTools Console (F12), close the tab, then paste here.
               </span>
               <button
                 type="button"
@@ -345,7 +425,7 @@ export function OrbitOptionsView({
             </div>
             <div className="orbit-options-import-row">
               <input
-                type="password"
+                type={showImportRaw ? 'text' : 'password'}
                 className="orbit-options-import-input"
                 placeholder="Paste extracted session JSON…"
                 value={importRaw}
@@ -355,6 +435,14 @@ export function OrbitOptionsView({
                   if (e.key === 'Enter' && importRaw.trim()) void handlePasteConnect()
                 }}
               />
+              <button
+                type="button"
+                className="lg-wiki-textbtn"
+                disabled={busyAuth}
+                onClick={() => setShowImportRaw((v) => !v)}
+              >
+                {showImportRaw ? 'Hide' : 'Show'}
+              </button>
               <button
                 type="button"
                 className="btn small"
@@ -369,7 +457,7 @@ export function OrbitOptionsView({
 
         {otherAccounts.length === 0 ? (
           <p className="orbit-options-empty-note">
-            No other accounts saved yet. Add another JanitorAI account to switch cleanly with isolated characters, chats, personas, and scripts.
+            No other accounts saved yet.
           </p>
         ) : (
           <div className="orbit-options-account-list">
@@ -377,14 +465,26 @@ export function OrbitOptionsView({
               const cleanHandle = (sa.username || sa.email || sa.userId).replace(/^@/, '')
               const rowInit = cleanHandle.trim().slice(0, 1).toUpperCase() || '?'
               const rowExpired = sa.expired && !sa.canRefresh
+              const isConfirming = confirmRemoveId === sa.userId
               const rowStatus = rowExpired
                 ? 'Session expired — reconnect required'
                 : `${sa.canRefresh ? 'Persistent session' : 'Saved session'} · ${formatLastUsed(sa.lastUsedAt)}`
               return (
-                <div key={sa.userId} className="orbit-options-saved-row">
+                <div
+                  key={sa.userId}
+                  className="orbit-options-saved-row"
+                  onMouseLeave={() => {
+                    if (confirmRemoveId === sa.userId) setConfirmRemoveId(null)
+                  }}
+                >
                   <div className="orbit-options-saved-id">
-                    {sa.avatar ? (
-                      <img className="orbit-options-saved-avatar" src={sa.avatar} alt="" />
+                    {sa.avatar && !brokenAvatars[`row:${sa.userId}:${sa.avatar}`] ? (
+                      <img
+                        className="orbit-options-saved-avatar"
+                        src={sa.avatar}
+                        alt=""
+                        onError={() => markAvatarBroken(`row:${sa.userId}:${sa.avatar}`)}
+                      />
                     ) : (
                       <div className="orbit-options-saved-avatar fallback" aria-hidden="true">{rowInit}</div>
                     )}
@@ -404,11 +504,12 @@ export function OrbitOptionsView({
                     </button>
                     <button
                       type="button"
-                      className="lg-wiki-textbtn orbit-options-disconnect"
+                      className={`lg-wiki-textbtn orbit-options-disconnect${isConfirming ? ' is-confirm' : ''}`}
                       disabled={busyAuth}
+                      title={isConfirming ? 'Click again to delete this saved session and local data' : 'Delete saved session and local data'}
                       onClick={() => void handleRemoveAccount(sa)}
                     >
-                      Remove
+                      {isConfirming ? 'Confirm?' : 'Remove'}
                     </button>
                   </div>
                 </div>
@@ -422,9 +523,6 @@ export function OrbitOptionsView({
         <div
           className="orbit-modal-backdrop"
           onClick={() => { if (!switchingId) setSwitchOpen(false) }}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' && !switchingId) setSwitchOpen(false)
-          }}
         >
           <div
             className="orbit-modal"
@@ -436,7 +534,6 @@ export function OrbitOptionsView({
             <div className="orbit-modal-head">
               <div>
                 <h3>Switch Account</h3>
-                <p className="quiet">Pick a saved JanitorAI account with isolated chats, characters, and scripts</p>
               </div>
               <button
                 type="button"
@@ -492,7 +589,7 @@ export function OrbitOptionsView({
                           avatar: sa.avatar || '',
                           pronouns: badge,
                           description: '',
-                          isDefault: Boolean(sa.active),
+                          isDefault: false,
                           updatedAt: sa.lastUsedAt || 0,
                         }}
                         isActive={isPicked}
@@ -503,7 +600,9 @@ export function OrbitOptionsView({
                         onActivate={() => setPickedUserId(sa.userId)}
                         onDoubleClick={() => {
                           if (!sa.active && !busyAuth) {
-                            void handleSwitch(sa.userId).then(() => setSwitchOpen(false))
+                            void handleSwitch(sa.userId).then((ok) => {
+                              if (ok) setSwitchOpen(false)
+                            })
                           }
                         }}
                       />
@@ -544,7 +643,9 @@ export function OrbitOptionsView({
                     disabled={busyAuth || isAlreadyActive}
                     onClick={() => {
                       if (!chosen || chosen.active) return
-                      void handleSwitch(chosen.userId).then(() => setSwitchOpen(false))
+                      void handleSwitch(chosen.userId).then((ok) => {
+                        if (ok) setSwitchOpen(false)
+                      })
                     }}
                   >
                     {switchingId ? 'Switching…' : isAlreadyActive ? 'Active' : `Switch to ${cleanName}`}

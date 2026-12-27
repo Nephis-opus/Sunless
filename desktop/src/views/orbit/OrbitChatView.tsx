@@ -78,13 +78,22 @@ function brandMarkForProvider(agentId: string, ownedBy?: string): string {
 type OrbitChatStreamEvent = {
   sessionId: string
   messageId: string
-  kind: 'delta' | 'done' | 'error'
+  clientMsgId?: string
+  kind: 'delta' | 'done' | 'error' | 'user_synced'
   delta?: string
   content?: string
   reasoning?: string
   message?: OrbitChatMessage
   model?: string
   error?: string
+}
+
+function safeCustomBgUrl(raw?: string): string {
+  const clean = String(raw || '').trim()
+  if (!clean) return ''
+  if (!/^https?:\/\//i.test(clean) && !/^data:image\//i.test(clean)) return ''
+  if (/[\r\n"'()\\]/.test(clean)) return ''
+  return clean
 }
 
 function renderRpTextWithBreaks(text: string, keyPrefix: string) {
@@ -169,6 +178,8 @@ export function OrbitChatView({
   const [showPresetMenu, setShowPresetMenu] = useState(false)
   const [forbiddenInput, setForbiddenInput] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null)
+  const [brokenAvatars, setBrokenAvatars] = useState<Record<string, boolean>>({})
   const [bgDragOver, setBgDragOver] = useState(false)
   const [summarizing, setSummarizing] = useState(false)
   const [summaryDraft, setSummaryDraft] = useState<string | null>(null)
@@ -183,13 +194,9 @@ export function OrbitChatView({
   const streamEndRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bgFileInputRef = useRef<HTMLInputElement>(null)
-
-  useLayoutEffect(() => {
-    const el = textareaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(220, el.scrollHeight)}px`
-  }, [input, loading, session?.id])
+  const presetWrapRef = useRef<HTMLDivElement>(null)
+  const settingsTimerRef = useRef<number | null>(null)
+  const pendingSessionRef = useRef<OrbitChatSession | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -228,7 +235,14 @@ export function OrbitChatView({
   useEffect(() => {
     const off = desk.on('orbit:chat', (ev: OrbitChatStreamEvent) => {
       if (!ev || ev.sessionId !== sessionId) return
-      if (ev.kind === 'delta') {
+      if (ev.kind === 'user_synced' && ev.message) {
+        const matchId = ev.clientMsgId || ev.message.id
+        setMessages((prev) =>
+          prev.some((m) => m.id === matchId || m.id === ev.message!.id)
+            ? prev.map((m) => (m.id === matchId || m.id === ev.message!.id ? ev.message! : m))
+            : [...prev, ev.message!],
+        )
+      } else if (ev.kind === 'delta') {
         setStreaming(true)
         setLiveMsg({ id: ev.messageId, content: ev.content || '', reasoning: ev.reasoning || '' })
       } else if (ev.kind === 'done') {
@@ -288,14 +302,73 @@ export function OrbitChatView({
     onSessionUpdated()
   }
 
-  const updateSettings = async (patch: Partial<OrbitChatSettings>) => {
+  const updateSettings = async (patch: Partial<OrbitChatSettings>, opts?: { debounce?: boolean }) => {
     if (!session) return
     const next: OrbitChatSession = {
       ...session,
       settings: { ...DEFAULT_ORBIT_CHAT_SETTINGS, ...session.settings, ...patch },
     }
+    if (opts?.debounce) {
+      setSession(next)
+      pendingSessionRef.current = next
+      if (settingsTimerRef.current !== null) window.clearTimeout(settingsTimerRef.current)
+      settingsTimerRef.current = window.setTimeout(() => {
+        settingsTimerRef.current = null
+        const pending = pendingSessionRef.current
+        pendingSessionRef.current = null
+        if (pending) {
+          void persist(pending)
+        }
+      }, 320)
+      return
+    }
+    if (settingsTimerRef.current !== null) {
+      window.clearTimeout(settingsTimerRef.current)
+      settingsTimerRef.current = null
+    }
+    pendingSessionRef.current = null
     await persist(next)
   }
+
+  useEffect(() => {
+    return () => {
+      if (settingsTimerRef.current !== null) {
+        window.clearTimeout(settingsTimerRef.current)
+        settingsTimerRef.current = null
+      }
+      const pending = pendingSessionRef.current
+      pendingSessionRef.current = null
+      if (pending) {
+        void desk.call('orbit:session:save', pending).catch(() => {})
+      }
+    }
+  }, [sessionId])
+
+  useEffect(() => {
+    const onPointerDown = (e: PointerEvent) => {
+      if (showPresetMenu && presetWrapRef.current && !presetWrapRef.current.contains(e.target as Node)) {
+        setShowPresetMenu(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (showPresetMenu) {
+        setShowPresetMenu(false)
+      } else if (confirmDeleteMsgId) {
+        setConfirmDeleteMsgId(null)
+      } else if (editingMsgId) {
+        setEditingMsgId(null)
+      } else if (showSettings) {
+        setShowSettings(false)
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [showPresetMenu, confirmDeleteMsgId, editingMsgId, showSettings])
 
   const handleBgImageFile = async (file: File | undefined) => {
     if (!file || !file.type.startsWith('image/')) {
@@ -362,7 +435,7 @@ export function OrbitChatView({
     setStreaming(true)
     setLiveMsg({ id: 'pending', content: '', reasoning: '' })
     try {
-      await desk.call('orbit:chat:send', session.id, text, session.settings.model || undefined)
+      await desk.call('orbit:chat:send', session.id, text, session.settings.model || undefined, userMsg.id)
     } catch (e) {
       setStreaming(false)
       setLiveMsg(null)
@@ -623,7 +696,7 @@ export function OrbitChatView({
           <div className="orbit-drawer-section">
             <div className="orbit-field">
               <span>Global Prompt Preset</span>
-              <div style={{ position: 'relative' }}>
+              <div style={{ position: 'relative' }} ref={presetWrapRef}>
                 <button
                   type="button"
                   className="orbit-input orbit-model-trigger"
@@ -671,7 +744,7 @@ export function OrbitChatView({
                 <textarea
                   className="orbit-textarea"
                   value={settings.customSystemPrompt || ''}
-                  onChange={(e) => void updateSettings({ customSystemPrompt: e.target.value })}
+                  onChange={(e) => void updateSettings({ customSystemPrompt: e.target.value }, { debounce: true })}
                 />
               </label>
             )}
@@ -681,7 +754,7 @@ export function OrbitChatView({
               <input
                 className="orbit-input"
                 value={settings.prefill}
-                onChange={(e) => void updateSettings({ prefill: e.target.value })}
+                onChange={(e) => void updateSettings({ prefill: e.target.value }, { debounce: true })}
                 placeholder="Optional starting phrase for bot replies"
               />
             </label>
@@ -694,7 +767,7 @@ export function OrbitChatView({
                 onChange={(e) => {
                   setForbiddenInput(e.target.value)
                   const list = e.target.value.split(',').map((s) => s.trim()).filter(Boolean)
-                  void updateSettings({ forbiddenWords: list })
+                  void updateSettings({ forbiddenWords: list }, { debounce: true })
                 }}
                 placeholder="e.g. smirk, ozone, shiver"
               />
@@ -703,29 +776,20 @@ export function OrbitChatView({
 
           <div className="orbit-drawer-section">
             <div className="orbit-surface-head">
-              <h3>Samplers</h3>
-              <button type="button" className="ghostbtn mono" onClick={() => void updateSettings({ ...DEFAULT_ORBIT_CHAT_SETTINGS, model: settings.model })}>
+              <h3>Context</h3>
+              <button type="button" className="ghostbtn mono" onClick={() => void updateSettings({ contextSize: DEFAULT_ORBIT_CHAT_SETTINGS.contextSize })}>
                 Reset
               </button>
             </div>
             <div className="orbit-slider-row">
               <div className="row" style={{ justifyContent: 'space-between' }}>
-                <span>Temperature</span><code>{settings.temperature.toFixed(2)}</code>
-              </div>
-              <input type="range" min="0" max="2" step="0.05" value={settings.temperature} onChange={(e) => void updateSettings({ temperature: Number(e.target.value) })} />
-            </div>
-            <div className="orbit-slider-row">
-              <div className="row" style={{ justifyContent: 'space-between' }}>
                 <span>Context Window</span><code>{settings.contextSize.toLocaleString()}</code>
               </div>
-              <input type="range" min="4096" max="128000" step="2048" value={settings.contextSize} onChange={(e) => void updateSettings({ contextSize: Number(e.target.value) })} />
+              <input type="range" min="4096" max="128000" step="2048" value={settings.contextSize} onChange={(e) => void updateSettings({ contextSize: Number(e.target.value) }, { debounce: true })} />
             </div>
-            <div className="orbit-slider-row">
-              <div className="row" style={{ justifyContent: 'space-between' }}>
-                <span>Max Tokens (0 = Auto)</span><code>{settings.maxTokens}</code>
-              </div>
-              <input type="range" min="0" max="4096" step="64" value={settings.maxTokens} onChange={(e) => void updateSettings({ maxTokens: Number(e.target.value) })} />
-            </div>
+            <p className="orbit-studio-note">
+              Temperature and max output length are managed by Kimi and Codex web sessions.
+            </p>
           </div>
         </>
       )}
@@ -766,7 +830,7 @@ export function OrbitChatView({
                 style={{ minHeight: 220 }}
                 value={summaryDraft !== null ? summaryDraft : settings.memorySummary}
                 readOnly={summarizing}
-                onChange={(e) => void updateSettings({ memorySummary: e.target.value })}
+                onChange={(e) => void updateSettings({ memorySummary: e.target.value }, { debounce: true })}
                 placeholder="Key events, relationship shifts, scene state, active threads..."
               />
             </label>
@@ -782,9 +846,9 @@ export function OrbitChatView({
               <ChoiceSelect
                 value={settings.summaryPreset || 'fast'}
                 options={[
-                  { value: 'fast', label: 'Default · Kimi K3 Low' },
-                  { value: 'balanced', label: 'Balanced · Kimi K3 High' },
-                  { value: 'best', label: 'Best · Kimi K3 Max' },
+                  { value: 'fast', label: 'Fast · Low effort' },
+                  { value: 'balanced', label: 'Balanced · High effort' },
+                  { value: 'best', label: 'Best · Max effort' },
                 ]}
                 onChange={(next) =>
                   void updateSettings({ summaryPreset: next as 'fast' | 'balanced' | 'best' })
@@ -872,7 +936,7 @@ export function OrbitChatView({
             className="orbit-input orbit-bg-url-input"
             placeholder="Or paste image URL…"
             value={settings.customBg.startsWith('data:') ? '' : settings.customBg}
-            onChange={(e) => void updateSettings({ customBg: e.target.value })}
+            onChange={(e) => void updateSettings({ customBg: e.target.value }, { debounce: true })}
           />
 
           <div className="orbit-bg-sliders">
@@ -884,7 +948,7 @@ export function OrbitChatView({
                 max="100"
                 step="5"
                 value={settings.bgOpacity}
-                onChange={(e) => void updateSettings({ bgOpacity: Number(e.target.value) })}
+                onChange={(e) => void updateSettings({ bgOpacity: Number(e.target.value) }, { debounce: true })}
               />
               <span className="orbit-bg-slider-val">{settings.bgOpacity}%</span>
             </div>
@@ -896,7 +960,7 @@ export function OrbitChatView({
                 max="24"
                 step="1"
                 value={settings.bgBlur}
-                onChange={(e) => void updateSettings({ bgBlur: Number(e.target.value) })}
+                onChange={(e) => void updateSettings({ bgBlur: Number(e.target.value) }, { debounce: true })}
               />
               <span className="orbit-bg-slider-val">{settings.bgBlur}px</span>
             </div>
@@ -909,12 +973,12 @@ export function OrbitChatView({
   return (
     <div className={`orbit-chat-studio${compact ? ' compact' : ''}${showSettings && !compact ? ' with-panel' : ''}`}>
       <div className="orbit-chat-main">
-      {!compact && !settings.customBg && <KoiPond className="orbit-chat-koi" />}
-      {!compact && settings.customBg && (
+      {!compact && !safeCustomBgUrl(settings.customBg) && <KoiPond className="orbit-chat-koi" />}
+      {!compact && safeCustomBgUrl(settings.customBg) && (
         <div
           className="orbit-chat-bg"
           style={{
-            backgroundImage: `url(${settings.customBg})`,
+            backgroundImage: `url("${safeCustomBgUrl(settings.customBg)}")`,
             opacity: (settings.bgOpacity ?? 100) / 100,
             filter: `blur(${settings.bgBlur ?? 0}px)`,
           }}
@@ -926,7 +990,7 @@ export function OrbitChatView({
       <header className="orbit-chat-header">
         {!compact && (
           <button type="button" className="ghostbtn orbit-chat-back" onClick={onBack}>
-            <IconBack /> Orbit
+            <IconBack /> Chats
           </button>
         )}
 
@@ -970,8 +1034,12 @@ export function OrbitChatView({
             return (
               <div key={m.id} className={`orbit-msg-row ${isBot ? 'bot' : 'user'}`}>
                 <div className="orbit-msg-ava">
-                  {m.avatar ? (
-                    <img src={m.avatar} alt="" onError={(e) => { e.currentTarget.style.display = 'none' }} />
+                  {m.avatar && !brokenAvatars[m.avatar] ? (
+                    <img
+                      src={m.avatar}
+                      alt=""
+                      onError={() => setBrokenAvatars((prev) => (prev[m.avatar!] ? prev : { ...prev, [m.avatar!]: true }))}
+                    />
                   ) : (
                     <OrbitCardFallbackAscii name={m.author} />
                   )}
@@ -980,7 +1048,7 @@ export function OrbitChatView({
                 <div className="orbit-msg-col">
                   <div className="orbit-msg-head">
                     <b>{m.author}</b>
-                    {isInlineStreaming && <code>· * generating</code>}
+                    {isInlineStreaming && <code>· Generating…</code>}
                   </div>
 
                   {isInlineStreaming ? (
@@ -1015,7 +1083,22 @@ export function OrbitChatView({
 
                       {editingMsgId === m.id ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                          <textarea className="orbit-textarea" style={{ minHeight: 110 }} value={editDraft} onChange={(e) => setEditDraft(e.target.value)} />
+                          <textarea
+                            className="orbit-textarea"
+                            style={{ minHeight: 110 }}
+                            value={editDraft}
+                            onChange={(e) => setEditDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                                e.preventDefault()
+                                void handleSaveEdit(m.id)
+                              } else if (e.key === 'Escape') {
+                                e.preventDefault()
+                                setEditingMsgId(null)
+                              }
+                            }}
+                            autoFocus
+                          />
                           <div className="row">
                             <button type="button" className="btn small" onClick={() => void handleSaveEdit(m.id)}>Save</button>
                             <button type="button" className="btn small quiet" onClick={() => setEditingMsgId(null)}>Cancel</button>
@@ -1055,7 +1138,9 @@ export function OrbitChatView({
                         <button
                           type="button"
                           className="ghostbtn mono"
+                          disabled={streaming}
                           onClick={() => {
+                            setConfirmDeleteMsgId(null)
                             setEditingMsgId(m.id)
                             setEditDraft(m.content)
                           }}
@@ -1063,9 +1148,29 @@ export function OrbitChatView({
                           Edit
                         </button>
                         {idx > 0 && (
-                          <button type="button" className="ghostbtn mono" onClick={() => void handleDeleteMsg(m.id)}>
-                            Delete
-                          </button>
+                          confirmDeleteMsgId === m.id ? (
+                            <button
+                              type="button"
+                              className="ghostbtn mono is-confirm-del"
+                              disabled={streaming}
+                              onClick={() => {
+                                setConfirmDeleteMsgId(null)
+                                void handleDeleteMsg(m.id)
+                              }}
+                              title="Deletes this message and all replies after it"
+                            >
+                              Delete?
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="ghostbtn mono"
+                              disabled={streaming}
+                              onClick={() => setConfirmDeleteMsgId(m.id)}
+                            >
+                              Delete
+                            </button>
+                          )
                         )}
                         {isBot && isLast && !streaming && (
                           <button type="button" className="ghostbtn mono" onClick={() => void handleRegenerate()}>
@@ -1097,8 +1202,12 @@ export function OrbitChatView({
           {streaming && liveMsg && !retryingId && (
             <div className="orbit-msg-row bot">
               <div className="orbit-msg-ava">
-                {session.botAvatar ? (
-                  <img src={session.botAvatar} alt="" onError={(e) => { e.currentTarget.style.display = 'none' }} />
+                {session.botAvatar && !brokenAvatars[session.botAvatar] ? (
+                  <img
+                    src={session.botAvatar}
+                    alt=""
+                    onError={() => setBrokenAvatars((prev) => (prev[session.botAvatar!] ? prev : { ...prev, [session.botAvatar!]: true }))}
+                  />
                 ) : (
                   <OrbitCardFallbackAscii name={session.botName} />
                 )}
@@ -1106,7 +1215,7 @@ export function OrbitChatView({
               <div className="orbit-msg-col">
                 <div className="orbit-msg-head">
                   <b>{session.botName}</b>
-                  <code>· * generating</code>
+                  <code>· Generating…</code>
                 </div>
                 {liveMsg.reasoning && (
                   <details open className="orbit-reasoning">
@@ -1124,7 +1233,7 @@ export function OrbitChatView({
                     )}▍`}
                   />
                 ) : (
-                  <p className="quiet" style={{ font: '12px var(--mono)' }}>* channeling response... *</p>
+                  <p className="quiet" style={{ font: '12px var(--mono)' }}>Generating…</p>
                 )}
               </div>
             </div>

@@ -699,7 +699,36 @@ async function runPool<T>(
   await Promise.all(Array.from({ length: count }, () => worker()))
 }
 
+export function isSafePublicWikiUrl(raw: string): boolean {
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return false
+  }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return false
+  const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (!host) return false
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^(fc|fd|fe80)/i.test(host)
+  ) {
+    return false
+  }
+  return true
+}
+
 async function fetchWithBackoff(url: string, init: RequestInit, attempts = 3): Promise<Response | null> {
+  if (!isSafePublicWikiUrl(url)) return null
   for (let i = 0; i < attempts; i++) {
     if (init.signal?.aborted) return null
     try {
@@ -724,6 +753,7 @@ async function downloadWikiPageImages(
   signal: AbortSignal,
   maxPerPage = 14,
 ): Promise<string[]> {
+  if (!isSafePublicWikiUrl(apiUrl)) return []
   const cleanNames = imageNames.filter((n) => !isJunkWikiImage(n)).slice(0, maxPerPage * 2)
   if (!cleanNames.length) return []
 
@@ -777,6 +807,7 @@ export async function searchWikiPages(
   limit = 10,
 ): Promise<{ ok: boolean; results: { title: string; snippet: string }[]; error?: string }> {
   if (!apiUrl || !query.trim()) return { ok: false, results: [], error: 'apiUrl and query required' }
+  if (!isSafePublicWikiUrl(apiUrl)) return { ok: false, results: [], error: 'Disallowed wiki URL.' }
   try {
     const qs = new URLSearchParams({
       action: 'query',
@@ -810,6 +841,7 @@ export async function fetchWikiPageMarkdown(
   title: string,
   preset: WikiPreset = 'anime',
 ): Promise<{ ok: boolean; title?: string; section?: string; markdown?: string; error?: string }> {
+  if (!isSafePublicWikiUrl(apiUrl)) return { ok: false, error: 'Disallowed wiki URL.' }
   try {
     const qs = new URLSearchParams({
       action: 'parse',
@@ -851,6 +883,7 @@ export async function fetchWikiPageMarkdown(
 const UNCHECKED_BY_DEFAULT = new Set(['Galleries', 'Cast-and-Staff', 'Music-and-Audio', 'Wiki-Meta'])
 
 async function probeMediaWikiApi(apiUrl: string): Promise<DiscoveredWiki | null> {
+  if (!isSafePublicWikiUrl(apiUrl)) return null
   try {
     const r = await fetch(
       `${apiUrl}?action=query&meta=siteinfo&siprop=general|statistics&format=json`,
@@ -1129,6 +1162,18 @@ const scanCache = new Map<string, { res: WikiScanResult; at: number }>()
 
 export async function scanWikiIndex(apiUrl: string, preset: WikiPreset = 'anime', maxPages = 4000): Promise<WikiScanResult> {
   const cleanApi = apiUrl.trim()
+  if (!isSafePublicWikiUrl(cleanApi)) {
+    return {
+      ok: false,
+      apiUrl: cleanApi,
+      baseUrl: '',
+      sitename: '',
+      totalPages: 0,
+      sections: [],
+      pages: [],
+      error: 'Disallowed or invalid wiki API URL.',
+    }
+  }
   const cacheKey = `${cleanApi}::${preset}`
   const cached = scanCache.get(cacheKey)
   if (cached && Date.now() - cached.at < 15 * 60 * 1000) {
@@ -1551,10 +1596,13 @@ export async function startWikiExtraction(
               disabletoc: '1',
               format: 'json',
             })
-            const r = await fetch(`${params.apiUrl}?${qs.toString()}`, {
-              headers: { 'User-Agent': WIKI_UA, Accept: 'application/json' },
-              signal: ctrl.signal,
-            })
+            const r = isSafePublicWikiUrl(params.apiUrl)
+              ? await fetch(`${params.apiUrl}?${qs.toString()}`, {
+                  headers: { 'User-Agent': WIKI_UA, Accept: 'application/json' },
+                  signal: ctrl.signal,
+                })
+              : null
+            if (!r) throw new Error('Disallowed wiki URL.')
             if (r.status === 429) {
               await new Promise((res) => setTimeout(res, 1200 * (attempt + 1)))
               continue
@@ -2171,7 +2219,7 @@ export async function startWikiExtraction(
         for (let i = 0; i < edges.length && !ctrl.signal.aborted; i++) {
           const name = String(edges[i]?.node?.name?.full || '').trim()
           const url = String(edges[i]?.node?.image?.large || '').trim()
-          if (!name || !url) continue
+          if (!name || !url || !isSafePublicWikiUrl(url)) continue
           const dest = join(imgDir, `${sanitizeFilename(name)}.jpg`)
           if (existsSync(dest)) continue
           try {
@@ -2399,6 +2447,10 @@ export function listVaultFiles(vaultPath: string): { section: string; files: { n
   return out
 }
 
+const MAX_MANGA_PAGES = 120
+const MAX_MANGA_PAGE_BYTES = 12 * 1024 * 1024
+const MAX_MANGA_TOTAL_BYTES = 80 * 1024 * 1024
+
 export function readMangaChapterPages(
   vaultPath: string,
   relDir: string,
@@ -2419,20 +2471,39 @@ export function readMangaChapterPages(
     const imgs = readdirSync(target)
       .filter((f) => /\.(jpe?g|png|webp)$/i.test(f))
       .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-    const pages = imgs.map((name) => {
+      .slice(0, MAX_MANGA_PAGES)
+    const pages: { name: string; dataUrl: string }[] = []
+    let totalBytes = 0
+    for (const name of imgs) {
+      const fullPath = join(target, name)
+      let sz = 0
+      try {
+        sz = statSync(fullPath).size
+      } catch {
+        continue
+      }
+      if (sz <= 0 || sz > MAX_MANGA_PAGE_BYTES) continue
+      if (totalBytes + sz > MAX_MANGA_TOTAL_BYTES) break
       const ext = extname(name).toLowerCase()
-      const buf = readFileSync(join(target, name))
-      return { name, dataUrl: `data:${mimeMap[ext] || 'image/jpeg'};base64,${buf.toString('base64')}` }
-    })
+      const buf = readFileSync(fullPath)
+      totalBytes += buf.length
+      pages.push({ name, dataUrl: `data:${mimeMap[ext] || 'image/jpeg'};base64,${buf.toString('base64')}` })
+    }
     return { ok: true, pages }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }
   }
 }
 
+const MAX_EPUB_FILE_BYTES = 50 * 1024 * 1024
+const MAX_ZIP_ENTRIES = 1000
+const MAX_ZIP_ENTRY_BYTES = 5 * 1024 * 1024
+const MAX_ZIP_TOTAL_BYTES = 100 * 1024 * 1024
+
 // Pure-Node zero-dependency ZIP reader for .epub Light Novel import (works on Linux, macOS, Windows)
 function readZipEntries(buf: Buffer): Map<string, Buffer> {
   const entries = new Map<string, Buffer>()
+  if (buf.length < 22) return entries
   let eocd = -1
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65558); i--) {
     if (buf.readUInt32LE(i) === 0x06054b50) {
@@ -2443,15 +2514,19 @@ function readZipEntries(buf: Buffer): Map<string, Buffer> {
   if (eocd === -1) return entries
   const cdSize = buf.readUInt32LE(eocd + 12)
   const cdOffset = buf.readUInt32LE(eocd + 16)
+  if (cdOffset + cdSize > buf.length) return entries
   let ptr = cdOffset
   const end = cdOffset + cdSize
-  while (ptr + 46 <= end && buf.readUInt32LE(ptr) === 0x02014b50) {
+  let totalBytes = 0
+  let count = 0
+  while (ptr + 46 <= end && count < MAX_ZIP_ENTRIES && buf.readUInt32LE(ptr) === 0x02014b50) {
     const method = buf.readUInt16LE(ptr + 10)
     const compSize = buf.readUInt32LE(ptr + 20)
     const nameLen = buf.readUInt16LE(ptr + 28)
     const extraLen = buf.readUInt16LE(ptr + 30)
     const commentLen = buf.readUInt16LE(ptr + 32)
     const localOffset = buf.readUInt32LE(ptr + 42)
+    if (ptr + 46 + nameLen > buf.length) break
     const name = buf.subarray(ptr + 46, ptr + 46 + nameLen).toString('utf8')
     ptr += 46 + nameLen + extraLen + commentLen
     if (name.endsWith('/') || localOffset + 30 > buf.length) continue
@@ -2459,10 +2534,21 @@ function readZipEntries(buf: Buffer): Map<string, Buffer> {
     const lNameLen = buf.readUInt16LE(localOffset + 26)
     const lExtraLen = buf.readUInt16LE(localOffset + 28)
     const dataStart = localOffset + 30 + lNameLen + lExtraLen
+    if (dataStart < 0 || dataStart + compSize > buf.length) continue
     const slice = buf.subarray(dataStart, dataStart + compSize)
     try {
-      if (method === 0) entries.set(name, slice)
-      else if (method === 8) entries.set(name, inflateRawSync(slice))
+      let data: Buffer | null = null
+      if (method === 0) {
+        if (slice.length > MAX_ZIP_ENTRY_BYTES) continue
+        data = slice
+      } else if (method === 8) {
+        data = inflateRawSync(slice, { maxOutputLength: MAX_ZIP_ENTRY_BYTES })
+      }
+      if (!data) continue
+      if (totalBytes + data.length > MAX_ZIP_TOTAL_BYTES) break
+      totalBytes += data.length
+      entries.set(name, data)
+      count++
     } catch {}
   }
   return entries
@@ -2474,6 +2560,10 @@ export function importEpubToVault(
 ): { ok: boolean; imported: number; error?: string } {
   try {
     if (!existsSync(epubPath)) return { ok: false, imported: 0, error: 'EPUB file not found.' }
+    const fileSize = statSync(epubPath).size
+    if (fileSize <= 0 || fileSize > MAX_EPUB_FILE_BYTES) {
+      return { ok: false, imported: 0, error: 'EPUB file exceeds 50 MB limit.' }
+    }
     const entries = readZipEntries(readFileSync(epubPath))
     const htmlFiles = [...entries.entries()]
       .filter(([name]) => /\.(xhtml|html|htm)$/i.test(name) && !/(toc|nav|cover|copyright|titlepage)/i.test(basename(name)))
@@ -2534,6 +2624,7 @@ export function searchVaultFiles(
   const hits: { relPath: string; section: string; name: string; snippet: string; score: number }[] = []
 
   for (const sec of sections) {
+    if (hits.length >= limit * 2) break
     for (const f of sec.files) {
       const nameHit = f.name.toLowerCase().includes(q)
       const read = readVaultFile(vaultPath, f.relPath)
@@ -2628,11 +2719,12 @@ export function deleteLoregateVault(
   } catch {
     return { ok: false, error: 'Could not inspect vault directory.' }
   }
-  if (rootDir && rootDir.trim()) {
-    const base = resolve(rootDir.trim())
-    if (target === base || !target.startsWith(base + sep)) {
-      return { ok: false, error: 'Vault path escapes Loregate root directory.' }
-    }
+  if (!rootDir || !rootDir.trim()) {
+    return { ok: false, error: 'Missing Loregate root directory.' }
+  }
+  const base = resolve(rootDir.trim())
+  if (target === base || !target.startsWith(base + sep)) {
+    return { ok: false, error: 'Vault path escapes Loregate root directory.' }
   }
   const looksLikeVault =
     existsSync(join(target, 'manifest.json')) ||

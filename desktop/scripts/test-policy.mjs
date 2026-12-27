@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const out = join(tmpdir(), `singularity-policy-${process.pid}.mjs`)
+const out = join(tmpdir(), `sunless-policy-${process.pid}.mjs`)
 await build({ entryPoints: ['electron/policy.ts'], bundle: true, platform: 'node', format: 'esm', outfile: out, logLevel: 'warning' })
 const { classify, decide } = await import(pathToFileURL(out).href)
 

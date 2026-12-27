@@ -37,6 +37,8 @@ export function OrbitLibraryView({
   say: (msg: string) => void
 }) {
   const [folders, setFolders] = useState<OrbitLibraryFolder[]>([])
+  const [foldersError, setFoldersError] = useState('')
+  const [foldersRetrySeq, setFoldersRetrySeq] = useState(0)
   const [viewMode, setViewMode] = useState<LibViewMode>({ kind: 'all' })
   const [query, setQuery] = useState('')
   const [page, setPage] = useState(1)
@@ -52,18 +54,35 @@ export function OrbitLibraryView({
   const rootRef = useRef<HTMLDivElement>(null)
   const createInputRef = useRef<HTMLInputElement>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
+  const modalInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     let alive = true
+    setFoldersError('')
     void (desk.call('orbit:library:folders') as Promise<OrbitLibraryFolder[]>)
       .then((list) => {
-        if (alive && Array.isArray(list)) setFolders(list)
+        if (!alive) return
+        if (Array.isArray(list)) setFolders(list)
+        else setFoldersError('Could not load folders.')
       })
-      .catch(() => {})
+      .catch((e) => {
+        if (!alive) return
+        setFoldersError(e instanceof Error ? e.message : 'Could not load folders.')
+      })
     return () => {
       alive = false
     }
-  }, [])
+  }, [foldersRetrySeq])
+
+  useEffect(() => {
+    if (!assignBot) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAssignBot(null)
+    }
+    addEventListener('keydown', onKey)
+    if (folders.length === 0) modalInputRef.current?.focus()
+    return () => removeEventListener('keydown', onKey)
+  }, [assignBot, folders.length])
 
   useEffect(() => {
     if (creatingFolder) createInputRef.current?.focus()
@@ -143,81 +162,102 @@ export function OrbitLibraryView({
   const handleCreateFolder = async (name: string, opts?: { openAfter?: boolean; assignBotId?: string }) => {
     const clean = name.trim()
     if (!clean) return
-    const res = (await desk.call('orbit:library:folder:create', clean)) as {
-      ok: boolean
-      folder?: OrbitLibraryFolder
-      folders?: OrbitLibraryFolder[]
-      error?: string
-    }
-    if (!res?.ok) {
-      say(res?.error || 'Could not create folder')
-      return
-    }
-    if (Array.isArray(res.folders)) setFolders(res.folders)
-    if (opts?.assignBotId && res.folder?.id) {
-      const toggleRes = (await desk.call('orbit:library:folder:toggleBot', res.folder.id, opts.assignBotId)) as {
+    try {
+      const res = (await desk.call('orbit:library:folder:create', clean)) as {
         ok: boolean
+        folder?: OrbitLibraryFolder
         folders?: OrbitLibraryFolder[]
+        error?: string
       }
-      if (Array.isArray(toggleRes?.folders)) setFolders(toggleRes.folders)
-      say(`Added to "${clean}"`)
-      return
+      if (!res?.ok) {
+        say(res?.error || 'Could not create folder')
+        return
+      }
+      if (Array.isArray(res.folders)) setFolders(res.folders)
+      if (opts?.assignBotId && res.folder?.id) {
+        const toggleRes = (await desk.call('orbit:library:folder:toggleBot', res.folder.id, opts.assignBotId)) as {
+          ok: boolean
+          folders?: OrbitLibraryFolder[]
+          error?: string
+        }
+        if (Array.isArray(toggleRes?.folders)) setFolders(toggleRes.folders)
+        if (!toggleRes?.ok) {
+          say(toggleRes?.error || `Created "${clean}", but could not add card`)
+          return
+        }
+        say(`Added to "${clean}"`)
+        return
+      }
+      setNewFolderName('')
+      setCreatingFolder(false)
+      if (opts?.openAfter && res.folder?.id) {
+        setViewMode({ kind: 'folder', folderId: res.folder.id })
+      }
+      say(`Created folder "${clean}"`)
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not create folder')
     }
-    setNewFolderName('')
-    setCreatingFolder(false)
-    if (opts?.openAfter && res.folder?.id) {
-      setViewMode({ kind: 'folder', folderId: res.folder.id })
-    }
-    say(`Created folder "${clean}"`)
   }
 
   const handleRenameFolder = async (folderId: string) => {
     const clean = renameDraft.trim()
     if (!clean) return
-    const res = (await desk.call('orbit:library:folder:rename', folderId, clean)) as {
-      ok: boolean
-      folders?: OrbitLibraryFolder[]
-      error?: string
+    try {
+      const res = (await desk.call('orbit:library:folder:rename', folderId, clean)) as {
+        ok: boolean
+        folders?: OrbitLibraryFolder[]
+        error?: string
+      }
+      if (!res?.ok) {
+        say(res?.error || 'Could not rename folder')
+        return
+      }
+      if (Array.isArray(res.folders)) setFolders(res.folders)
+      setRenamingFolderId(null)
+      say(`Renamed folder to "${clean}"`)
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not rename folder')
     }
-    if (!res?.ok) {
-      say(res?.error || 'Could not rename folder')
-      return
-    }
-    if (Array.isArray(res.folders)) setFolders(res.folders)
-    setRenamingFolderId(null)
-    say(`Renamed folder to "${clean}"`)
   }
 
   const handleDeleteFolder = async (folderId: string) => {
-    const res = (await desk.call('orbit:library:folder:delete', folderId)) as {
-      ok: boolean
-      folders?: OrbitLibraryFolder[]
-      error?: string
+    try {
+      const res = (await desk.call('orbit:library:folder:delete', folderId)) as {
+        ok: boolean
+        folders?: OrbitLibraryFolder[]
+        error?: string
+      }
+      if (!res?.ok) {
+        say(res?.error || 'Could not delete folder')
+        return
+      }
+      if (Array.isArray(res.folders)) setFolders(res.folders)
+      setConfirmDeleteFolderId(null)
+      setFolderMenuOpen(false)
+      setViewMode({ kind: 'all' })
+      say('Folder deleted')
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not delete folder')
     }
-    if (!res?.ok) {
-      say(res?.error || 'Could not delete folder')
-      return
-    }
-    if (Array.isArray(res.folders)) setFolders(res.folders)
-    setConfirmDeleteFolderId(null)
-    setFolderMenuOpen(false)
-    setViewMode({ kind: 'all' })
-    say('Folder deleted')
   }
 
   const handleToggleBotInFolder = async (folder: OrbitLibraryFolder, botId: string) => {
-    const res = (await desk.call('orbit:library:folder:toggleBot', folder.id, botId)) as {
-      ok: boolean
-      added?: boolean
-      folders?: OrbitLibraryFolder[]
-      error?: string
+    try {
+      const res = (await desk.call('orbit:library:folder:toggleBot', folder.id, botId)) as {
+        ok: boolean
+        added?: boolean
+        folders?: OrbitLibraryFolder[]
+        error?: string
+      }
+      if (!res?.ok) {
+        say(res?.error || 'Could not update folder')
+        return
+      }
+      if (Array.isArray(res.folders)) setFolders(res.folders)
+      say(res.added ? `Added to "${folder.name}"` : `Removed from "${folder.name}"`)
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not update folder')
     }
-    if (!res?.ok) {
-      say(res?.error || 'Could not update folder')
-      return
-    }
-    if (Array.isArray(res.folders)) setFolders(res.folders)
-    say(res.added ? `Added to "${folder.name}"` : `Removed from "${folder.name}"`)
   }
 
   const folderSavedCount = (f: OrbitLibraryFolder) =>
@@ -225,7 +265,7 @@ export function OrbitLibraryView({
 
   return (
     <div className="orbit-chats-shell" ref={rootRef}>
-      <div className="orbit-chats-main orbit-chars-main">
+      <div className="orbit-chats-main orbit-lib-main">
         {viewMode.kind === 'folder' && activeFolder && (
           <div className="orbit-folder-header">
             <div className="orbit-folder-header-meta">
@@ -320,21 +360,21 @@ export function OrbitLibraryView({
           viewMode.kind === 'folder' && activeFolder ? (
             <div className="orbit-folder-empty-box">
               <span className="orbit-folder-empty-icon"><IconFolder /></span>
-              <b>Room for saved cards</b>
-              <span>Hover any saved card in All saved and click the folder icon to add it here.</span>
+              <b>Empty folder</b>
+              <span>Click the folder icon on any saved card to add it here.</span>
               <button type="button" className="btn small" onClick={() => setViewMode({ kind: 'all' })}>
                 Go to All saved
               </button>
             </div>
           ) : (
             <div className="orbit-empty">
-              <b>{query.trim() ? 'No saved cards match that search' : viewMode.kind === 'unfoldered' ? 'Every saved card is in a folder' : 'Your Orbit library is empty'}</b>
+              <b>{query.trim() ? 'No saved cards match that search' : viewMode.kind === 'unfoldered' ? 'Every saved card is in a folder' : 'No saved cards yet'}</b>
               <span className="quiet" style={{ fontSize: 12.5 }}>
                 {query.trim()
                   ? 'Try another name or creator handle.'
                   : viewMode.kind === 'unfoldered'
                     ? 'Switch to All saved to browse all bookmarked cards.'
-                    : 'Bookmark any character card from Discover to keep it offline in your vault.'}
+                    : 'Bookmark any character card from Discover to keep it here.'}
               </span>
             </div>
           )
@@ -349,7 +389,7 @@ export function OrbitLibraryView({
                   topLeftSlot={(
                     <button
                       type="button"
-                      className={`orbit-card-action-btn${folderedIdSet.has(c.id.toLowerCase()) ? ' is-saved' : ''}`}
+                      className={`orbit-card-action-btn${folderedIdSet.has(c.id.toLowerCase()) ? ' is-in-folder' : ''}`}
                       title="Organize in folders"
                       aria-label="Organize in folders"
                       onClick={(e) => {
@@ -470,10 +510,21 @@ export function OrbitLibraryView({
             </form>
           )}
 
-          {folders.length === 0 ? (
+          {foldersError ? (
+            <div className="orbit-chats-folder-empty">
+              <span>{foldersError}</span>
+              <button
+                type="button"
+                className="btn small quiet"
+                onClick={() => setFoldersRetrySeq((n) => n + 1)}
+              >
+                Retry
+              </button>
+            </div>
+          ) : folders.length === 0 ? (
             <div className="orbit-chats-folder-empty">
               <IconFolderPlus />
-              <span>Group your bookmarked cards into local folders.</span>
+              <span>Group saved cards into local folders.</span>
             </div>
           ) : (
             <div className="orbit-chats-folder-list">
@@ -501,9 +552,6 @@ export function OrbitLibraryView({
         <div
           className="orbit-modal-backdrop"
           onClick={() => setAssignBot(null)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') setAssignBot(null)
-          }}
         >
           <div
             className="orbit-modal orbit-lib-folder-modal"
@@ -560,6 +608,7 @@ export function OrbitLibraryView({
               }}
             >
               <input
+                ref={modalInputRef}
                 className="orbit-input orbit-folder-inline-input"
                 placeholder="New folder name…"
                 value={modalNewFolder}

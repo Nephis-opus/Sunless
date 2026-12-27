@@ -39,7 +39,7 @@ type HandleKind = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w' | 'radius' |
 
 type SnapGuide = { axis: 'x' | 'y'; pos: number; from: number; to: number }
 
-const ACCENT = '#0D99FF'
+const ACCENT = '#E4E4E7'
 const SNAP_COLOR = '#FF3B8B'
 const DIST_COLOR = '#FF3B30'
 const GUIDE_COLOR = '#00D1FF'
@@ -197,11 +197,14 @@ export class BioCanvasEngine {
     window.addEventListener('keydown', this.onKeyDown)
     window.addEventListener('keyup', this.onKeyUp)
 
-    this.loop()
+    this.invalidate()
   }
 
   destroy() {
-    cancelAnimationFrame(this.rafId)
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId)
+      this.rafId = 0
+    }
     this.ro.disconnect()
     this.canvas.removeEventListener('pointerdown', this.onPointerDown)
     window.removeEventListener('pointermove', this.onPointerMove)
@@ -211,6 +214,7 @@ export class BioCanvasEngine {
     this.canvas.removeEventListener('contextmenu', this.onContextMenu)
     window.removeEventListener('keydown', this.onKeyDown)
     window.removeEventListener('keyup', this.onKeyUp)
+    this.imageCache.clear()
   }
 
   setShowRulers(show: boolean) {
@@ -251,6 +255,9 @@ export class BioCanvasEngine {
 
   invalidate() {
     this.dirty = true
+    if (!this.rafId) {
+      this.rafId = requestAnimationFrame(this.loop)
+    }
   }
 
   setPage(page: BioPage, preserveCamera = true) {
@@ -946,7 +953,7 @@ export class BioCanvasEngine {
         opacity: 100,
         radius: 999,
         visible: true,
-        fill: '#0D99FF',
+        fill: '#E4E4E7',
         fillEnabled: true,
         fillOpacity: 100,
         stroke: '#FFFFFF',
@@ -1630,22 +1637,68 @@ export class BioCanvasEngine {
   }
 
   private loop = () => {
+    this.rafId = 0
     if (this.dirty) {
       this.dirty = false
       this.render()
     }
-    this.rafId = requestAnimationFrame(this.loop)
   }
 
   private getImage(src: string): HTMLImageElement | null {
     const cached = this.imageCache.get(src)
     if (cached) return cached.complete && cached.naturalWidth > 0 ? cached : null
+    if (this.imageCache.size >= 200) {
+      const oldest = this.imageCache.keys().next().value
+      if (oldest) this.imageCache.delete(oldest)
+    }
     const img = new Image()
     img.crossOrigin = 'anonymous'
     img.onload = () => this.invalidate()
+    img.onerror = () => {
+      // Drop broken entry? Keep completed failed img only in current session so we don't spam requests
+      this.invalidate()
+    }
     img.src = src
     this.imageCache.set(src, img)
     return null
+  }
+
+  /** Preload and wait for all visible node images (and image fills) on the current page before exporting. */
+  async waitForImages(timeoutMs = 2500): Promise<void> {
+    const srcs = new Set<string>()
+    for (const n of this.page.nodes) {
+      if (!n.visible) continue
+      if (n.imageSrc) srcs.add(n.imageSrc)
+      if (n.fills) {
+        for (const f of n.fills) {
+          if (f.enabled && f.type === 'image' && f.imageSrc) srcs.add(f.imageSrc)
+        }
+      }
+    }
+    if (srcs.size === 0) return
+    const tasks = Array.from(srcs).map((src) => {
+      const cached = this.imageCache.get(src)
+      if (cached?.complete) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        const img = cached ?? new Image()
+        if (!cached) {
+          if (this.imageCache.size >= 200) {
+            const oldest = this.imageCache.keys().next().value
+            if (oldest) this.imageCache.delete(oldest)
+          }
+          img.crossOrigin = 'anonymous'
+          this.imageCache.set(src, img)
+        }
+        const done = () => resolve()
+        img.addEventListener('load', () => { this.invalidate(); done() }, { once: true })
+        img.addEventListener('error', done, { once: true })
+        if (!cached) img.src = src
+      })
+    })
+    await Promise.race([
+      Promise.all(tasks),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+    ])
   }
 
   private resolveFillStyle(
@@ -1963,7 +2016,7 @@ export class BioCanvasEngine {
         const r = Math.min(node.w, node.h) / 2
         ctx.beginPath()
         ctx.arc(cx, cy, r, 0, Math.PI * 2)
-        ctx.fillStyle = node.fill || '#0D99FF'
+        ctx.fillStyle = node.fill || '#E4E4E7'
         ctx.fill()
         ctx.strokeStyle = '#FFFFFF'
         ctx.lineWidth = 2
@@ -2302,7 +2355,7 @@ export class BioCanvasEngine {
         const tl = this.worldToScreen(b.x, b.y)
         const br = this.worldToScreen(b.x + b.w, b.y + b.h)
         ctx.save()
-        ctx.strokeStyle = 'rgba(13, 153, 255, 0.55)'
+        ctx.strokeStyle = 'rgba(228, 228, 231, 0.55)'
         ctx.lineWidth = 1
         ctx.strokeRect(tl.x + 0.5, tl.y + 0.5, br.x - tl.x, br.y - tl.y)
         ctx.restore()
@@ -2527,7 +2580,7 @@ export class BioCanvasEngine {
       const tl = this.worldToScreen(this.marqueeRect.x, this.marqueeRect.y)
       const br = this.worldToScreen(this.marqueeRect.x + this.marqueeRect.w, this.marqueeRect.y + this.marqueeRect.h)
       ctx.save()
-      ctx.fillStyle = 'rgba(13, 153, 255, 0.12)'
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.08)'
       ctx.strokeStyle = ACCENT
       ctx.lineWidth = 1
       ctx.fillRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y)
@@ -2591,6 +2644,7 @@ export class BioCanvasEngine {
 
       const startWY = Math.floor(this.screenToWorld(0, RULER_SIZE).y / step) * step
       const endWY = this.screenToWorld(0, this.height).y
+      ctx.textBaseline = 'bottom'
       for (let wy = startWY; wy <= endWY; wy += step) {
         const sy = Math.round(this.worldToScreen(0, wy).y) + 0.5
         if (sy < RULER_SIZE) continue
@@ -2599,11 +2653,22 @@ export class BioCanvasEngine {
         ctx.lineTo(RULER_SIZE, sy)
         ctx.stroke()
         ctx.save()
-        ctx.translate(4, sy + 3)
+        ctx.translate(3, sy + 3)
         ctx.rotate(Math.PI / 2)
         ctx.fillText(String(Math.round(wy)), 0, 0)
         ctx.restore()
       }
+
+      // Corner cap so scrolling numbers never overlap the ruler intersection
+      ctx.fillStyle = '#0B0B0E'
+      ctx.fillRect(0, 0, RULER_SIZE, RULER_SIZE)
+      ctx.strokeStyle = '#222228'
+      ctx.beginPath()
+      ctx.moveTo(0, RULER_SIZE - 0.5)
+      ctx.lineTo(RULER_SIZE, RULER_SIZE - 0.5)
+      ctx.moveTo(RULER_SIZE - 0.5, 0)
+      ctx.lineTo(RULER_SIZE - 0.5, RULER_SIZE)
+      ctx.stroke()
       ctx.restore()
     }
 
@@ -2654,19 +2719,7 @@ export class BioCanvasEngine {
       off.width = Math.round(w * scale)
       off.height = Math.round(h * scale)
       ctx.scale(scale, scale)
-      this.drawNode(ctx, target, 0, 0, true)
-      if (target.type === 'frame') {
-        const children = this.page.nodes.filter((c) => c.parentId === target.id && c.visible)
-        ctx.save()
-        if (target.clipContent) {
-          drawRoundedRectPath(ctx, 0, 0, target.w, target.h, target.radius)
-          ctx.clip()
-        }
-        for (const child of children) {
-          this.drawNode(ctx, child, child.x, child.y, true)
-        }
-        ctx.restore()
-      }
+      this.renderSubtree(ctx, this.page.nodes, target, 0, 0, true)
       return mimeType === 'image/webp' ? off.toDataURL('image/webp', quality) : off.toDataURL('image/png')
     }
 
@@ -2691,19 +2744,7 @@ export class BioCanvasEngine {
     ctx.fillStyle = this.page.bg || '#000000'
     ctx.fillRect(0, 0, w, h)
     for (const n of visible.filter((x) => !x.parentId)) {
-      this.drawNode(ctx, n, n.x - minX, n.y - minY, true)
-      if (n.type === 'frame') {
-        const children = visible.filter((c) => c.parentId === n.id)
-        ctx.save()
-        if (n.clipContent) {
-          drawRoundedRectPath(ctx, n.x - minX, n.y - minY, n.w, n.h, n.radius)
-          ctx.clip()
-        }
-        for (const c of children) {
-          this.drawNode(ctx, c, n.x - minX + c.x, n.y - minY + c.y, true)
-        }
-        ctx.restore()
-      }
+      this.renderSubtree(ctx, visible, n, n.x - minX, n.y - minY, true)
     }
     return mimeType === 'image/webp' ? off.toDataURL('image/webp', quality) : off.toDataURL('image/png')
   }

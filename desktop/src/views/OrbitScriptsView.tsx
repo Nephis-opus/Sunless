@@ -688,6 +688,12 @@ export function OrbitScriptsView({
           setScripts((prev) => prev.map((item) => (item.id === updated.id ? updated : item)))
           setExternalScript((prev) => (prev?.id === updated.id ? updated : prev))
         }}
+        onScriptDeleted={(deletedId) => {
+          setScripts((prev) => prev.filter((item) => item.id !== deletedId))
+          setExternalScript((prev) => (prev?.id === deletedId ? null : prev))
+          setSelectedId(null)
+          onEditorOpenChange?.(false)
+        }}
         onBack={() => {
           setSelectedId(null)
           setExternalScript(null)

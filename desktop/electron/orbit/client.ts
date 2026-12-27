@@ -27,11 +27,18 @@ import {
   type OrbitChatMessage,
   type OrbitChatSession,
   type OrbitCreator,
+  type OrbitCreatorCardHit,
+  type OrbitCreatorPreviewBot,
   type OrbitCreatorProfileResult,
+  type OrbitCreatorSearchParams,
+  type OrbitCreatorSearchResult,
+  type OrbitNotification,
+  type OrbitNotificationsResult,
   type OrbitOfficialTag,
   type OrbitPersona,
   type OrbitPersonaGroup,
   type OrbitReview,
+  type OrbitReviewGifItem,
   type OrbitReviewReply,
   type OrbitReviewsResult,
   type OrbitCreateScriptInput,
@@ -54,8 +61,8 @@ const TRENDING_POOL_BATCH_SIZE = 4
 const REFRESH_LEAD_MS = 5 * 60 * 1000
 
 const UPSTREAM_MIRRORS = [
-  { name: 'janitorai', base: 'https://janitorai.com/mb', origin: 'https://janitorai.com' },
-  { name: 'jani', base: 'https://jani.com/hampter', origin: 'https://jani.com' },
+  { name: 'janitorai', base: 'https://janitorai.com/hampter', origin: 'https://janitorai.com' },
+  { name: 'janitorai_mb', base: 'https://janitorai.com/mb', origin: 'https://janitorai.com' },
 ] as const
 
 export type OrbitClientDeps = {
@@ -575,6 +582,9 @@ export class OrbitClient {
     if (this.authGeneration !== gen) {
       return { ok: false, status: this.getAccountStatus(), error: 'Session changed during sync.' }
     }
+    if (!sync.ok) {
+      return { ok: false, status: sync.status, error: sync.error || 'Could not verify JanitorAI session.' }
+    }
     onProgress?.({ label: 'Finishing up…', progress: 98 })
     return { ok: true, status: sync.status }
   }
@@ -734,7 +744,148 @@ export class OrbitClient {
       groupId,
       groupName: group?.name,
       order: typeof raw?.order === 'number' ? raw.order : undefined,
+      isDefault: Boolean(raw?.is_default ?? raw?.isDefault),
       updatedAt: Date.parse(String(raw?.updated_at ?? raw?.created_at ?? '')) || Date.now(),
+    }
+  }
+
+  private buildProfileDefaultPersona(
+    profile: Record<string, any> | null | undefined,
+    fallbackUsername?: string,
+    fallbackAvatar?: string,
+  ): OrbitPersona | null {
+    if (!profile || typeof profile !== 'object') return null
+    const name = String(profile.name ?? profile.user_name ?? fallbackUsername ?? '').trim()
+    if (!name) return null
+    const avatar = resolveCreatorAvatarUrl(profile.avatar) || String(fallbackAvatar ?? '').trim()
+    const description = String(profile.profile ?? '').trim()
+    return {
+      id: 'default',
+      name,
+      avatar,
+      pronouns: 'they/them',
+      description,
+      groupId: null,
+      order: -1,
+      isDefault: true,
+      updatedAt: Date.parse(String(profile.updated_at ?? '')) || Date.now(),
+    }
+  }
+
+  private extractPersonaArray(raw: any): any[] | null {
+    if (Array.isArray(raw)) return raw
+    if (raw && typeof raw === 'object') {
+      if (Array.isArray(raw.data)) return raw.data
+      if (Array.isArray(raw.personas)) return raw.personas
+      if (Array.isArray(raw.items)) return raw.items
+    }
+    return null
+  }
+
+  async syncPersonasDetailed(
+    aborted?: () => boolean,
+    preloadedProfile?: Record<string, any> | null,
+  ): Promise<{
+    ok: boolean
+    activeId: string
+    items: OrbitPersona[]
+    groups: OrbitPersonaGroup[]
+    importedCount: number
+    error?: string
+  }> {
+    const gen = this.authGeneration
+    const isAborted = () => this.authGeneration !== gen || Boolean(aborted?.())
+    const status = await this.getFreshAccountStatus()
+    if (isAborted()) {
+      return { ok: false, ...this.deps.store.listPersonas(), importedCount: 0, error: 'Account changed during sync.' }
+    }
+    if (!status.connected || status.expired || !status.userId) {
+      return {
+        ok: false,
+        ...this.deps.store.listPersonas(),
+        importedCount: 0,
+        error: status.expired ? 'JanitorAI session expired — reconnect in Browser.' : 'Sign in to JanitorAI to sync personas.',
+      }
+    }
+
+    const [pRes, gRes, mineProfileRes] = await Promise.all([
+      this.fetchJsonFromMirrors<any>('/personas/mine', 10_000).catch(() => null),
+      this.fetchJsonFromMirrors<any[]>('/persona-groups/mine', 8_000).catch(() => null),
+      preloadedProfile !== undefined
+        ? Promise.resolve(preloadedProfile ? { data: preloadedProfile } : null)
+        : this.fetchJsonFromMirrors<Record<string, any>>('/profiles/mine', 8_000).catch(() => null),
+    ])
+    if (isAborted()) {
+      return { ok: false, ...this.deps.store.listPersonas(), importedCount: 0, error: 'Account changed during sync.' }
+    }
+
+    let profileObj: Record<string, any> | null =
+      mineProfileRes?.data && typeof mineProfileRes.data === 'object' ? mineProfileRes.data : null
+    if (!profileObj) {
+      const userProf = await this.fetchJsonFromMirrors<Record<string, any>>(
+        `/profiles/${encodeURIComponent(status.userId)}`,
+        6_000,
+      ).catch(() => null)
+      if (isAborted()) {
+        return { ok: false, ...this.deps.store.listPersonas(), importedCount: 0, error: 'Account changed during sync.' }
+      }
+      if (userProf?.data && typeof userProf.data === 'object') {
+        profileObj = userProf.data
+      }
+    }
+
+    const rawGroups = Array.isArray(gRes?.data) ? gRes.data : []
+    const groups: OrbitPersonaGroup[] = rawGroups
+      .filter((g) => g && g.id && g.name)
+      .map((g) => ({
+        id: String(g.id),
+        name: String(g.name),
+        color: typeof g.color === 'string' ? g.color : undefined,
+        order: typeof g.order === 'number' ? g.order : undefined,
+      }))
+      .sort((a, b) => (a.order ?? 999) - (b.order ?? 999))
+    const groupMap = new Map(groups.map((g) => [g.id, g]))
+
+    const rawPersonas = this.extractPersonaArray(pRes?.data)
+    const defaultPersona = this.buildProfileDefaultPersona(profileObj, status.username, status.avatar)
+
+    if (!rawPersonas && !defaultPersona) {
+      return {
+        ok: false,
+        ...this.deps.store.listPersonas(),
+        importedCount: 0,
+        error: 'Could not reach JanitorAI personas endpoint.',
+      }
+    }
+
+    const syncedList: OrbitPersona[] = []
+    if (defaultPersona) syncedList.push(defaultPersona)
+    if (rawPersonas) {
+      const mapped = rawPersonas
+        .map((item) => this.mapUpstreamPersona(item, groupMap))
+        .filter((x): x is OrbitPersona => Boolean(x))
+        .sort((a, b) => (a.order ?? 999) - (b.order ?? 999))
+      syncedList.push(...mapped)
+    } else {
+      // Preserve existing synced UUID personas if only /profiles/mine succeeded
+      const existing = this.deps.store.listPersonas().items.filter((p) => p.id !== 'default' && /^[0-9a-f-]{36}$/i.test(p.id))
+      syncedList.push(...existing)
+    }
+
+    const finalGroups = Array.isArray(gRes?.data) ? groups : this.deps.store.listPersonas().groups
+    const updated = this.deps.store.replaceSyncedPersonas(syncedList, finalGroups)
+    if (!rawPersonas) {
+      return {
+        ok: false,
+        ...updated,
+        importedCount: updated.items.length,
+        error: 'Loaded default persona, but could not fetch /personas/mine from JanitorAI.',
+      }
+    }
+    return {
+      ok: true,
+      ...updated,
+      importedCount: syncedList.length,
     }
   }
 
@@ -789,75 +940,21 @@ export class OrbitClient {
     await yieldLoop()
     if (aborted()) return emptyAbort()
 
-    // Sync real JanitorAI personas + persona groups (/personas/mine, /persona-groups/mine)
+    // Sync real JanitorAI default profile persona + /personas/mine + /persona-groups/mine
     onProgress?.({ label: 'Syncing personas & groups…', progress: 26 })
-    let importedPersonas = 0
-    const [pRes, gRes] = await Promise.all([
-      this.fetchJsonFromMirrors<any[]>('/personas/mine', 8_000),
-      this.fetchJsonFromMirrors<any[]>('/persona-groups/mine', 6_000),
-    ])
+    const personaSync = await this.syncPersonasDetailed(aborted, profRes?.data ?? null)
     if (aborted()) return emptyAbort()
-    const rawGroups = Array.isArray(gRes?.data) ? gRes.data : []
-    const groups: OrbitPersonaGroup[] = rawGroups
-      .filter((g) => g && g.id && g.name)
-      .map((g) => ({
-        id: String(g.id),
-        name: String(g.name),
-        color: typeof g.color === 'string' ? g.color : undefined,
-        order: typeof g.order === 'number' ? g.order : undefined,
-      }))
-      .sort((a, b) => (a.order ?? 999) - (b.order ?? 999))
-    const groupMap = new Map(groups.map((g) => [g.id, g]))
-
-    if (Array.isArray(pRes?.data)) {
-      const synced = pRes.data
-        .map((item) => this.mapUpstreamPersona(item, groupMap))
-        .filter((x): x is OrbitPersona => Boolean(x))
-        .sort((a, b) => (a.order ?? 999) - (b.order ?? 999))
-      this.deps.store.replaceSyncedPersonas(synced, groups)
-      importedPersonas = synced.length
-    }
+    const importedPersonas = personaSync.importedCount
+    const personasSynced = personaSync.ok
     await yieldLoop()
     if (aborted()) return emptyAbort()
 
     // Pull real followed creators list from upstream (/following/v2/myfollowing)
     onProgress?.({ label: 'Syncing followed creators…', progress: 38 })
-    let importedFollowing = 0
-    let followingSynced = false
-    for (const ep of ['/following/v2/myfollowing', '/follows', '/users/following', `/profiles/${encodeURIComponent(status.userId)}/following`]) {
-      if (aborted()) return emptyAbort()
-      const fRes = await this.fetchJsonFromMirrors<any>(ep, 6_000)
-      if (aborted()) return emptyAbort()
-      const arr = Array.isArray(fRes?.data) ? fRes.data : Array.isArray(fRes?.data?.data) ? fRes.data.data : null
-      if (arr) {
-        const entries: { id: string; creator?: OrbitCreator }[] = []
-        for (const item of arr) {
-          const cid = String(item?.user_id ?? item?.following_id ?? item?.creator_id ?? item?.id ?? item ?? '').trim()
-          if (!cid || !/^[0-9a-f-]{16,}$/i.test(cid)) continue
-          const uname = String(item?.user_name ?? item?.username ?? item?.name ?? '').trim()
-          entries.push({
-            id: cid,
-            creator: uname
-              ? {
-                  id: cid,
-                  username: uname,
-                  displayName: uname,
-                  avatar: resolveCreatorAvatarUrl(item?.avatar),
-                  bio: '',
-                  followers: 0,
-                  totalBots: 0,
-                  badges: [],
-                  updatedAt: Date.now(),
-                }
-              : undefined,
-          })
-        }
-        this.deps.store.replaceFollowing(entries)
-        importedFollowing = entries.length
-        followingSynced = true
-        break
-      }
-    }
+    const folSync = await this.syncFollowingList(aborted)
+    if (aborted()) return emptyAbort()
+    const importedFollowing = folSync.count
+    const followingSynced = folSync.ok
     await yieldLoop()
     if (aborted()) return emptyAbort()
 
@@ -873,14 +970,14 @@ export class OrbitClient {
     if (aborted()) return emptyAbort()
 
     onProgress?.({ label: 'Syncing chat history…', progress: 82 })
-    const syncedChats = await this.syncChats().catch(() => null)
+    const syncedChats = await this.syncChats(25, { maxDurationMs: 25_000, onProgress }).catch(() => null)
     await yieldLoop()
     if (aborted()) return emptyAbort()
 
     const importedFavorites = syncedFavorites ? syncedFavorites.length : 0
     const importedMyCharacters = syncedMyCharacters ? syncedMyCharacters.length : 0
     const importedChats = syncedChats ? syncedChats.filter((s) => Boolean(s.upstreamChatId)).length : 0
-    const anyUpstreamOk = Boolean(profRes?.data || Array.isArray(pRes?.data) || followingSynced)
+    const anyUpstreamOk = Boolean(profRes?.data || personasSynced || followingSynced)
 
     return {
       ok: anyUpstreamOk,
@@ -903,7 +1000,36 @@ export class OrbitClient {
   ): Promise<{ activeId: string; items: OrbitPersona[]; groups: OrbitPersonaGroup[]; synced?: boolean; syncError?: string }> {
     const status = await this.getFreshAccountStatus()
     const cleanId = String(input.id ?? '').trim()
+    const isProfileDefault = cleanId === 'default'
     const isUuid = /^[0-9a-f-]{36}$/i.test(cleanId)
+
+    if (isProfileDefault) {
+      const lockedInput: Partial<OrbitPersona> & { name: string } = {
+        ...input,
+        id: 'default',
+        pronouns: 'they/them',
+        groupId: null,
+        isDefault: true,
+      }
+      if (status.connected && !status.expired) {
+        const res = await this.fetchJsonFromMirrors<any>('/profiles/mine', 8_000, {
+          method: 'PATCH',
+          body: {
+            avatar: String(input.avatar ?? '').trim(),
+            name: input.name.trim(),
+            profile: String(input.description ?? '').trim(),
+          },
+        }).catch(() => null)
+        if (res) {
+          if (status.userId) {
+            this.updateSavedAccountProfile(status.userId, input.name.trim(), String(input.avatar ?? '').trim())
+          }
+          return { ...this.deps.store.savePersona(lockedInput), synced: true }
+        }
+        return { ...this.deps.store.savePersona(lockedInput), synced: false, syncError: 'Upstream rejected default persona update' }
+      }
+      return { ...this.deps.store.savePersona(lockedInput), synced: false, syncError: 'Sign in to sync default persona' }
+    }
 
     if (status.connected && !status.expired) {
       const { items: currentItems, groups } = this.deps.store.listPersonas()
@@ -921,19 +1047,25 @@ export class OrbitClient {
         const res = await this.fetchJsonFromMirrors<any>(`/personas/${encodeURIComponent(cleanId)}`, 8_000, {
           method: 'PATCH',
           body: baseBody,
-        })
+        }).catch(() => null)
         const nextGroup = input.groupId || null
         const prevGroup = prevPersona?.groupId || null
+        let groupMoveFailed = false
         if (nextGroup !== prevGroup) {
-          await this.fetchJsonFromMirrors(`/personas/${encodeURIComponent(cleanId)}/group`, 6_000, {
+          const gMove = await this.fetchJsonFromMirrors(`/personas/${encodeURIComponent(cleanId)}/group`, 6_000, {
             method: 'PATCH',
             body: { groupId: nextGroup },
           }).catch(() => null)
+          if (!gMove) groupMoveFailed = true
         }
         if (res?.data?.id) {
-          const mapped = this.mapUpstreamPersona({ ...res.data, groupId: nextGroup }, groupMap)
+          const mapped = this.mapUpstreamPersona({ ...res.data, groupId: groupMoveFailed ? prevGroup : nextGroup }, groupMap)
           if (mapped) {
-            return { ...this.deps.store.savePersona({ ...mapped, isDefault: input.isDefault }), synced: true }
+            return {
+              ...this.deps.store.savePersona({ ...mapped, isDefault: Boolean(input.isDefault) }),
+              synced: !groupMoveFailed,
+              ...(groupMoveFailed ? { syncError: 'Persona saved, but moving group failed on JanitorAI' } : {}),
+            }
           }
         }
         return { ...this.deps.store.savePersona(input), synced: false, syncError: 'Upstream rejected persona update' }
@@ -943,35 +1075,54 @@ export class OrbitClient {
         const res = await this.fetchJsonFromMirrors<any>('/personas', 8_000, {
           method: 'POST',
           body: baseBody,
-        })
+        }).catch(() => null)
         if (res?.data?.id) {
           const mapped = this.mapUpstreamPersona(res.data, groupMap)
           if (mapped) {
-            return { ...this.deps.store.savePersona({ ...mapped, isDefault: input.isDefault }), synced: true }
+            return { ...this.deps.store.savePersona({ ...mapped, isDefault: Boolean(input.isDefault) }), synced: true }
           }
         }
         return { ...this.deps.store.savePersona(input), synced: false, syncError: 'Upstream rejected new persona' }
       }
     }
 
-    return { ...this.deps.store.savePersona(input), synced: false }
+    return {
+      ...this.deps.store.savePersona(input),
+      synced: false,
+      syncError: !status.connected || status.expired ? 'Saved locally only (not signed in)' : 'Saved locally only (non-synced persona ID)',
+    }
   }
 
   async deletePersonaUpstream(
     id: string,
-  ): Promise<{ activeId: string; items: OrbitPersona[]; groups: OrbitPersonaGroup[]; synced?: boolean }> {
+  ): Promise<{ ok: boolean; error?: string; activeId: string; items: OrbitPersona[]; groups: OrbitPersonaGroup[]; synced?: boolean }> {
     const cleanId = id.trim()
-    let synced = false
+    const target = this.deps.store.listPersonas().items.find((p) => p.id === cleanId)
+    if (!target) {
+      return { ok: false, error: 'Persona not found.', ...this.deps.store.listPersonas(), synced: false }
+    }
+    if (target.id === 'default' || target.isDefault) {
+      return { ok: false, error: 'Default persona cannot be deleted.', ...this.deps.store.listPersonas(), synced: false }
+    }
     if (/^[0-9a-f-]{36}$/i.test(cleanId)) {
       const status = await this.getFreshAccountStatus()
-      if (status.connected && !status.expired) {
-        const res = await this.fetchJsonFromMirrors(`/personas/${encodeURIComponent(cleanId)}`, 6_000, {
-          method: 'DELETE',
-        }).catch(() => null)
-        synced = Boolean(res)
+      if (!status.connected || status.expired) {
+        return { ok: false, error: 'Sign in to JanitorAI to delete this persona.', ...this.deps.store.listPersonas(), synced: false }
       }
+      const res = await this.requestMirrorsDetailed(`/personas/${encodeURIComponent(cleanId)}`, 8_000, {
+        method: 'DELETE',
+      }).catch(() => null)
+      if (!res?.ok) {
+        return {
+          ok: false,
+          error: res?.status ? `Could not delete persona (HTTP ${res.status}).` : 'Could not reach JanitorAI to delete persona.',
+          ...this.deps.store.listPersonas(),
+          synced: false,
+        }
+      }
+      return { ok: true, ...this.deps.store.deletePersona(cleanId), synced: true }
     }
-    return { ...this.deps.store.deletePersona(cleanId), synced }
+    return { ok: true, ...this.deps.store.deletePersona(cleanId), synced: false }
   }
 
   // ---- Persona Groups (Synced with JanitorAI /hampter/persona-groups) ----
@@ -1601,11 +1752,13 @@ export class OrbitClient {
           items,
           total: filtered.length,
           page,
+          pageSize: limit,
           hasMore: start + items.length < filtered.length,
           source: pool.source,
         }
       }
     } else {
+      const gen = this.authGeneration
       const cacheKey = `${q.toLowerCase()}:${backendSort}:${tag.toLowerCase()}:${page}:${limit}:${unmaskedOnly}`
       const cached = !params.forceRefresh ? this.feedCache.get(cacheKey) : undefined
       if (cached && Date.now() < cached.exp) {
@@ -1630,10 +1783,13 @@ export class OrbitClient {
           items,
           total,
           page,
+          pageSize: PAGE_SIZE_CREATOR,
           hasMore: page * PAGE_SIZE_CREATOR < total || res.data.data.length >= PAGE_SIZE_CREATOR,
           source: `${res.source}_live`,
         }
-        this.feedCache.set(cacheKey, { exp: Date.now() + FEED_TTL_MS, data: result })
+        if (this.authGeneration === gen) {
+          this.feedCache.set(cacheKey, { exp: Date.now() + FEED_TTL_MS, data: result })
+        }
         return result
       }
     }
@@ -1644,6 +1800,7 @@ export class OrbitClient {
       items: localItems,
       total: localItems.length,
       page: 1,
+      pageSize: limit,
       hasMore: false,
       source: 'local_vault',
       offline: true,
@@ -1661,6 +1818,299 @@ export class OrbitClient {
     return { ok: false }
   }
 
+  async searchCreators(params: OrbitCreatorSearchParams = {}): Promise<OrbitCreatorSearchResult> {
+    const q = (params.q ?? '').trim()
+    const page = Math.max(1, Math.floor(params.page ?? 1))
+    const mode = params.mode === 'all' ? 'all' : 'foryou'
+
+    const qs = new URLSearchParams()
+    qs.set('mode', mode)
+    qs.set('page', String(page))
+    if (q) qs.set('search', q)
+    const pathAndQuery = `/profiles/search?${qs.toString()}`
+
+    type RawCreatorSearchPayload = { data?: any[]; page?: number; size?: number; total?: number }
+    let payload: RawCreatorSearchPayload | null = null
+
+    try {
+      await this.ensureFreshToken().catch(() => {})
+      const ac = new AbortController()
+      const timer = setTimeout(() => ac.abort(), 12_000)
+      try {
+        const r = await this.fetchFn(`https://janitorai.com/hampter${pathAndQuery}`, {
+          headers: this.authHeaders('https://janitorai.com'),
+          signal: ac.signal,
+        })
+        if (r.ok) {
+          const text = await r.text()
+          if (text && !/^\s*(?:<!doctype|<html\b)/i.test(text)) {
+            const j = JSON.parse(text) as RawCreatorSearchPayload
+            if (j && Array.isArray(j.data)) payload = j
+          }
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+    } catch {}
+
+    if (!payload) {
+      const mirrorRes = await this.fetchJsonFromMirrors<RawCreatorSearchPayload>(pathAndQuery, 12_000)
+      if (mirrorRes?.data && Array.isArray(mirrorRes.data.data)) {
+        payload = mirrorRes.data
+      }
+    }
+
+    if (!payload) {
+      return { items: [], total: 0, page, pageSize: 10, hasMore: false, offline: true }
+    }
+
+    const pageSize = Math.max(1, Number(payload.size) || 10)
+    const total = Math.max(0, Number(payload.total) || 0)
+    const items: OrbitCreatorCardHit[] = []
+
+    for (const raw of payload.data ?? []) {
+      if (!raw || typeof raw !== 'object') continue
+      const id = String(raw.id ?? '').trim()
+      if (!id || this.deps.store.isCreatorPrebanned(id)) continue
+      const username = String(raw.user_name ?? raw.name ?? id).trim() || id
+      if (isPrebannedCreator(username)) continue
+
+      const rawPreviews = Array.isArray(raw.character_avatar_previews) ? raw.character_avatar_previews : []
+      const previews: OrbitCreatorPreviewBot[] = []
+      for (const b of rawPreviews.slice(0, 3)) {
+        if (!b || typeof b !== 'object') continue
+        const botId = String(b.id ?? '').trim()
+        if (!botId) continue
+        const rawChats = b.total_chat_count ?? b.chat_count ?? b.total_chats ?? b.chats ?? b.stats?.chat
+        const chatNum = rawChats !== undefined && rawChats !== null && Number.isFinite(Number(rawChats))
+          ? Number(rawChats)
+          : undefined
+        previews.push({
+          id: botId,
+          name: String(b.name ?? b.title ?? '').trim(),
+          avatar: b.avatar ? resolveMediaUrl(String(b.avatar)) : '',
+          chatCount: chatNum,
+        })
+      }
+
+      items.push({
+        id,
+        username,
+        avatar: raw.avatar ? resolveCreatorAvatarUrl(String(raw.avatar)) : '',
+        followers: Number.isFinite(Number(raw.followers_count)) ? Math.max(0, Number(raw.followers_count)) : 0,
+        totalBots: Number.isFinite(Number(raw.character_count)) ? Math.max(0, Number(raw.character_count)) : 0,
+        isVerified: Boolean(raw.is_verified),
+        plusBadge: Boolean(raw.plusbadge),
+        previews,
+      })
+    }
+
+    return {
+      items,
+      total,
+      page: Math.max(1, Number(payload.page) || page),
+      pageSize,
+      hasMore: page * pageSize < total,
+      offline: false,
+    }
+  }
+
+  async fetchNotifications(opts?: {
+    limit?: number
+    offset?: number
+    archived?: boolean
+  }): Promise<OrbitNotificationsResult> {
+    const limit = Math.max(1, Math.min(50, Math.floor(opts?.limit ?? 15)))
+    const offset = Math.max(0, Math.floor(opts?.offset ?? 0))
+    const archived = Boolean(opts?.archived)
+    await this.ensureFreshToken().catch(() => {})
+    const status = this.getAccountStatus()
+    const userId = (status.userId || '').trim()
+    if (!status.connected || !userId) {
+      return {
+        ok: false,
+        items: [],
+        unreadCount: 0,
+        hasMore: false,
+        offset,
+        limit,
+        error: 'Sign in to JanitorAI to view notifications.',
+      }
+    }
+
+    const url = `https://janitorai.com/notifs/api/notifications/${encodeURIComponent(userId)}?archived=${archived ? 'true' : 'false'}&limit=${limit}&offset=${offset}`
+    const ac = new AbortController()
+    const timer = setTimeout(() => ac.abort(), 12_000)
+    try {
+      const r = await this.fetchFn(url, {
+        headers: this.authHeaders('https://janitorai.com'),
+        signal: ac.signal,
+      })
+      if (!r.ok) {
+        return {
+          ok: false,
+          items: [],
+          unreadCount: 0,
+          hasMore: false,
+          offset,
+          limit,
+          error: `Notifications request failed (${r.status})`,
+        }
+      }
+      const text = await r.text()
+      if (!text || /^\s*(?:<!doctype|<html\b)/i.test(text)) {
+        return {
+          ok: false,
+          items: [],
+          unreadCount: 0,
+          hasMore: false,
+          offset,
+          limit,
+          error: 'JanitorAI returned an unexpected response.',
+        }
+      }
+      const j = JSON.parse(text) as { notifications?: any[]; hasMore?: boolean }
+      const rawList = Array.isArray(j?.notifications) ? j.notifications : []
+      const items: OrbitNotification[] = []
+      for (const n of rawList) {
+        if (!n || typeof n !== 'object') continue
+        const id = String(n.id ?? '').trim()
+        if (!id) continue
+        const redirectUrl = String(n.redirect?.url ?? '').trim()
+        const charMatch = redirectUrl.match(/\/characters\/([0-9a-f-]{8,36})/i)
+        const profMatch = redirectUrl.match(/\/profiles\/([0-9a-f-]{8,36})/i)
+        const dataObj = n.data && typeof n.data === 'object' ? n.data : {}
+        const rawCharId = typeof dataObj.characterId === 'string' ? dataObj.characterId.trim() : ''
+        const characterId = rawCharId || charMatch?.[1] || undefined
+        const creatorId = profMatch?.[1] || undefined
+        const rawCount = dataObj.count
+        const count = rawCount !== undefined && rawCount !== null && Number.isFinite(Number(rawCount))
+          ? Number(rawCount)
+          : undefined
+        const rawBotImg = dataObj.characterAvatar ?? dataObj.character_avatar ?? dataObj.botAvatar ?? dataObj.image ?? n.image
+        const rawUserImg = dataObj.userAvatar ?? dataObj.user_avatar ?? dataObj.actorAvatar ?? dataObj.avatar ?? n.avatar
+        let image = ''
+        if (typeof rawBotImg === 'string' && rawBotImg.trim()) {
+          image = resolveMediaUrl(rawBotImg.trim())
+        } else if (typeof rawUserImg === 'string' && rawUserImg.trim()) {
+          image = resolveCreatorAvatarUrl(rawUserImg.trim())
+        } else if (characterId) {
+          image = this.deps.store.getCard(characterId)?.avatar || ''
+        }
+        items.push({
+          id,
+          subject: String(n.subject ?? '').trim(),
+          body: String(n.body ?? '').trim(),
+          workflow: String(n.workflow ?? '').trim(),
+          createdAt: String(n.createdAt ?? '').trim(),
+          isRead: Boolean(n.isRead),
+          isArchived: Boolean(n.isArchived),
+          redirectUrl,
+          characterId,
+          characterName: typeof dataObj.characterName === 'string' ? dataObj.characterName.trim() : undefined,
+          creatorId,
+          image: image || undefined,
+          count,
+        })
+      }
+
+      // Best-effort avatar lookup for uncached bot notifications (capped at 6 per page, fast timeout)
+      const missingCharIds = Array.from(
+        new Set(items.filter((it) => !it.image && it.characterId).map((it) => it.characterId!)),
+      ).slice(0, 6)
+      if (missingCharIds.length > 0) {
+        const fetchedAvatars = new Map<string, string>()
+        await Promise.all(
+          missingCharIds.map(async (cid) => {
+            try {
+              const rBot = await this.fetchFn(`https://janitorai.com/hampter/characters/${encodeURIComponent(cid)}`, {
+                headers: this.authHeaders('https://janitorai.com'),
+                signal: AbortSignal.timeout(3500),
+              })
+              if (!rBot.ok) return
+              const txt = await rBot.text()
+              if (!txt || /^\s*(?:<!doctype|<html\b)/i.test(txt)) return
+              const rawBot = JSON.parse(txt) as Record<string, any>
+              if (rawBot?.avatar) fetchedAvatars.set(cid, resolveMediaUrl(String(rawBot.avatar)))
+            } catch {}
+          }),
+        )
+        for (const it of items) {
+          if (!it.image && it.characterId && fetchedAvatars.has(it.characterId)) {
+            it.image = fetchedAvatars.get(it.characterId)
+          }
+        }
+      }
+      const hdr = r.headers.get('x-notification-count')
+      const parsedHdr = hdr !== null && hdr.trim() !== '' && Number.isFinite(Number(hdr))
+        ? Math.max(0, Math.floor(Number(hdr)))
+        : null
+      const unreadCount = parsedHdr !== null ? parsedHdr : items.filter((it) => !it.isRead).length
+      return {
+        ok: true,
+        items,
+        unreadCount,
+        hasMore: Boolean(j?.hasMore),
+        offset,
+        limit,
+      }
+    } catch (e) {
+      return {
+        ok: false,
+        items: [],
+        unreadCount: 0,
+        hasMore: false,
+        offset,
+        limit,
+        error: e instanceof Error ? e.message : 'Could not load notifications.',
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async markAllNotificationsRead(): Promise<{ ok: boolean; error?: string }> {
+    await this.ensureFreshToken().catch(() => {})
+    const status = this.getAccountStatus()
+    const userId = (status.userId || '').trim()
+    if (!status.connected || !userId) return { ok: false, error: 'Sign in to JanitorAI first.' }
+    try {
+      const r = await this.fetchFn(
+        `https://janitorai.com/notifs/api/notifications/read-all/${encodeURIComponent(userId)}`,
+        {
+          method: 'POST',
+          headers: this.authHeaders('https://janitorai.com'),
+          signal: AbortSignal.timeout(10_000),
+        },
+      )
+      if (!r.ok) return { ok: false, error: `Mark all read failed (${r.status})` }
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : 'Could not mark notifications read.' }
+    }
+  }
+
+  async archiveAllNotifications(): Promise<{ ok: boolean; error?: string }> {
+    await this.ensureFreshToken().catch(() => {})
+    const status = this.getAccountStatus()
+    const userId = (status.userId || '').trim()
+    if (!status.connected || !userId) return { ok: false, error: 'Sign in to JanitorAI first.' }
+    try {
+      const r = await this.fetchFn(
+        `https://janitorai.com/notifs/api/notifications/archive-all/${encodeURIComponent(userId)}`,
+        {
+          method: 'POST',
+          headers: this.authHeaders('https://janitorai.com'),
+          signal: AbortSignal.timeout(10_000),
+        },
+      )
+      if (!r.ok) return { ok: false, error: `Clear notifications failed (${r.status})` }
+      return { ok: true }
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : 'Could not clear notifications.' }
+    }
+  }
+
   private async fetchFullCharacterRaw(
     cleanId: string,
     timeoutMs = 15_000,
@@ -1675,20 +2125,24 @@ export class OrbitClient {
     let source = detailRes?.source || 'janitorai'
 
     const hasFirstMessages = Array.isArray(raw?.first_messages) && raw.first_messages.length > 0
+    const rawDescLen = String(raw?.description ?? '').length
     const needsFallback =
       !raw ||
       !raw.personality ||
       !raw.first_message ||
+      rawDescLen === 4096 ||
       (!hasFirstMessages && Boolean(opts?.forceAuthFallback))
 
     if (needsFallback) {
       await this.ensureFreshToken().catch(() => {})
       for (const ep of [
         { name: 'janitorai', url: `https://janitorai.com/hampter/characters/${encodeURIComponent(cleanId)}`, origin: 'https://janitorai.com' },
-        { name: 'jani', url: `https://jani.com/hampter/characters/${encodeURIComponent(cleanId)}`, origin: 'https://jani.com' },
       ]) {
         try {
-          const r = await this.fetchFn(ep.url, { headers: this.authHeaders(ep.origin) })
+          const r = await this.fetchFn(ep.url, {
+            headers: this.authHeaders(ep.origin),
+            signal: AbortSignal.timeout(10_000),
+          })
           if (!r.ok) continue
           const j = (await r.json().catch(() => null)) as Record<string, any> | null
           if (j && typeof j === 'object' && (j.id || j.name)) {
@@ -1698,7 +2152,18 @@ export class OrbitClient {
                 : Array.isArray(raw?.first_messages)
                   ? raw.first_messages
                   : j.first_messages
-            raw = raw ? { ...raw, ...j, ...(mergedFirstMessages !== undefined ? { first_messages: mergedFirstMessages } : {}) } : j
+            const mergedDescription =
+              String(j.description ?? '').length >= rawDescLen
+                ? j.description
+                : raw?.description
+            raw = raw
+              ? {
+                  ...raw,
+                  ...j,
+                  ...(mergedFirstMessages !== undefined ? { first_messages: mergedFirstMessages } : {}),
+                  ...(mergedDescription !== undefined ? { description: mergedDescription } : {}),
+                }
+              : j
             source = ep.name
             break
           }
@@ -2034,12 +2499,13 @@ export class OrbitClient {
     const firstRows = firstRes.data.data
     const pageSize = Number(firstRes.data.size ?? firstRows.length) || 34
     const total = Number(firstRes.data.total ?? firstRows.length) || firstRows.length
-    const totalPages = firstRows.length === 0 ? 1 : Math.min(50, Math.max(1, Math.ceil(total / pageSize)))
+    const rawTotalPages = firstRows.length === 0 ? 1 : Math.max(1, Math.ceil(total / pageSize))
+    const totalPages = Math.min(50, rawTotalPages)
 
     const pageBuckets = new Map<number, any[]>()
     pageBuckets.set(1, firstRows)
 
-    let complete = true
+    let complete = rawTotalPages <= 50
     if (totalPages > 1) {
       const remaining = Array.from({ length: totalPages - 1 }, (_, i) => i + 2)
       for (let i = 0; i < remaining.length; i += 5) {
@@ -2071,33 +2537,69 @@ export class OrbitClient {
 
   /** Pull all upstream JanitorAI favorites (/characters?mode=all&favorites=true&page=1..N) into Library vault. */
   async syncFavorites(): Promise<OrbitCard[]> {
+    const res = await this.syncFavoritesDetailed()
+    return res.cards
+  }
+
+  async syncFavoritesDetailed(): Promise<{ ok: boolean; complete: boolean; cards: OrbitCard[]; error?: string }> {
     const gen = this.authGeneration
     const status = await this.getFreshAccountStatus()
     if (this.authGeneration !== gen || !status.connected || status.expired) {
-      return this.deps.store.listSavedCards('')
+      return {
+        ok: false,
+        complete: false,
+        cards: this.deps.store.listSavedCards(''),
+        error: !status.connected || status.expired ? 'Sign in to JanitorAI to sync favorites.' : 'Account changed during sync.',
+      }
     }
     const result = await this.fetchPaginatedCards((p) => `/characters?mode=all&favorites=true&page=${p}`)
-    if (this.authGeneration !== gen) return this.deps.store.listSavedCards('')
-    if (result?.complete) {
-      this.deps.store.replaceSaved(result.cards)
+    if (this.authGeneration !== gen) {
+      return { ok: false, complete: false, cards: this.deps.store.listSavedCards(''), error: 'Account changed during sync.' }
     }
-    return this.deps.store.listSavedCards('')
+    if (!result?.complete) {
+      return {
+        ok: false,
+        complete: false,
+        cards: this.deps.store.listSavedCards(''),
+        error: 'Could not sync all favorites from JanitorAI (incomplete response or rate limited). Showing cached library.',
+      }
+    }
+    this.deps.store.replaceSaved(result.cards)
+    return { ok: true, complete: true, cards: this.deps.store.listSavedCards('') }
   }
 
   /** Pull all creator-owned JanitorAI bots — public and private — via /characters/v2/mine. */
   async syncMyCharacters(): Promise<OrbitCard[]> {
+    const res = await this.syncMyCharactersDetailed()
+    return res.cards
+  }
+
+  async syncMyCharactersDetailed(): Promise<{ ok: boolean; complete: boolean; cards: OrbitCard[]; error?: string }> {
     const gen = this.authGeneration
     const status = await this.getFreshAccountStatus()
     if (this.authGeneration !== gen || !status.connected || status.expired) {
-      return this.deps.store.listMyCards('')
+      return {
+        ok: false,
+        complete: false,
+        cards: this.deps.store.listMyCards(''),
+        error: !status.connected || status.expired ? 'Sign in to JanitorAI to sync characters.' : 'Account changed during sync.',
+      }
     }
     const userFilter = status.userId ? `&user_id[]=${encodeURIComponent(status.userId)}` : ''
     const result = await this.fetchPaginatedCards((p) => `/characters/v2/mine?page=${p}&sort=latest${userFilter}`)
-    if (this.authGeneration !== gen) return this.deps.store.listMyCards('')
-    if (result?.complete) {
-      this.deps.store.replaceMyCharacters(result.cards)
+    if (this.authGeneration !== gen) {
+      return { ok: false, complete: false, cards: this.deps.store.listMyCards(''), error: 'Account changed during sync.' }
     }
-    return this.deps.store.listMyCards('')
+    if (!result?.complete) {
+      return {
+        ok: false,
+        complete: false,
+        cards: this.deps.store.listMyCards(''),
+        error: 'Could not sync all characters from JanitorAI (incomplete response or rate limited). Showing cached list.',
+      }
+    }
+    this.deps.store.replaceMyCharacters(result.cards)
+    return { ok: true, complete: true, cards: this.deps.store.listMyCards('') }
   }
 
   /** Permanently delete a creator-owned bot from JanitorAI (DELETE /characters/:id) and remove from local vault. */
@@ -2125,13 +2627,13 @@ export class OrbitClient {
     }
 
     if (/^[0-9a-f-]{36}$/i.test(cleanId)) {
-      const res = await this.fetchJsonFromMirrors(`/characters/${encodeURIComponent(cleanId)}`, 10_000, {
+      const res = await this.requestMirrorsDetailed<any>(`/characters/${encodeURIComponent(cleanId)}`, 10_000, {
         method: 'DELETE',
       }).catch(() => null)
-      if (!res) {
+      if (!res?.ok) {
         return {
           ok: false,
-          error: 'Failed to delete character on JanitorAI.',
+          error: res?.errorMessage || 'Failed to delete character on JanitorAI.',
           characters: this.deps.store.listMyCards(''),
           saved: this.deps.store.listSavedCards(''),
         }
@@ -2427,8 +2929,9 @@ export class OrbitClient {
     const scenario = String(input.scenario ?? '')
     const exampleDialogs = String(input.example_dialogs ?? '')
     const firstMessages = (Array.isArray(input.first_messages) ? input.first_messages : [])
-      .map((m) => String(m ?? ''))
-      .filter((m, idx) => idx === 0 || m.trim().length > 0)
+      .map((m) => String(m ?? '').trim())
+      .filter(Boolean)
+      .slice(0, 10)
 
     if (!name) {
       return { ok: false, error: 'Character name is required.', characters: this.deps.store.listMyCards('') }
@@ -2436,16 +2939,29 @@ export class OrbitClient {
     if (!personality.trim()) {
       return { ok: false, error: 'Personality is required.', characters: this.deps.store.listMyCards('') }
     }
-    if (!firstMessages[0]?.trim()) {
-      return { ok: false, error: 'Initial message is required.', characters: this.deps.store.listMyCards('') }
+    if (firstMessages.length === 0) {
+      return { ok: false, error: 'At least one non-empty initial message is required.', characters: this.deps.store.listMyCards('') }
     }
 
     const tagIds = Array.from(
       new Set((Array.isArray(input.tag_ids) ? input.tag_ids : []).map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)),
     )
     const customTags = Array.from(
-      new Set((Array.isArray(input.custom_tags) ? input.custom_tags : []).map((t) => String(t ?? '').trim()).filter(Boolean)),
+      new Set((Array.isArray(input.custom_tags) ? input.custom_tags : []).map((t) => String(t ?? '').trim().toLowerCase()).filter(Boolean)),
     )
+    const countableCustomTags = customTags.filter((ct) => ct !== 'musicmania2')
+    if (tagIds.length + countableCustomTags.length > 10) {
+      return { ok: false, error: 'Maximum 10 total tags allowed.', characters: this.deps.store.listMyCards('') }
+    }
+    for (const ct of customTags) {
+      if (!/^[a-z0-9]{3,21}$/i.test(ct)) {
+        return {
+          ok: false,
+          error: `Invalid custom tag "${ct}". Custom tags must be 3–21 alphanumeric characters.`,
+          characters: this.deps.store.listMyCards(''),
+        }
+      }
+    }
 
     const tokenCounts = computeCharacterTokenCounts({
       personality,
@@ -2663,38 +3179,75 @@ export class OrbitClient {
   }
 
   async saveFavoriteUpstream(botId: string, card?: OrbitCard): Promise<string[]> {
+    const res = await this.saveFavoriteUpstreamDetailed(botId, card)
+    return res.ids
+  }
+
+  async saveFavoriteUpstreamDetailed(
+    botId: string,
+    card?: OrbitCard,
+  ): Promise<{ ok: boolean; syncedUpstream: boolean; ids: string[]; error?: string }> {
     const cleanId = botId.trim()
-    const next = this.deps.store.saveBookmark(cleanId, card)
+    const ids = this.deps.store.saveBookmark(cleanId, card)
+    let syncedUpstream = false
+    let error: string | undefined
     if (/^[0-9a-f-]{36}$/i.test(cleanId)) {
       const status = await this.getFreshAccountStatus().catch(() => null)
       if (status?.connected && !status.expired) {
-        await this.fetchJsonFromMirrors('/favorites/favorite', 6_000, {
+        const res = await this.fetchJsonFromMirrors('/favorites/favorite', 6_000, {
           method: 'POST',
           body: { characterId: cleanId },
         }).catch(() => null)
+        if (res) {
+          syncedUpstream = true
+        } else {
+          error = 'Saved locally, but could not sync bookmark to JanitorAI.'
+        }
       }
     }
-    return next
+    return { ok: true, syncedUpstream, ids, error }
   }
 
   async removeFavoriteUpstream(botId: string): Promise<string[]> {
+    const res = await this.removeFavoriteUpstreamDetailed(botId)
+    return res.ids
+  }
+
+  async removeFavoriteUpstreamDetailed(
+    botId: string,
+  ): Promise<{ ok: boolean; syncedUpstream: boolean; ids: string[]; error?: string }> {
     const cleanId = botId.trim()
-    const next = this.deps.store.removeBookmark(cleanId)
+    const ids = this.deps.store.removeBookmark(cleanId)
+    let syncedUpstream = false
+    let error: string | undefined
     if (/^[0-9a-f-]{36}$/i.test(cleanId)) {
       const status = await this.getFreshAccountStatus().catch(() => null)
       if (status?.connected && !status.expired) {
-        await this.fetchJsonFromMirrors('/favorites/unfavorite', 6_000, {
+        const res = await this.fetchJsonFromMirrors('/favorites/unfavorite', 6_000, {
           method: 'POST',
           body: { characterId: cleanId },
         }).catch(() => null)
+        if (res) {
+          syncedUpstream = true
+        } else {
+          error = 'Removed locally, but could not sync removal to JanitorAI.'
+        }
       }
     }
-    return next
+    return { ok: true, syncedUpstream, ids, error }
   }
 
   // ---- JanitorAI My Chats End-to-End Sync ----
-  async syncChats(maxPages = Infinity): Promise<OrbitChatSession[]> {
+  async syncChats(
+    maxPages = Infinity,
+    opts?: {
+      maxDurationMs?: number
+      onProgress?: (p: { label: string; progress: number }) => void
+    },
+  ): Promise<OrbitChatSession[]> {
     const gen = this.authGeneration
+    const startedAt = Date.now()
+    const deadline = opts?.maxDurationMs && opts.maxDurationMs > 0 ? startedAt + opts.maxDurationMs : Infinity
     const status = await this.getFreshAccountStatus()
     if (this.authGeneration !== gen || !status.connected || status.expired) {
       return this.deps.store.listSessions()
@@ -2717,6 +3270,10 @@ export class OrbitClient {
 
     while (hasMore && page <= maxPages) {
       if (this.authGeneration !== gen) return this.deps.store.listSessions()
+      if (Date.now() >= deadline) {
+        complete = false
+        break
+      }
       const batchPages: number[] = []
       for (let k = 0; k < 4 && page <= maxPages; k++, page++) batchPages.push(page)
       const results = await Promise.all(
@@ -2744,8 +3301,13 @@ export class OrbitClient {
           batchHasMore = false
         }
       }
+      opts?.onProgress?.({
+        label: `Syncing chat history… (${seenIds.size} chats)`,
+        progress: Math.min(95, 82 + Math.round(Math.min(1, page / (Number.isFinite(maxPages) ? maxPages : 25)) * 13)),
+      })
       hasMore = batchHasMore && addedNew > 0
     }
+    if (hasMore) complete = false
 
     const activePersona = this.deps.store.getActivePersona()
     const mapped: OrbitChatSession[] = []
@@ -2831,7 +3393,6 @@ export class OrbitClient {
       await this.ensureFreshToken().catch(() => {})
       for (const ep of [
         { base: 'https://janitorai.com/hampter', origin: 'https://janitorai.com' },
-        { base: 'https://jani.com/hampter', origin: 'https://jani.com' },
       ]) {
         const ac = new AbortController()
         const timer = setTimeout(() => ac.abort(), timeoutMs)
@@ -3403,7 +3964,65 @@ export class OrbitClient {
     return deleted
   }
 
-  private followingUpstreamCache = new Map<number, { rows: OrbitCard[]; total: number; size: number; ts: number }>()
+  private followingUpstreamCache = new Map<number, { rows: OrbitCard[]; rawCount: number; total: number; size: number; ts: number }>()
+
+  async syncFollowingList(
+    aborted?: () => boolean,
+  ): Promise<{ ok: boolean; ids: string[]; creators: OrbitCreator[]; count: number; error?: string }> {
+    const gen = this.authGeneration
+    const status = await this.getFreshAccountStatus()
+    if (aborted?.() || this.authGeneration !== gen) {
+      const ids = this.deps.store.listFollowing()
+      return { ok: false, ids, creators: this.deps.store.getCreatorsBatch(ids), count: ids.length, error: 'Aborted' }
+    }
+    if (!status.connected || status.expired || !status.userId) {
+      const ids = this.deps.store.listFollowing()
+      return { ok: false, ids, creators: this.deps.store.getCreatorsBatch(ids), count: ids.length, error: 'Sign in to JanitorAI to sync followed creators.' }
+    }
+
+    for (const ep of ['/following/v2/myfollowing', '/follows', '/users/following', `/profiles/${encodeURIComponent(status.userId)}/following`]) {
+      if (aborted?.() || this.authGeneration !== gen) {
+        const ids = this.deps.store.listFollowing()
+        return { ok: false, ids, creators: this.deps.store.getCreatorsBatch(ids), count: ids.length, error: 'Aborted' }
+      }
+      const fRes = await this.fetchJsonFromMirrors<any>(ep, 6_000)
+      if (aborted?.() || this.authGeneration !== gen) {
+        const ids = this.deps.store.listFollowing()
+        return { ok: false, ids, creators: this.deps.store.getCreatorsBatch(ids), count: ids.length, error: 'Aborted' }
+      }
+      const arr = Array.isArray(fRes?.data) ? fRes.data : Array.isArray(fRes?.data?.data) ? fRes.data.data : null
+      if (arr) {
+        const entries: { id: string; creator?: OrbitCreator }[] = []
+        for (const item of arr) {
+          const cid = String(item?.user_id ?? item?.following_id ?? item?.creator_id ?? item?.id ?? item ?? '').trim()
+          if (!cid || !/^[0-9a-f-]{16,}$/i.test(cid)) continue
+          const uname = String(item?.user_name ?? item?.username ?? item?.name ?? '').trim()
+          entries.push({
+            id: cid,
+            creator: uname
+              ? {
+                  id: cid,
+                  username: uname,
+                  displayName: uname,
+                  avatar: resolveCreatorAvatarUrl(item?.avatar),
+                  bio: '',
+                  followers: 0,
+                  totalBots: 0,
+                  badges: [],
+                  updatedAt: Date.now(),
+                }
+              : undefined,
+          })
+        }
+        const ids = this.deps.store.replaceFollowing(entries)
+        this.followingUpstreamCache.clear()
+        return { ok: true, ids, creators: this.deps.store.getCreatorsBatch(ids), count: ids.length }
+      }
+    }
+
+    const ids = this.deps.store.listFollowing()
+    return { ok: false, ids, creators: this.deps.store.getCreatorsBatch(ids), count: ids.length, error: 'Could not reach JanitorAI following list.' }
+  }
 
   async fetchFollowingFeed(
     opts?: number | { page?: number; pageSize?: number; forceRefresh?: boolean },
@@ -3416,6 +4035,7 @@ export class OrbitClient {
     followingIds: string[]
     source: string
   }> {
+    const gen = this.authGeneration
     const page = typeof opts === 'object' && opts !== null ? Math.max(1, Math.floor(Number(opts.page) || 1)) : 1
     const pageSize =
       typeof opts === 'number'
@@ -3429,10 +4049,12 @@ export class OrbitClient {
     const status = await this.getFreshAccountStatus()
     const followingIds = this.deps.store.listFollowing()
 
-    if (status.connected && !status.expired) {
-      const UPSTREAM_SIZE = 34
-      const firstUpstream = Math.floor(start / UPSTREAM_SIZE) + 1
-      const lastUpstream = Math.floor((end - 1) / UPSTREAM_SIZE) + 1
+    if (status.connected && !status.expired && this.authGeneration === gen) {
+      let upstreamSize = 34
+      const cachedFirst = this.followingUpstreamCache.get(1)
+      if (cachedFirst && cachedFirst.size > 0) upstreamSize = cachedFirst.size
+      const firstUpstream = Math.floor(start / upstreamSize) + 1
+      const lastUpstream = Math.floor((end - 1) / upstreamSize) + 1
       const combined: OrbitCard[] = []
       let upstreamTotal = 0
       let gotAnyUpstream = false
@@ -3443,9 +4065,10 @@ export class OrbitClient {
         const cached = this.followingUpstreamCache.get(up)
         if (cached && now - cached.ts < 60_000) {
           gotAnyUpstream = true
+          if (cached.size > 0 && up === firstUpstream) upstreamSize = cached.size
           if (cached.total > upstreamTotal) upstreamTotal = cached.total
           combined.push(...cached.rows)
-          if (cached.rows.length < cached.size) {
+          if (cached.rawCount < cached.size) {
             hitEnd = true
             break
           }
@@ -3456,10 +4079,12 @@ export class OrbitClient {
           `/characters?mode=all&following=true&sort=latest&page=${up}`,
           8_000,
         )
+        if (this.authGeneration !== gen) break
         if (!res?.data || !Array.isArray(res.data.data)) break
         gotAnyUpstream = true
         const rawRows = res.data.data
-        const size = Number(res.data.size ?? UPSTREAM_SIZE) || UPSTREAM_SIZE
+        const size = Number(res.data.size ?? upstreamSize) || upstreamSize
+        if (up === firstUpstream && size > 0) upstreamSize = size
         const total = Number(res.data.total ?? 0) || 0
         if (total > upstreamTotal) upstreamTotal = total
 
@@ -3473,7 +4098,9 @@ export class OrbitClient {
             normalized.push(this.deps.store.saveCard(card))
           }
         }
-        this.followingUpstreamCache.set(up, { rows: normalized, total, size, ts: Date.now() })
+        if (this.authGeneration === gen) {
+          this.followingUpstreamCache.set(up, { rows: normalized, rawCount: rawRows.length, total, size, ts: Date.now() })
+        }
         combined.push(...normalized)
         if (rawRows.length < size) {
           hitEnd = true
@@ -3481,8 +4108,8 @@ export class OrbitClient {
         }
       }
 
-      if (gotAnyUpstream) {
-        const baseOffset = (firstUpstream - 1) * UPSTREAM_SIZE
+      if (gotAnyUpstream && this.authGeneration === gen) {
+        const baseOffset = (firstUpstream - 1) * upstreamSize
         const sliceStart = Math.max(0, start - baseOffset)
         const sliceEnd = Math.max(sliceStart, end - baseOffset)
         const pageItems = combined.slice(sliceStart, sliceEnd)
@@ -3639,6 +4266,67 @@ export class OrbitClient {
         isVerified: Boolean(up.is_verified),
       },
     }
+  }
+
+  private reviewGifCache = new Map<string, { exp: number; item: OrbitReviewGifItem | null }>()
+  private reviewGifInflight = new Map<string, Promise<OrbitReviewGifItem | null>>()
+
+  async resolveReviewGif(contentType: string, slug: string): Promise<OrbitReviewGifItem | null> {
+    const rawType = String(contentType || 'gif').trim().toLowerCase()
+    const ct = rawType === 'sticker' || rawType === 'clip' || rawType === 'meme' ? rawType : 'gif'
+    const cleanSlug = String(slug || '').trim()
+    if (!cleanSlug || cleanSlug.length > 160 || !/^[a-zA-Z0-9._-]+$/.test(cleanSlug)) return null
+
+    const cacheKey = `${ct}:${cleanSlug}`
+    const cached = this.reviewGifCache.get(cacheKey)
+    if (cached && Date.now() < cached.exp) return cached.item
+
+    const inflight = this.reviewGifInflight.get(cacheKey)
+    if (inflight) return inflight
+
+    const task = (async (): Promise<OrbitReviewGifItem | null> => {
+      try {
+        const res = await this.fetchJsonFromMirrors<Record<string, any>>(
+          `/reviews/gifs/item/${encodeURIComponent(ct)}/${encodeURIComponent(cleanSlug)}`,
+          8_000,
+        )
+        const d = res?.data
+        const safeHttps = (v: unknown) => (typeof v === 'string' && /^https:\/\//i.test(v.trim()) ? v.trim() : '')
+        const animatedUrl = safeHttps(d?.animatedUrl)
+        const previewUrl = safeHttps(d?.previewUrl)
+        const stillUrl = safeHttps(d?.stillUrl)
+        if (!d || (!animatedUrl && !previewUrl && !stillUrl)) {
+          this.reviewGifCache.set(cacheKey, { exp: Date.now() + 5 * 60_000, item: null })
+          return null
+        }
+        const item: OrbitReviewGifItem = {
+          slug: String(d.slug || cleanSlug),
+          contentType: String(d.contentType || ct),
+          title: String(d.title || cleanSlug.replace(/--[^-]+$/, '').replace(/-/g, ' ')),
+          animatedUrl,
+          previewUrl,
+          stillUrl,
+          width: Number(d.width) || 0,
+          height: Number(d.height) || 0,
+          previewWidth: Number(d.previewWidth) || 0,
+          previewHeight: Number(d.previewHeight) || 0,
+        }
+        if (this.reviewGifCache.size > 400) {
+          const oldest = this.reviewGifCache.keys().next().value
+          if (oldest) this.reviewGifCache.delete(oldest)
+        }
+        this.reviewGifCache.set(cacheKey, { exp: Date.now() + 24 * 60 * 60_000, item })
+        return item
+      } catch {
+        this.reviewGifCache.set(cacheKey, { exp: Date.now() + 60_000, item: null })
+        return null
+      } finally {
+        this.reviewGifInflight.delete(cacheKey)
+      }
+    })()
+
+    this.reviewGifInflight.set(cacheKey, task)
+    return task
   }
 
   async fetchReviewReplies(reviewId: string): Promise<{ ok: boolean; reviewId: string; replies: OrbitReviewReply[] }> {
@@ -3985,7 +4673,7 @@ export class OrbitClient {
             api: 'openai',
             open_ai_mode: 'proxy',
             open_ai_reverse_proxy: proxyUrl,
-            reverseProxyKey: 'singularity-unmask-key',
+            reverseProxyKey: 'sunless-unmask-key',
             openAiModel: 'orbit-proxy',
             text_streaming: false,
             generation_settings: { temperature: 0.1, max_new_token: 64 },
@@ -4424,7 +5112,6 @@ export class OrbitClient {
     if (byId.size === 0) {
       await this.ensureFreshToken()
       const hampterTargets = [
-        { url: `https://jani.com/hampter/characters/${enc}`, origin: 'https://jani.com' },
         { url: `https://janitorai.com/hampter/characters/${enc}`, origin: 'https://janitorai.com' },
       ]
       for (const target of hampterTargets) {
@@ -4477,8 +5164,23 @@ export class OrbitClient {
     }
 
     const payload = res.data.data && typeof res.data.data === 'object' ? res.data.data : res.data
-    const normalized = this.enrichScriptAttachedBots(normalizeScriptPayload({ ...payload, id: payload.id ?? cleanId }))
+    let normalized = this.enrichScriptAttachedBots(normalizeScriptPayload({ ...payload, id: payload.id ?? cleanId }))
     if (cached) {
+      // Guard against upstream stub/empty payloads overwriting richer local script drafts
+      const isStubCode = (s?: string) => {
+        const t = String(s ?? '').trim()
+        return !t || t === '// New script'
+      }
+      if (cached.kind === 'script' && !isStubCode(cached.code) && isStubCode(normalized.code)) {
+        normalized = { ...normalized, code: cached.code }
+      }
+      if (
+        cached.kind === 'lorebook' &&
+        (cached.entries?.length ?? 0) > 0 &&
+        (normalized.entries?.length ?? 0) === 0
+      ) {
+        normalized = { ...normalized, entries: cached.entries }
+      }
       const saved = this.deps.store.saveScript(normalized)
       return { ok: true, script: this.enrichScriptAttachedBots(saved) }
     }

@@ -67,14 +67,23 @@ async function writeJsonAsync(file: string, value: unknown) {
   }
 }
 
-const DEFAULT_PERSONA: OrbitPersona = {
-  id: 'default',
-  name: 'Traveler',
+const EMPTY_PERSONA: OrbitPersona = {
+  id: '',
+  name: '',
   avatar: '',
   pronouns: 'they/them',
   description: '',
-  isDefault: true,
   updatedAt: 0,
+}
+
+function isLegacyTravelerStub(p: OrbitPersona | undefined | null): boolean {
+  return Boolean(
+    p &&
+    p.id === 'default' &&
+    p.name === 'Traveler' &&
+    !String(p.avatar ?? '').trim() &&
+    !String(p.description ?? '').trim(),
+  )
 }
 
 const SLOP_MARKERS = ['You are the GameMaster', 'HARD BOUNDARIES:', 'SETTING INTEGRITY:', 'Zhao']
@@ -103,9 +112,9 @@ export class OrbitStore {
   private libraryFolders: OrbitLibraryFolder[] = []
   private myCharIds: string[] = []
   private followingIds: string[] = []
-  private personas: OrbitPersona[] = [{ ...DEFAULT_PERSONA, updatedAt: Date.now() }]
+  private personas: OrbitPersona[] = []
   private personaGroups: OrbitPersonaGroup[] = []
-  private activePersonaId = 'default'
+  private activePersonaId = ''
   private intercepts: OrbitIntercept[] = []
   private sessions = new Map<string, OrbitChatSession>()
   private scripts = new Map<string, OrbitScript>()
@@ -151,9 +160,9 @@ export class OrbitStore {
     this.libraryFolders = []
     this.myCharIds = []
     this.followingIds = []
-    this.personas = [{ ...DEFAULT_PERSONA, updatedAt: Date.now() }]
+    this.personas = []
     this.personaGroups = []
-    this.activePersonaId = this.personas[0].id
+    this.activePersonaId = ''
     this.sessions.clear()
     this.scripts.clear()
   }
@@ -292,11 +301,13 @@ export class OrbitStore {
     this.followingIds = Array.isArray(following) ? following.filter((x) => typeof x === 'string') : []
 
     const personaData = readJson<{ activeId?: string; items?: OrbitPersona[]; groups?: OrbitPersonaGroup[] }>(join(dir, 'personas.json'), {})
-    this.personas = Array.isArray(personaData.items) && personaData.items.length > 0 ? personaData.items : [{ ...DEFAULT_PERSONA, updatedAt: Date.now() }]
+    this.personas = Array.isArray(personaData.items)
+      ? personaData.items.filter((p) => p && typeof p.id === 'string' && !isLegacyTravelerStub(p))
+      : []
     this.personaGroups = Array.isArray(personaData.groups) ? personaData.groups : []
     this.activePersonaId = typeof personaData.activeId === 'string' && this.personas.some((p) => p.id === personaData.activeId)
       ? personaData.activeId
-      : this.personas[0].id
+      : (this.personas[0]?.id ?? '')
 
     const sessList = readJson<OrbitChatSession[]>(join(dir, 'sessions.json'), [])
     if (Array.isArray(sessList)) {
@@ -624,16 +635,35 @@ export class OrbitStore {
     return this.savedIds
   }
 
+  private pruneLibraryFolders(keepIds?: Set<string>, removedId?: string) {
+    let changed = false
+    for (const f of this.libraryFolders) {
+      const next = f.botIds.filter((bid) => {
+        if (removedId && bid === removedId) return false
+        if (keepIds && !keepIds.has(bid)) return false
+        return true
+      })
+      if (next.length !== f.botIds.length) {
+        f.botIds = next
+        f.updatedAt = Date.now()
+        changed = true
+      }
+    }
+    if (changed) this.flushLibraryFolders()
+  }
+
   removeBookmark(botId: string): string[] {
     const id = botId.trim().toLowerCase()
     this.savedIds = this.savedIds.filter((x) => x !== id)
     this.flushSaved()
+    if (id) this.pruneLibraryFolders(undefined, id)
     return this.savedIds
   }
 
   replaceSaved(cards: OrbitCard[]): string[] {
     this.savedIds = this.upsertCardCollection(cards)
     this.flushSaved()
+    this.pruneLibraryFolders(new Set(this.savedIds.map((x) => x.toLowerCase())))
     return [...this.savedIds]
   }
 
@@ -869,23 +899,24 @@ export class OrbitStore {
   }
 
   getActivePersona(): OrbitPersona {
-    return this.personas.find((p) => p.id === this.activePersonaId) ?? this.personas[0] ?? DEFAULT_PERSONA
+    return this.personas.find((p) => p.id === this.activePersonaId) ?? this.personas[0] ?? EMPTY_PERSONA
   }
 
   replaceSyncedPersonas(synced: OrbitPersona[], groups: OrbitPersonaGroup[]): { activeId: string; items: OrbitPersona[]; groups: OrbitPersonaGroup[] } {
     const customLocal = this.personas.filter(
       (p) =>
         p.id !== 'default' &&
+        !isLegacyTravelerStub(p) &&
         !p.id.startsWith('janitor_') &&
         !/^[0-9a-f-]{36}$/i.test(p.id) &&
         !synced.some((s) => s.id === p.id),
     )
     const next = [...synced, ...customLocal]
-    if (next.length === 0) next.push({ ...DEFAULT_PERSONA, updatedAt: Date.now() })
     this.personas = next
     this.personaGroups = [...groups]
     if (!this.personas.some((p) => p.id === this.activePersonaId)) {
-      this.activePersonaId = this.personas[0].id
+      const def = this.personas.find((p) => p.id === 'default' || p.isDefault)
+      this.activePersonaId = def?.id ?? this.personas[0]?.id ?? ''
     }
     this.flushPersonas()
     return this.listPersonas()
@@ -919,28 +950,32 @@ export class OrbitStore {
 
   savePersona(persona: Partial<OrbitPersona> & { name: string }): { activeId: string; items: OrbitPersona[]; groups: OrbitPersonaGroup[] } {
     const id = String(persona.id || `persona_${Date.now().toString(36)}`).trim()
+    const isProfileDefault = id === 'default'
     const idx = this.personas.findIndex((p) => p.id === id)
     const prev = idx >= 0 ? this.personas[idx] : undefined
-    const groupId = persona.groupId !== undefined ? persona.groupId : prev?.groupId ?? null
+    const groupId = isProfileDefault ? null : (persona.groupId !== undefined ? persona.groupId : prev?.groupId ?? null)
     const groupObj = groupId ? this.personaGroups.find((g) => g.id === groupId) : undefined
     const entry: OrbitPersona = {
       id,
       name: persona.name.trim() || 'User',
       avatar: String(persona.avatar ?? prev?.avatar ?? '').trim(),
-      pronouns: String(persona.pronouns ?? prev?.pronouns ?? '').trim(),
+      pronouns: isProfileDefault ? 'they/them' : String(persona.pronouns ?? prev?.pronouns ?? '').trim(),
       description: String(persona.description ?? prev?.description ?? '').trim(),
       groupId,
-      groupName: groupObj?.name ?? persona.groupName ?? (groupId ? prev?.groupName : undefined),
+      groupName: isProfileDefault ? undefined : (groupObj?.name ?? persona.groupName ?? (groupId ? prev?.groupName : undefined)),
       order: persona.order ?? prev?.order,
-      isDefault: Boolean(persona.isDefault),
+      isDefault: isProfileDefault ? true : Boolean(persona.isDefault),
       updatedAt: Date.now(),
     }
-    if (entry.isDefault) {
-      this.personas = this.personas.map((p) => ({ ...p, isDefault: false }))
+    if (entry.isDefault && !isProfileDefault) {
+      this.personas = this.personas.map((p) => (p.id === 'default' ? p : { ...p, isDefault: false }))
     }
     if (idx >= 0) this.personas[idx] = entry
+    else if (isProfileDefault) this.personas.unshift(entry)
     else this.personas.unshift(entry)
-    if (entry.isDefault || !this.activePersonaId) this.activePersonaId = entry.id
+    if (!this.activePersonaId || (entry.isDefault && !this.personas.some((p) => p.id === this.activePersonaId))) {
+      this.activePersonaId = entry.id
+    }
     this.flushPersonas()
     return this.listPersonas()
   }
@@ -954,10 +989,12 @@ export class OrbitStore {
   }
 
   deletePersona(id: string): { activeId: string; items: OrbitPersona[]; groups: OrbitPersonaGroup[] } {
+    const target = this.personas.find((p) => p.id === id)
+    if (!target || target.id === 'default' || target.isDefault) return this.listPersonas()
     if (this.personas.length <= 1) return this.listPersonas()
     this.personas = this.personas.filter((p) => p.id !== id)
     if (this.activePersonaId === id) {
-      this.activePersonaId = this.personas[0].id
+      this.activePersonaId = this.personas[0]?.id ?? ''
     }
     this.flushPersonas()
     return this.listPersonas()

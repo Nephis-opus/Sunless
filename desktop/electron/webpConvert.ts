@@ -363,7 +363,7 @@ export async function convertVideoToWebp(
     if (!sourcePath && req.inputBase64) {
       const cleanB64 = req.inputBase64.replace(/^data:[^;]+;base64,/, '').trim()
       const ext = extname(sourceName) || '.mp4'
-      tempInputPath = join(tmpdir(), `singularity-webp-in-${jobId}${ext}`)
+      tempInputPath = join(tmpdir(), `sunless-webp-in-${jobId}${ext}`)
       writeFileSync(tempInputPath, Buffer.from(cleanB64, 'base64'))
       sourcePath = tempInputPath
     }

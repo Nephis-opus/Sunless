@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { ChoiceSelect } from '../../ui/Select'
 import {
   computeCharacterTokenCounts,
   replaceMacros,
@@ -17,6 +18,7 @@ import { desk } from '../../lib/desk'
 import { Loader } from '../../ui/bits'
 import { IconBack, IconDown, IconPlus } from '../../ui/icons'
 import { OrbitCardTile } from './OrbitCardTile'
+import { CollabFieldBadge, OrbitCollabButton, useCollabState } from './OrbitCollabButton'
 import { OrbitMusicManiaModal } from './OrbitMusicManiaModal'
 import { OrbitStripMakerModal } from './OrbitStripMakerModal'
 import { OrbitWebpConverterModal } from './OrbitWebpConverterModal'
@@ -181,6 +183,9 @@ export function OrbitCreateCharacterView({
   // Bio editor visual/HTML mode & image resizer
   const [bioHtmlMode, setBioHtmlMode] = useState(false)
   const [bioRenderEpoch, setBioRenderEpoch] = useState(0)
+  const [bioInsertPop, setBioInsertPop] = useState<'link' | 'image' | null>(null)
+  const [bioInsertUrl, setBioInsertUrl] = useState('')
+  const bioInsertInputRef = useRef<HTMLInputElement>(null)
   const bioEditableRef = useRef<HTMLDivElement>(null)
   const bioStageRef = useRef<HTMLDivElement>(null)
   const [selectedBioImg, setSelectedBioImg] = useState<HTMLImageElement | null>(null)
@@ -290,13 +295,23 @@ export function OrbitCreateCharacterView({
   }, [isEdit, editSession?.botId])
 
   // Subscribe to live updates pushed from Creator Hub Workers + live scripts sync
+  const collab = useCollabState()
+  const isCollabChar = Boolean(collab?.active && collab.kind === 'character')
+  const isCollabGuest = isCollabChar && collab?.role === 'guest'
+  const collabPeers = isCollabChar ? (collab?.peers ?? []) : []
   const skipNextAutoSaveRef = useRef(false)
+  const skipNextCollabPushRef = useRef(false)
+  const notifyCollabField = (field: string) => {
+    if (!isCollabChar) return
+    void desk.call('collab:field', field).catch(() => {})
+  }
   useEffect(() => {
     const channel = isEdit ? 'orbit:edit-draft' : 'orbit:draft'
     const off = desk.on(channel, (incoming: unknown) => {
       if (!incoming || typeof incoming !== 'object') return
       const nextRaw = incoming as OrbitCharacterDraft
       skipNextAutoSaveRef.current = true
+      skipNextCollabPushRef.current = true
       setDraft({
         ...makeBlankDraft(),
         ...nextRaw,
@@ -327,14 +342,16 @@ export function OrbitCreateCharacterView({
     return () => document.removeEventListener('mousedown', onDocDown)
   }, [scriptDropdownOpen])
 
-  // Debounced auto-save draft (120ms so Workers always read up-to-date edits)
+  // Debounced auto-save draft (120ms so Workers always read up-to-date edits, flushed on unmount)
+  const pendingDraftSaveRef = useRef<(() => void) | null>(null)
   useEffect(() => {
     if (!draftReady) return
     if (skipNextAutoSaveRef.current) {
       skipNextAutoSaveRef.current = false
       return
     }
-    const timer = setTimeout(() => {
+    const flushNow = () => {
+      pendingDraftSaveRef.current = null
       if (isEdit && editSession) {
         const nextSess: OrbitEditCharacterSession = {
           ...editSession,
@@ -348,9 +365,63 @@ export function OrbitCreateCharacterView({
       } else {
         void desk.call('orbit:character:draft:clear').catch(() => {})
       }
-    }, 120)
-    return () => clearTimeout(timer)
+    }
+    pendingDraftSaveRef.current = flushNow
+    const timer = setTimeout(flushNow, 120)
+    return () => {
+      clearTimeout(timer)
+      if (pendingDraftSaveRef.current === flushNow) flushNow()
+    }
   }, [draft, draftReady, isEdit, editSession?.botId])
+
+  // Broadcast local edits to co-writing room (debounced 250ms, echo-guarded)
+  useEffect(() => {
+    if (!draftReady || !isCollabChar) return
+    if (skipNextCollabPushRef.current) {
+      skipNextCollabPushRef.current = false
+      return
+    }
+    const timer = setTimeout(() => {
+      void desk.call('collab:pushCharacter', { ...draft, updatedAt: Date.now() }).catch(() => {})
+    }, 250)
+    return () => clearTimeout(timer)
+  }, [draft, draftReady, isCollabChar])
+
+  useEffect(() => {
+    if (!localPreviewUrl.startsWith('blob:')) return
+    return () => {
+      URL.revokeObjectURL(localPreviewUrl)
+    }
+  }, [localPreviewUrl])
+
+  useEffect(() => {
+    if (bioInsertPop) {
+      requestAnimationFrame(() => bioInsertInputRef.current?.focus())
+    }
+  }, [bioInsertPop])
+
+  useEffect(() => {
+    if (!pendingPngImport && pendingDeleteGreetingIdx === null && !bioInsertPop && !scriptDropdownOpen && !tagDropdownOpen && !themeMenuOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (bioInsertPop) {
+        setBioInsertPop(null)
+        setBioInsertUrl('')
+      } else if (pendingDeleteGreetingIdx !== null) {
+        setPendingDeleteGreetingIdx(null)
+      } else if (pendingPngImport) {
+        setPendingPngImport(null)
+      } else if (scriptDropdownOpen) {
+        setScriptDropdownOpen(false)
+      } else if (tagDropdownOpen) {
+        setTagDropdownOpen(false)
+      } else if (themeMenuOpen) {
+        setThemeMenuOpen(false)
+      }
+    }
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [pendingPngImport, pendingDeleteGreetingIdx, bioInsertPop, scriptDropdownOpen, tagDropdownOpen, themeMenuOpen])
 
   // Selection-to-Worker Quote popover across Bio & Definition (supports both rendered preview/RTE and textareas)
   useEffect(() => {
@@ -601,7 +672,9 @@ export function OrbitCreateCharacterView({
           .then((parsed) => {
             if (parsed) setPendingPngImport(parsed)
           })
-          .catch(() => {})
+          .catch((e) => {
+            say(e instanceof Error ? `Could not read PNG metadata: ${e.message}` : 'Could not read PNG metadata')
+          })
       }
 
       const payload = await imageFileToUploadPayload(file, 'character')
@@ -652,17 +725,23 @@ export function OrbitCreateCharacterView({
       }
     }
 
-    setDraft((prev) => ({
-      ...prev,
-      name: p.name || prev.name,
-      description: p.description || prev.description,
-      personality: p.personality || prev.personality,
-      scenario: p.scenario || prev.scenario,
-      first_messages: greetings.length > 0 ? greetings : prev.first_messages,
-      example_dialogs: p.example_dialogs || prev.example_dialogs,
-      tag_ids: matchedIds.length > 0 ? matchedIds : prev.tag_ids,
-      custom_tags: unmatchedCustom.length > 0 ? unmatchedCustom : prev.custom_tags,
-    }))
+    setDraft((prev) => {
+      const keepMusic = prev.custom_tags.includes('musicmania2')
+      const nextCustom = unmatchedCustom.length > 0
+        ? (keepMusic && !unmatchedCustom.includes('musicmania2') ? [...unmatchedCustom, 'musicmania2'] : unmatchedCustom)
+        : prev.custom_tags
+      return {
+        ...prev,
+        name: p.name || prev.name,
+        description: p.description || prev.description,
+        personality: p.personality || prev.personality,
+        scenario: p.scenario || prev.scenario,
+        first_messages: greetings.length > 0 ? greetings : prev.first_messages,
+        example_dialogs: p.example_dialogs || prev.example_dialogs,
+        tag_ids: matchedIds.length > 0 ? matchedIds : prev.tag_ids,
+        custom_tags: nextCustom,
+      }
+    })
     setActiveGreetingIdx(0)
     setBioRenderEpoch((n) => n + 1)
     setErrors({})
@@ -1013,7 +1092,7 @@ export function OrbitCreateCharacterView({
             <button
               type="button"
               className="ghostbtn"
-              style={{ fontSize: 12, color: 'var(--danger, #f87171)' }}
+              style={{ fontSize: 12, color: 'var(--bad)' }}
               title="Discard changes and close Updating Bot"
               onClick={onCancelEdit}
             >
@@ -1174,21 +1253,32 @@ export function OrbitCreateCharacterView({
         {/* Section 1: Overview */}
         {activeSection === 'overview' && (
         <section id="orbit-create-general" className="orbit-create-section">
-          <header className="orbit-create-section-head">
+          <header className="orbit-create-section-head orbit-collab-section-head">
             <h2>{isEdit ? 'Update character' : 'Create a character'}</h2>
+            <OrbitCollabButton
+              kind="character"
+              targetId={isEdit && editSession ? editSession.botId : 'draft'}
+              targetName={draft.name || editSession?.botName || 'Untitled character'}
+              collab={collab}
+              onToast={say}
+            />
           </header>
 
           {/* Title * */}
           <div id="orbit-create-field-name" className="orbit-field">
-            <label className="orbit-field-label" htmlFor="orbit-char-title">
-              Title <span className="orbit-req">*</span>
-            </label>
+            <div className="orbit-field-label-row">
+              <label className="orbit-field-label" htmlFor="orbit-char-title">
+                Title <span className="orbit-req">*</span>
+              </label>
+              <CollabFieldBadge peers={collabPeers} field="Title" />
+            </div>
             <input
               id="orbit-char-title"
               className={`orbit-input${errors.name ? ' is-invalid' : ''}`}
               value={draft.name}
               maxLength={1000}
               placeholder="A unique title for your character"
+              onFocus={() => notifyCollabField('Title')}
               onChange={(e) => updateField('name', e.target.value)}
             />
             {errors.name && <p className="orbit-field-error">{errors.name}</p>}
@@ -1196,15 +1286,19 @@ export function OrbitCreateCharacterView({
 
           {/* Chat name */}
           <div id="orbit-create-field-chat_name" className="orbit-field">
-            <label className="orbit-field-label" htmlFor="orbit-char-chatname">
-              Chat name
-            </label>
+            <div className="orbit-field-label-row">
+              <label className="orbit-field-label" htmlFor="orbit-char-chatname">
+                Chat name
+              </label>
+              <CollabFieldBadge peers={collabPeers} field="Chat name" />
+            </div>
             <input
               id="orbit-char-chatname"
               className={`orbit-input${errors.chat_name ? ' is-invalid' : ''}`}
               value={draft.chat_name}
               maxLength={1000}
               placeholder="Shown in chat"
+              onFocus={() => notifyCollabField('Chat name')}
               onChange={(e) => updateField('chat_name', e.target.value)}
             />
             {errors.chat_name && <p className="orbit-field-error">{errors.chat_name}</p>}
@@ -1326,6 +1420,8 @@ export function OrbitCreateCharacterView({
                 role="radio"
                 aria-checked={!draft.is_nsfw}
                 className={`orbit-rating-pill${!draft.is_nsfw ? ' on' : ''}`}
+                disabled={isCollabGuest}
+                title={isCollabGuest ? 'Only the owner can change the rating' : undefined}
                 onClick={() => updateField('is_nsfw', false)}
               >
                 <i className="orbit-radio-dot" /> Limited (SFW)
@@ -1335,6 +1431,8 @@ export function OrbitCreateCharacterView({
                 role="radio"
                 aria-checked={draft.is_nsfw}
                 className={`orbit-rating-pill${draft.is_nsfw ? ' on' : ''}`}
+                disabled={isCollabGuest}
+                title={isCollabGuest ? 'Only the owner can change the rating' : undefined}
                 onClick={() => updateField('is_nsfw', true)}
               >
                 <i className="orbit-radio-dot" /> Limitless (NSFW Allowed)
@@ -1381,29 +1479,38 @@ export function OrbitCreateCharacterView({
         {activeSection === 'bio' && (
         <section id="orbit-create-bio" className="orbit-create-section">
           <header className="orbit-create-section-head">
-            <h2>Character Bio <span className="orbit-req">*</span></h2>
+            <div className="orbit-collab-section-head">
+              <h2>Character Bio <span className="orbit-req">*</span></h2>
+              <OrbitCollabButton
+                kind="character"
+                targetId={isEdit && editSession ? editSession.botId : 'draft'}
+                targetName={draft.name || editSession?.botName || 'Untitled character'}
+                collab={collab}
+                onToast={say}
+              />
+            </div>
             <p>Public profile presentation, formatting, and visuals shown on your character page. Does not consume chat prompt tokens.</p>
+            <CollabFieldBadge peers={collabPeers} field="Bio" />
           </header>
 
           <div id="orbit-create-field-description" className="orbit-field">
             <div className={`orbit-rte-box${errors.description ? ' is-invalid' : ''}`}>
               <div className="orbit-rte-toolbar">
-                <select
-                  className="orbit-rte-select"
+                <ChoiceSelect
+                  value="p"
+                  displayValue="Paragraph"
+                  ariaLabel="Paragraph style"
+                  minWidth={150}
                   disabled={bioHtmlMode}
-                  defaultValue="p"
-                  onChange={(e) => {
-                    execBioCmd('formatBlock', e.target.value)
-                    e.target.value = 'p'
-                  }}
-                  aria-label="Paragraph style"
-                >
-                  <option value="p">Paragraph</option>
-                  <option value="h1">Heading 1</option>
-                  <option value="h2">Heading 2</option>
-                  <option value="h3">Heading 3</option>
-                  <option value="blockquote">Quote</option>
-                </select>
+                  options={[
+                    { value: 'p', label: 'Paragraph' },
+                    { value: 'h1', label: 'Heading 1' },
+                    { value: 'h2', label: 'Heading 2' },
+                    { value: 'h3', label: 'Heading 3' },
+                    { value: 'blockquote', label: 'Quote' },
+                  ]}
+                  onChange={(v) => execBioCmd('formatBlock', v)}
+                />
 
                 <button type="button" className="orbit-rte-btn" disabled={bioHtmlMode} title="Bold" onClick={() => execBioCmd('bold')}><b>B</b></button>
                 <button type="button" className="orbit-rte-btn" disabled={bioHtmlMode} title="Italic" onClick={() => execBioCmd('italic')}><i>I</i></button>
@@ -1422,24 +1529,24 @@ export function OrbitCreateCharacterView({
                 <button type="button" className="orbit-rte-btn" disabled={bioHtmlMode} title="Align Right" onClick={() => execBioCmd('justifyRight')}>⫸</button>
                 <button
                   type="button"
-                  className="orbit-rte-btn"
+                  className={`orbit-rte-btn${bioInsertPop === 'link' ? ' on' : ''}`}
                   disabled={bioHtmlMode}
                   title="Insert Link"
                   onClick={() => {
-                    const url = window.prompt('Enter URL (https://...)')
-                    if (url && /^https?:\/\//i.test(url.trim())) execBioCmd('createLink', url.trim())
+                    setBioInsertUrl('')
+                    setBioInsertPop((cur) => (cur === 'link' ? null : 'link'))
                   }}
                 >
                   🔗
                 </button>
                 <button
                   type="button"
-                  className="orbit-rte-btn"
+                  className={`orbit-rte-btn${bioInsertPop === 'image' ? ' on' : ''}`}
                   disabled={bioHtmlMode}
                   title="Insert Image URL"
                   onClick={() => {
-                    const url = window.prompt('Enter image URL (https://...)')
-                    if (url && /^https?:\/\//i.test(url.trim())) execBioCmd('insertImage', url.trim())
+                    setBioInsertUrl('')
+                    setBioInsertPop((cur) => (cur === 'image' ? null : 'image'))
                   }}
                 >
                   🖼
@@ -1449,6 +1556,7 @@ export function OrbitCreateCharacterView({
                   className={`orbit-rte-btn${bioHtmlMode ? ' on' : ''}`}
                   title="Toggle raw HTML editor"
                   onClick={() => {
+                    setBioInsertPop(null)
                     setBioHtmlMode((prev) => !prev)
                     setBioRenderEpoch((n) => n + 1)
                   }}
@@ -1456,6 +1564,52 @@ export function OrbitCreateCharacterView({
                   &lt;/&gt;
                 </button>
               </div>
+
+              {bioInsertPop && !bioHtmlMode && (
+                <form
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '8px 10px',
+                    borderBottom: '1px solid var(--line)',
+                    background: 'var(--well)',
+                  }}
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    const clean = bioInsertUrl.trim()
+                    if (!/^https?:\/\//i.test(clean)) {
+                      say('Enter a valid http:// or https:// URL')
+                      return
+                    }
+                    execBioCmd(bioInsertPop === 'link' ? 'createLink' : 'insertImage', clean)
+                    setBioInsertPop(null)
+                    setBioInsertUrl('')
+                  }}
+                >
+                  <input
+                    ref={bioInsertInputRef}
+                    className="orbit-input"
+                    style={{ flex: 1, height: 30, fontSize: 12.5 }}
+                    placeholder={bioInsertPop === 'link' ? 'https://example.com' : 'https://example.com/image.png'}
+                    value={bioInsertUrl}
+                    onChange={(e) => setBioInsertUrl(e.target.value)}
+                  />
+                  <button type="submit" className="btn small" disabled={!bioInsertUrl.trim()}>
+                    {bioInsertPop === 'link' ? 'Insert link' : 'Insert image'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn small quiet"
+                    onClick={() => {
+                      setBioInsertPop(null)
+                      setBioInsertUrl('')
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </form>
+              )}
 
               {bioHtmlMode ? (
                 <textarea
@@ -1531,7 +1685,16 @@ export function OrbitCreateCharacterView({
         {activeSection === 'definition' && (
         <section id="orbit-create-definition" ref={defSectionRef} className="orbit-create-section">
           <header className="orbit-create-section-head">
-            <h2>Definition</h2>
+            <div className="orbit-collab-section-head">
+              <h2>Definition</h2>
+              <OrbitCollabButton
+                kind="character"
+                targetId={isEdit && editSession ? editSession.botId : 'draft'}
+                targetName={draft.name || editSession?.botName || 'Untitled character'}
+                collab={collab}
+                onToast={say}
+              />
+            </div>
             <p>The heart of your character — how they speak, behave, and what they know.</p>
           </header>
 
@@ -1586,9 +1749,12 @@ export function OrbitCreateCharacterView({
           {/* Personality * */}
           {definitionTab === 'personality' && (
           <div id="orbit-create-field-personality" className="orbit-field">
-            <label className="orbit-field-label" htmlFor="orbit-char-personality">
-              Personality <span className="orbit-req">*</span>
-            </label>
+            <div className="orbit-field-label-row">
+              <label className="orbit-field-label" htmlFor="orbit-char-personality">
+                Personality <span className="orbit-req">*</span>
+              </label>
+              <CollabFieldBadge peers={collabPeers} field="Personality" />
+            </div>
             <span className="orbit-field-hint">Describe the character&apos;s persona here.</span>
             <textarea
               id="orbit-char-personality"
@@ -1596,6 +1762,7 @@ export function OrbitCreateCharacterView({
               className={`orbit-textarea orbit-create-autogrow${errors.personality ? ' is-invalid' : ''}`}
               value={draft.personality}
               placeholder="Describe your character's persona. This will help define how the character interacts with others."
+              onFocus={() => notifyCollabField('Personality')}
               onChange={(e) => { updateField('personality', e.target.value); syncTextareaHeight(e.currentTarget) }}
             />
             <div className="orbit-field-foot-meta">
@@ -1608,9 +1775,12 @@ export function OrbitCreateCharacterView({
           {/* Scenario */}
           {definitionTab === 'scenario' && (
           <div className="orbit-field">
-            <label className="orbit-field-label" htmlFor="orbit-char-scenario">
-              Scenario
-            </label>
+            <div className="orbit-field-label-row">
+              <label className="orbit-field-label" htmlFor="orbit-char-scenario">
+                Scenario
+              </label>
+              <CollabFieldBadge peers={collabPeers} field="Scenario" />
+            </div>
             <span className="orbit-field-hint">The current circumstances and context of the conversation and the characters.</span>
             <textarea
               id="orbit-char-scenario"
@@ -1618,6 +1788,7 @@ export function OrbitCreateCharacterView({
               className="orbit-textarea orbit-create-autogrow"
               value={draft.scenario}
               placeholder="Outline the context and setting for your character's conversations."
+              onFocus={() => notifyCollabField('Scenario')}
               onChange={(e) => { updateField('scenario', e.target.value); syncTextareaHeight(e.currentTarget) }}
             />
             <div className="orbit-field-foot-meta">
@@ -1629,10 +1800,13 @@ export function OrbitCreateCharacterView({
           {/* Initial messages (first messages) * */}
           {definitionTab === 'greetings' && (
           <div id="orbit-create-field-first_messages" className="orbit-field">
-            <label className="orbit-field-label">
-              Initial messages (first messages) <span className="orbit-req">*</span>{' '}
-              <span className="quiet" style={{ fontWeight: 400 }}>({draft.first_messages.length}/10)</span>
-            </label>
+            <div className="orbit-field-label-row">
+              <label className="orbit-field-label">
+                Initial messages (first messages) <span className="orbit-req">*</span>{' '}
+                <span className="quiet" style={{ fontWeight: 400 }}>({draft.first_messages.length}/10)</span>
+              </label>
+              <CollabFieldBadge peers={collabPeers} field="Initial messages" />
+            </div>
             <ul className="orbit-field-bullets" style={{ marginBottom: 6 }}>
               <li>First message from your character. Provide a lengthy greeting to encourage longer responses.</li>
               <li>Create alternate opening scenarios with the + button so users can choose how a chat begins.</li>
@@ -1677,6 +1851,7 @@ export function OrbitCreateCharacterView({
                 className={`orbit-textarea orbit-create-autogrow${errors.first_messages ? ' is-invalid' : ''}`}
                 value={currentGreeting}
                 placeholder="The first message from your character. Make it engaging to encourage longer interactions."
+                onFocus={() => notifyCollabField('Initial messages')}
                 onChange={(e) => { setGreetingText(safeGreetingIdx, e.target.value); syncTextareaHeight(e.currentTarget) }}
               />
             ) : (
@@ -1715,6 +1890,8 @@ export function OrbitCreateCharacterView({
                   <button
                     type="button"
                     className="btn small danger"
+                    disabled={isCollabGuest}
+                    title={isCollabGuest ? 'Only the owner can delete greetings' : undefined}
                     onClick={() => setPendingDeleteGreetingIdx(safeGreetingIdx)}
                   >
                     Delete
@@ -1839,10 +2016,10 @@ export function OrbitCreateCharacterView({
                         right: 0,
                         top: 'calc(100% + 6px)',
                         zIndex: 40,
-                        background: '#141416',
-                        border: '1px solid rgba(255,255,255,0.12)',
-                        borderRadius: 10,
-                        boxShadow: '0 14px 36px rgba(0,0,0,0.65)',
+                        background: 'var(--sheet)',
+                        border: '1px solid var(--line2)',
+                        borderRadius: 7,
+                        boxShadow: '0 14px 36px rgba(0,0,0,0.55)',
                         padding: 8,
                         display: 'flex',
                         flexDirection: 'column',
@@ -1880,13 +2057,13 @@ export function OrbitCreateCharacterView({
                                 borderRadius: 7,
                                 border: 'none',
                                 background: 'transparent',
-                                color: '#f4f4f5',
+                                color: 'var(--ink)',
                                 cursor: 'pointer',
                                 textAlign: 'left',
                                 fontSize: 13,
                               }}
                               onMouseEnter={(e) => {
-                                e.currentTarget.style.background = 'rgba(255,255,255,0.08)'
+                                e.currentTarget.style.background = 'var(--hover)'
                               }}
                               onMouseLeave={(e) => {
                                 e.currentTarget.style.background = 'transparent'
@@ -1906,8 +2083,9 @@ export function OrbitCreateCharacterView({
                                   textTransform: 'uppercase',
                                   letterSpacing: '0.04em',
                                   padding: '2px 7px',
-                                  borderRadius: 999,
-                                  background: s.kind === 'lorebook' ? 'rgba(167,139,250,0.16)' : 'rgba(56,189,248,0.15)',
+                                  borderRadius: 7,
+                                  border: '1px solid var(--line)',
+                                  background: s.kind === 'lorebook' ? 'rgba(167,139,250,0.14)' : 'rgba(56,189,248,0.12)',
                                   color: s.kind === 'lorebook' ? '#c4b5fd' : '#7dd3fc',
                                   flexShrink: 0,
                                 }}
@@ -1978,13 +2156,16 @@ export function OrbitCreateCharacterView({
           <button
             type="button"
             className="btn big"
-            disabled={submitting || uploadingAvatar}
+            disabled={submitting || uploadingAvatar || isCollabGuest}
+            title={isCollabGuest ? 'Only the owner can publish this character' : undefined}
             onClick={() => void handleCreate()}
           >
             {submitting ? (
               <>
                 <Loader size={14} /> {isEdit ? 'Updating…' : 'Creating…'}
               </>
+            ) : isCollabGuest ? (
+              'Owner publishes'
             ) : isEdit ? (
               'Update character'
             ) : (

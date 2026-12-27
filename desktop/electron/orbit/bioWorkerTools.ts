@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, extname, isAbsolute, join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { basename, extname, isAbsolute, join, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Tool } from '../hands'
 import type {
@@ -49,6 +49,40 @@ export interface CreatorWorkerBioHost {
   ): Promise<{ ok: boolean; folder?: { id: string; name: string; parentId: string | null }; status?: number; error?: string }>
   emitLive(payload: { project?: OrbitBioProject; deletedId?: string; openProjectId?: string; activePageId?: string }): void
   runCommand(action: string, payload?: Record<string, unknown>): Promise<Record<string, unknown>>
+}
+
+const BIO_ALLOWED_IMAGE_EXTS = new Set(['.svg', '.png', '.jpg', '.jpeg', '.webp', '.gif'])
+const BIO_MAX_IMAGE_BYTES = 20 * 1024 * 1024
+const BIO_MAX_SVG_BYTES = 5 * 1024 * 1024
+
+function isInsideWorkspace(targetPath: string, workspaceDir: string): boolean {
+  if (!workspaceDir) return false
+  const root = resolve(workspaceDir)
+  const resolved = resolve(targetPath)
+  return resolved === root || resolved.startsWith(root + sep)
+}
+
+function escapeHtmlAttr(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+const CONTAINER_TYPES = new Set<BioNodeType>(['frame', 'group', 'section'])
+
+function hasParentCycle(nodes: BioNode[], nodeId: string, candidateParentId: string): boolean {
+  const byId = new Map(nodes.map((n) => [n.id, n]))
+  let cur: string | null = candidateParentId
+  const seen = new Set<string>([nodeId])
+  while (cur) {
+    if (seen.has(cur)) return true
+    seen.add(cur)
+    cur = byId.get(cur)?.parentId ?? null
+  }
+  return false
 }
 
 const json = (v: unknown) => JSON.stringify(v, null, 2)
@@ -178,7 +212,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
   return [
     {
       name: 'bio_list_projects',
-      description: 'List all saved Bio Editor projects with id, name, category, page counts, and timestamps.',
+      description: 'List all saved Bio Studio projects with id, name, category, page counts, and timestamps.',
       input: {},
       run: async () => {
         const list = bio.listProjects().map((p) => ({
@@ -195,7 +229,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
 
     {
       name: 'bio_get_project',
-      description: 'Inspect a Bio Editor project (defaults to most recently updated). Set summaryOnly=true for a compact layer hierarchy.',
+      description: 'Inspect a Bio Studio project (defaults to most recently updated). Set summaryOnly=true for a compact layer hierarchy.',
       input: {
           projectId: { type: 'string', description: 'Project ID (optional; defaults to active/latest)' },
           pageId: { type: 'string', description: 'Optional page ID to filter to one page' },
@@ -203,7 +237,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
       },
       run: async (args) => {
         const proj = resolveProject(bio, typeof args.projectId === 'string' ? args.projectId : undefined)
-        if (!proj) return json({ ok: false, error: 'No Bio Editor project found.' })
+        if (!proj) return json({ ok: false, error: 'No Bio Studio project found.' })
         const summary = Boolean(args.summaryOnly)
         const targetPages = typeof args.pageId === 'string' && args.pageId.trim()
           ? proj.pages.filter((p) => p.id === args.pageId)
@@ -231,7 +265,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
 
     {
       name: 'bio_create_project',
-      description: 'Create a new Bio Editor project (optionally from a preset artboard) and open it live in the Bio Editor.',
+      description: 'Create a new Bio Studio project (optionally from a preset artboard) and open it live in the Bio Studio.',
       input: {
           name: { type: 'string', description: 'Project name' },
           category: { type: 'string', description: 'Optional category label' },
@@ -241,7 +275,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
             description: 'Artboard preset: banner (1200x400), card (800x450), mobile (390x600), avatar (512x512), or blank',
           },
           bg: { type: 'string', description: 'Canvas page background hex (default #0b0b0a)' },
-          openInEditor: { type: 'boolean', description: 'Switch to Bio Editor tab and open the new project (default true)' },
+          openInEditor: { type: 'boolean', description: 'Switch to Bio Studio tab and open the new project (default true)' },
       },
       required: ['name'],
       run: async (args) => {
@@ -295,7 +329,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
 
     {
       name: 'bio_rename_project',
-      description: 'Rename or recategorize a Bio Editor project.',
+      description: 'Rename or recategorize a Bio Studio project.',
       input: {
           projectId: { type: 'string' },
           name: { type: 'string' },
@@ -316,7 +350,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
 
     {
       name: 'bio_delete_project',
-      description: 'Delete a Bio Editor project by ID.',
+      description: 'Delete a Bio Studio project by ID.',
       input: {
           projectId: { type: 'string', description: 'Project ID to delete' },
       },
@@ -331,7 +365,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
 
     {
       name: 'bio_open_project',
-      description: 'Switch Creator Hub to the Bio Editor tab, open a project/page, and optionally focus/zoom to a node.',
+      description: 'Switch Creator Hub to the Bio Studio tab, open a project/page, and optionally focus/zoom to a node.',
       input: {
           projectId: { type: 'string' },
           pageId: { type: 'string' },
@@ -355,7 +389,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
 
     {
       name: 'bio_manage_pages',
-      description: 'Add, rename, duplicate, delete, switch, or change background of pages in a Bio Editor project.',
+      description: 'Add, rename, duplicate, delete, switch, or change background of pages in a Bio Studio project.',
       input: {
           projectId: { type: 'string' },
           action: { type: 'string', enum: ['add', 'rename', 'duplicate', 'delete', 'switch', 'set_bg'] },
@@ -390,14 +424,30 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
           const src = pages.find((p) => p.id === targetId)
           if (!src) return json({ ok: false, error: 'Source page not found.' })
           const id = uid('page')
-          pages.push({ ...src, id, name: String(args.name || `${src.name} Copy`), nodes: src.nodes.map((n) => ({ ...n })) })
+          const idMap = new Map<string, string>()
+          for (const n of src.nodes) idMap.set(n.id, uid('node'))
+          const clonedNodes = src.nodes.map((n) => ({
+            ...structuredClone(n),
+            id: idMap.get(n.id)!,
+            parentId: n.parentId ? (idMap.get(n.parentId) ?? null) : null,
+          }))
+          pages.push({
+            ...src,
+            id,
+            name: String(args.name || `${src.name} Copy`),
+            guides: src.guides ? src.guides.map((g) => ({ ...g, id: uid('g') })) : [],
+            nodes: clonedNodes,
+          })
           activePageId = id
         } else if (action === 'delete') {
           if (pages.length <= 1) return json({ ok: false, error: 'Cannot delete the last page.' })
           pages = pages.filter((p) => p.id !== targetId)
           if (activePageId === targetId) activePageId = pages[0].id
         } else if (action === 'switch') {
-          if (pages.some((p) => p.id === targetId)) activePageId = targetId
+          if (!pages.some((p) => p.id === targetId)) {
+            return json({ ok: false, error: `Page not found: ${targetId}` })
+          }
+          activePageId = targetId
         } else if (action === 'set_bg') {
           pages = pages.map((p) =>
             p.id === targetId
@@ -408,6 +458,8 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
                 }
               : p,
           )
+        } else {
+          return json({ ok: false, error: `Unknown page action: ${action}` })
         }
         const saved = commitProject(bio, { ...proj, pages, activePageId })
         return json({ ok: true, activePageId: saved.activePageId, pages: saved.pages.map((p) => ({ id: p.id, name: p.name, nodeCount: p.nodes.length })) })
@@ -416,7 +468,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
 
     {
       name: 'bio_manage_variables',
-      description: 'Create, update, or delete design variables (color, number, string) on a Bio Editor project.',
+      description: 'Create, update, or delete design variables (color, number, string) on a Bio Studio project.',
       input: {
           projectId: { type: 'string' },
           action: { type: 'string', enum: ['upsert', 'delete'] },
@@ -453,7 +505,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
 
     {
       name: 'bio_manage_guides',
-      description: 'Add, remove, or clear horizontal/vertical alignment guides on a Bio Editor page.',
+      description: 'Add, remove, or clear horizontal/vertical alignment guides on a Bio Studio page.',
       input: {
           projectId: { type: 'string' },
           pageId: { type: 'string' },
@@ -472,6 +524,8 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
         else if (args.action === 'remove') guides = guides.filter((g) => g.id !== String(args.guideId || ''))
         else if (args.action === 'add') {
           guides.push({ id: uid('g'), axis: args.axis === 'v' ? 'v' : 'h', pos: Number(args.pos ?? 0) || 0 })
+        } else {
+          return json({ ok: false, error: `Unknown guide action: ${String(args.action)}` })
         }
         const pages = proj.pages.map((p) => (p.id === page.id ? { ...p, guides } : p))
         commitProject(bio, { ...proj, pages })
@@ -554,16 +608,52 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
           if (u?.id && u.patch && typeof u.patch === 'object') patchById.set(String(u.id), u.patch)
         }
         let touched = 0
+        const rejected: { id: string; error: string }[] = []
         const nextNodes = page.nodes.map((n) => {
           const patch = patchById.get(n.id)
           if (!patch) return n
+          const { id: _ignoreId, type: _ignoreType, ...safePatch } = patch
+          if (safePatch.parentId !== undefined) {
+            const nextParent = safePatch.parentId ? String(safePatch.parentId) : null
+            if (nextParent) {
+              const parentNode = page.nodes.find((p) => p.id === nextParent)
+              if (!parentNode || !CONTAINER_TYPES.has(parentNode.type)) {
+                rejected.push({ id: n.id, error: `Invalid parentId: ${nextParent}` })
+                return n
+              }
+              if (hasParentCycle(page.nodes, n.id, nextParent)) {
+                rejected.push({ id: n.id, error: `parentId would create a cycle: ${nextParent}` })
+                return n
+              }
+            }
+            safePatch.parentId = nextParent
+          }
+          if (safePatch.w !== undefined) {
+            const w = Number(safePatch.w)
+            if (!Number.isFinite(w)) delete safePatch.w
+            else safePatch.w = Math.max(1, w)
+          }
+          if (safePatch.h !== undefined) {
+            const hVal = Number(safePatch.h)
+            if (!Number.isFinite(hVal)) delete safePatch.h
+            else safePatch.h = Math.max(1, hVal)
+          }
+          for (const key of ['x', 'y', 'rotation'] as const) {
+            if (safePatch[key] !== undefined && !Number.isFinite(Number(safePatch[key]))) delete safePatch[key]
+          }
+          for (const key of ['opacity', 'fillOpacity'] as const) {
+            if (safePatch[key] !== undefined) {
+              const v = Number(safePatch[key])
+              if (!Number.isFinite(v)) delete safePatch[key]
+              else safePatch[key] = Math.max(0, Math.min(100, v))
+            }
+          }
           touched++
-          const { id: _ignore, ...safePatch } = patch
           return { ...n, ...safePatch } as BioNode
         })
         const pages = proj.pages.map((p) => (p.id === page.id ? { ...p, nodes: nextNodes } : p))
         commitProject(bio, { ...proj, pages })
-        return json({ ok: true, updatedCount: touched })
+        return json({ ok: true, updatedCount: touched, ...(rejected.length ? { rejected } : {}) })
       },
     },
 
@@ -753,7 +843,17 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
         const list = [...page.nodes]
         let [item] = list.splice(idx, 1)
         if (args.parentId !== undefined) {
-          item = { ...item, parentId: args.parentId ? String(args.parentId) : null }
+          const nextParent = args.parentId ? String(args.parentId) : null
+          if (nextParent) {
+            const parentNode = page.nodes.find((p) => p.id === nextParent)
+            if (!parentNode || !CONTAINER_TYPES.has(parentNode.type)) {
+              return json({ ok: false, error: `Invalid parentId (must be an existing frame, group, or section): ${nextParent}` })
+            }
+            if (hasParentCycle(page.nodes, nodeId, nextParent)) {
+              return json({ ok: false, error: `Cannot reparent ${nodeId} into itself or a descendant.` })
+            }
+          }
+          item = { ...item, parentId: nextParent }
         }
         let nextIdx = idx
         if (typeof args.index === 'number') nextIdx = Math.max(0, Math.min(list.length, Math.floor(args.index)))
@@ -787,6 +887,10 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
         if (args.action === 'group') {
           const targets = page.nodes.filter((n) => ids.includes(n.id))
           if (targets.length < 1) return json({ ok: false, error: 'No matching nodes to group.' })
+          const sharedParent = targets[0].parentId
+          if (targets.some((n) => n.parentId !== sharedParent)) {
+            return json({ ok: false, error: 'All nodes being grouped must share the same parentId.' })
+          }
           const minX = Math.min(...targets.map((n) => n.x))
           const minY = Math.min(...targets.map((n) => n.y))
           const maxX = Math.max(...targets.map((n) => n.x + n.w))
@@ -797,17 +901,20 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
               id: grpId,
               type: 'group',
               name: String(args.name || 'Group'),
-              parentId: targets[0].parentId,
+              parentId: sharedParent,
               x: minX,
               y: minY,
               w: Math.max(1, maxX - minX),
               h: Math.max(1, maxY - minY),
             },
-            targets[0].parentId,
+            sharedParent,
           )
+          const firstIdx = page.nodes.findIndex((n) => ids.includes(n.id))
+          const remapped = page.nodes.map((n) => (ids.includes(n.id) ? { ...n, parentId: grpId, x: n.x - minX, y: n.y - minY } : n))
           const nextNodes = [
-            ...page.nodes.map((n) => (ids.includes(n.id) ? { ...n, parentId: grpId, x: n.x - minX, y: n.y - minY } : n)),
+            ...remapped.slice(0, firstIdx),
             grp,
+            ...remapped.slice(firstIdx),
           ]
           commitProject(bio, { ...proj, pages: proj.pages.map((p) => (p.id === page.id ? { ...p, nodes: nextNodes } : p)) })
           return json({ ok: true, groupId: grpId })
@@ -815,6 +922,9 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
           const gid = ids[0]
           const grp = page.nodes.find((n) => n.id === gid)
           if (!grp) return json({ ok: false, error: 'Group not found.' })
+          if (!CONTAINER_TYPES.has(grp.type)) {
+            return json({ ok: false, error: `Cannot ungroup node of type "${grp.type}" (must be group, frame, or section).` })
+          }
           const nextNodes = page.nodes
             .filter((n) => n.id !== gid)
             .map((n) => (n.parentId === gid ? { ...n, parentId: grp.parentId, x: n.x + grp.x, y: n.y + grp.y } : n))
@@ -915,18 +1025,38 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
         let assetUrl = ''
         let assetName = String(args.name || 'Image')
         if (typeof args.filePath === 'string' && args.filePath.trim()) {
-          const fp = isAbsolute(args.filePath.trim()) ? args.filePath.trim() : join(h.workspace, args.filePath.trim())
+          const rawPath = args.filePath.trim()
+          const fp = isAbsolute(rawPath) ? resolve(rawPath) : resolve(h.workspace, rawPath)
+          if (!isInsideWorkspace(fp, h.workspace)) {
+            return json({ ok: false, error: 'filePath must be inside the active workspace.' })
+          }
           if (!existsSync(fp)) return json({ ok: false, error: `File not found: ${fp}` })
+          const ext = extname(fp).toLowerCase()
+          if (!BIO_ALLOWED_IMAGE_EXTS.has(ext)) {
+            return json({ ok: false, error: `Unsupported image extension: ${ext || 'none'}` })
+          }
+          const st = statSync(fp)
+          if (!st.isFile()) return json({ ok: false, error: 'filePath must point to a regular file.' })
+          if (st.size > BIO_MAX_IMAGE_BYTES) return json({ ok: false, error: 'Image exceeds 20 MB limit.' })
           const saved = bio.saveAsset({ filePath: fp, name: basename(fp) })
           if (!saved.ok || !saved.url) return json({ ok: false, error: saved.error || 'Failed to save asset.' })
           assetUrl = saved.url
           assetName = args.name ? String(args.name) : (saved.name || 'Image')
         } else if (typeof args.url === 'string' && /^https?:\/\//i.test(args.url.trim())) {
-          const resp = await fetch(args.url.trim())
+          const resp = await fetch(args.url.trim(), { signal: AbortSignal.timeout(15_000) })
           if (!resp.ok) return json({ ok: false, error: `Failed to download image: HTTP ${resp.status}` })
-          const mime = resp.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png'
-          const b64 = Buffer.from(await resp.arrayBuffer()).toString('base64')
-          const saved = bio.saveAsset({ base64: b64, mime, name: assetName })
+          const mime = resp.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() || ''
+          if (!mime.startsWith('image/')) {
+            return json({ ok: false, error: `URL did not return an image (got ${mime || 'unknown'}).` })
+          }
+          const contentLen = Number(resp.headers.get('content-length') || 0)
+          if (contentLen > BIO_MAX_IMAGE_BYTES) {
+            return json({ ok: false, error: 'Remote image exceeds 20 MB limit.' })
+          }
+          const buf = Buffer.from(await resp.arrayBuffer())
+          if (buf.length === 0) return json({ ok: false, error: 'Remote image was empty.' })
+          if (buf.length > BIO_MAX_IMAGE_BYTES) return json({ ok: false, error: 'Remote image exceeds 20 MB limit.' })
+          const saved = bio.saveAsset({ base64: buf.toString('base64'), mime, name: assetName })
           if (!saved.ok || !saved.url) return json({ ok: false, error: saved.error || 'Failed to save downloaded asset.' })
           assetUrl = saved.url
         } else if (typeof args.base64 === 'string' && args.base64.trim()) {
@@ -969,7 +1099,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
 
     {
       name: 'bio_import_svg',
-      description: 'Import raw <svg>...</svg> markup or a local .svg file path into the live Bio Editor, decomposing it into individually editable frames, vectors, gradients, and text layers.',
+      description: 'Import raw <svg>...</svg> markup or a local .svg file path into the live Bio Studio, decomposing it into individually editable frames, vectors, gradients, and text layers.',
       input: {
           projectId: { type: 'string' },
           svgText: { type: 'string', description: 'Raw SVG markup' },
@@ -980,8 +1110,18 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
         let svgText = typeof args.svgText === 'string' ? args.svgText.trim() : ''
         let name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : 'Imported SVG'
         if (!svgText && typeof args.filePath === 'string' && args.filePath.trim()) {
-          const fp = isAbsolute(args.filePath.trim()) ? args.filePath.trim() : join(h.workspace, args.filePath.trim())
+          const rawPath = args.filePath.trim()
+          const fp = isAbsolute(rawPath) ? resolve(rawPath) : resolve(h.workspace, rawPath)
+          if (!isInsideWorkspace(fp, h.workspace)) {
+            return json({ ok: false, error: 'SVG filePath must be inside the active workspace.' })
+          }
           if (!existsSync(fp)) return json({ ok: false, error: `SVG file not found: ${fp}` })
+          if (extname(fp).toLowerCase() !== '.svg') {
+            return json({ ok: false, error: 'Only .svg files are supported by bio_import_svg.' })
+          }
+          const st = statSync(fp)
+          if (!st.isFile()) return json({ ok: false, error: 'SVG path must point to a regular file.' })
+          if (st.size > BIO_MAX_SVG_BYTES) return json({ ok: false, error: 'SVG file exceeds 5 MB limit.' })
           svgText = readFileSync(fp, 'utf8')
           if (!args.name) name = basename(fp, extname(fp))
         }
@@ -998,7 +1138,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
 
     {
       name: 'bio_get_selection',
-      description: 'Read the currently open project, active page, and selected node IDs in the live Bio Editor.',
+      description: 'Read the currently open project, active page, and selected node IDs in the live Bio Studio.',
       input: {},
       run: async () => {
         const res = await bio.runCommand('get_selection', {})
@@ -1009,7 +1149,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
     {
       name: 'bio_render_preview',
       description:
-        'Render the active Bio Editor page or a specific frameId to a PNG image and save it under <workspace>/bio-previews/ so you can visually inspect layout, typography, spacing, and contrast.',
+        'Render the active Bio Studio page or a specific frameId to a PNG image and save it under <workspace>/bio-previews/ so you can visually inspect layout, typography, spacing, and contrast.',
       input: {
           projectId: { type: 'string' },
           frameId: { type: 'string', description: 'Optional specific frame/node ID to render (defaults to first top-level frame or full page)' },
@@ -1017,8 +1157,6 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
       },
       run: async (args) => {
         h.emitTab('bio-editor')
-        // Give the Bio Editor tab a moment to mount if it wasn't the active tab yet
-        await new Promise((r) => setTimeout(r, 180))
         const res = await bio.runCommand('render_preview', {
           projectId: typeof args.projectId === 'string' ? args.projectId : undefined,
           frameId: typeof args.frameId === 'string' ? args.frameId : undefined,
@@ -1078,7 +1216,7 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
     {
       name: 'bio_export_and_apply',
       description:
-        'Export a Bio Editor frame/page as WebP, PNG, or SVG to disk, OR upload directly to the user’s JanitorAI Media Library (ella.janitorai.com/media-approved/..., optionally into a folderId) and apply it to the Create Character draft (bio_append, bio_replace, upload_only) or upload as bot avatar. All JanitorAI uploads ALWAYS encode and upload as WebP (image/webp) for optimal size & compatibility. Never silently falls back on upload errors—returns the exact upstream error step and HTTP status.',
+        'Export a Bio Studio frame/page as WebP, PNG, or SVG to disk, OR upload directly to the user’s JanitorAI Media Library (ella.janitorai.com/media-approved/..., optionally into a folderId) and apply it to the Create Character draft (bio_append, bio_replace, upload_only) or upload as bot avatar. All JanitorAI uploads ALWAYS encode and upload as WebP (image/webp) for optimal size & compatibility. Never silently falls back on upload errors—returns the exact upstream error step and HTTP status.',
       input: {
           projectId: { type: 'string' },
           frameId: { type: 'string' },
@@ -1170,14 +1308,19 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
         }
 
         const imgUrl = mediaUpload.mediaUrl
+        if (!/^https:\/\//i.test(imgUrl)) {
+          return json({ ok: false, filePath: outPath, step: 'media_url_check', error: `Refusing non-HTTPS media URL: ${imgUrl}` })
+        }
+        const safeUrl = escapeHtmlAttr(imgUrl)
+        const safeAlt = escapeHtmlAttr(name)
         const draft = h.getDraft()
         if (draft && (applyMode === 'bio_replace' || applyMode === 'bio_append')) {
           if (applyMode === 'bio_replace') {
-            const html = `<p style="text-align:center;"><img src="${imgUrl}" alt="${name}" style="max-width:100%;border-radius:10px;" /></p>`
+            const html = `<p style="text-align:center;"><img src="${safeUrl}" alt="${safeAlt}" style="max-width:100%;border-radius:10px;" /></p>`
             const next = h.saveDraft({ ...draft, description: html })
             h.emitDraft(next)
           } else if (applyMode === 'bio_append') {
-            const html = `\n<p style="text-align:center;"><img src="${imgUrl}" alt="${name}" style="max-width:100%;border-radius:10px;" /></p>`
+            const html = `\n<p style="text-align:center;"><img src="${safeUrl}" alt="${safeAlt}" style="max-width:100%;border-radius:10px;" /></p>`
             const next = h.saveDraft({ ...draft, description: `${draft.description || ''}${html}` })
             h.emitDraft(next)
           }

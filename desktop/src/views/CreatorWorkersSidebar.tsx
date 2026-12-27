@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { QuoteRef } from '../../shared/types'
 import { Loader, Sure } from '../ui/bits'
-import { IconAgents, IconBack, IconCheck, IconDown, IconPlus } from '../ui/icons'
+import { IconBack, IconCheck, IconDown, IconPlus } from '../ui/icons'
 import { ago, desk, reason, unavailable, useApp, type Access } from '../lib/desk'
 import { Composer } from './Composer'
 import { RoomView } from './Room'
@@ -69,6 +69,44 @@ const LOREGATE_PROMPTS = [
   },
 ]
 
+const BIO_PROMPTS = [
+  {
+    label: 'Build a character bio layout',
+    prompt: 'Inspect the open Bio Studio project and build a clean, balanced character bio layout matching the current character aesthetic.',
+  },
+  {
+    label: 'Tidy spacing & alignment',
+    prompt: 'Inspect the layers in the current Bio Studio page, fix spacing, alignment, and hierarchy, and keep text readable.',
+  },
+  {
+    label: 'Swap palette & typography',
+    prompt: 'Update the Bio Studio project variables and text styles for cohesive dark monochrome contrast.',
+  },
+  {
+    label: 'Export & apply to character',
+    prompt: 'Check the current Bio Studio page, export it cleanly, and apply the generated bio to the active character draft.',
+  },
+]
+
+const EDIT_PROMPTS = [
+  {
+    label: 'Audit & tighten this bot',
+    prompt: 'Read the active Updating Bot draft, find weak phrasing or bloat, and tighten personality and scenario without losing voice.',
+  },
+  {
+    label: 'Write 3 alternate greetings',
+    prompt: 'Read the active Updating Bot draft and add 3 distinct alternate greetings matching the character tone.',
+  },
+  {
+    label: 'Refresh tags & bio',
+    prompt: 'Check the active Updating Bot tags and bio HTML, suggest cleaner official/custom tags, and polish the bio.',
+  },
+  {
+    label: 'Review comments for feedback',
+    prompt: 'Pull recent comments on the active Updating Bot with creator_get_bot_comments and summarize recurring requests or bugs.',
+  },
+]
+
 export function CreatorWorkersSidebar({
   workspace,
   creatorTab = 'create',
@@ -96,9 +134,18 @@ export function CreatorWorkersSidebar({
   const menuRef = useRef<HTMLDivElement>(null)
 
   const workerRooms = allRooms
-    .filter((r) => (r.pack === 'creator-hub' || r.pack === 'loregate-wiki') && !r.archived)
+    .filter((r) => r.pack === 'creator-hub' && !r.archived)
     .sort((a, b) => b.updated - a.updated)
-  const currentRoom = activeRoomId ? workerRooms.find((r) => r.id === activeRoomId) ?? null : null
+  const currentRoom = activeRoomId
+    ? allRooms.find((r) => r.id === activeRoomId && !r.archived && (r.pack === 'creator-hub' || r.pack === 'loregate-wiki')) ?? null
+    : null
+  const loaded = useApp((s) => s.loaded)
+
+  useEffect(() => {
+    if (loaded && activeRoomId && !allRooms.some((r) => r.id === activeRoomId && !r.archived && (r.pack === 'creator-hub' || r.pack === 'loregate-wiki'))) {
+      setActiveRoomId(null)
+    }
+  }, [loaded, activeRoomId, allRooms, setActiveRoomId])
 
   useEffect(() => {
     if (!menuOpen) return
@@ -234,7 +281,7 @@ export function CreatorWorkersSidebar({
                           if (active) setActiveRoomId(null)
                         }}
                       >
-                        {(sure) => <span>{sure ? 'Confirm' : '×'}</span>}
+                        {(sure) => <span>{sure ? 'Del?' : '×'}</span>}
                       </Sure>
                     </div>
                   )
@@ -291,24 +338,17 @@ export function CreatorWorkersSidebar({
         ) : (
           <div className="cw-emptywrap">
             <div className="cw-empty">
-              <div className="cw-badge">
-                <IconAgents />
-                <span>Full access</span>
-              </div>
               <h3>Creator Workers</h3>
-              <p>
-                {creatorTab === 'scripts'
-                  ? 'Ask any model to inspect, write, cross-reference bots, debug, assign characters, or sandbox-test directly in your live Script & Lorebook editor.'
-                  : creatorTab === 'loregate'
-                    ? 'Ask any model to read episode subtitles, inspect video frames, control playback, scan fan comments, and pipe canon straight into your character or lorebook.'
-                    : 'Ask any model to inspect, write, style, tag, score, or upload directly to your live Create Character form.'}
-              </p>
               <div className="cw-prompts">
                 {(creatorTab === 'scripts'
                   ? SCRIPT_PROMPTS
                   : creatorTab === 'loregate'
                     ? LOREGATE_PROMPTS
-                    : CHARACTER_PROMPTS
+                    : creatorTab === 'bio-editor'
+                      ? BIO_PROMPTS
+                      : creatorTab === 'edit'
+                        ? EDIT_PROMPTS
+                        : CHARACTER_PROMPTS
                 ).map((q) => (
                   <button
                     key={q.label}

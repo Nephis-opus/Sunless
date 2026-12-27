@@ -446,6 +446,65 @@ export interface OrbitCreator {
   updatedAt: number
 }
 
+export interface OrbitCreatorPreviewBot {
+  id: string
+  name: string
+  avatar: string
+  chatCount?: number
+}
+
+export interface OrbitCreatorCardHit {
+  id: string
+  username: string
+  avatar: string
+  followers: number
+  totalBots: number
+  isVerified: boolean
+  plusBadge: boolean
+  previews: OrbitCreatorPreviewBot[]
+}
+
+export interface OrbitCreatorSearchParams {
+  q?: string
+  page?: number
+  mode?: 'foryou' | 'all'
+}
+
+export interface OrbitCreatorSearchResult {
+  items: OrbitCreatorCardHit[]
+  total: number
+  page: number
+  pageSize: number
+  hasMore: boolean
+  offline?: boolean
+}
+
+export interface OrbitNotification {
+  id: string
+  subject: string
+  body: string
+  workflow: string
+  createdAt: string
+  isRead: boolean
+  isArchived: boolean
+  redirectUrl: string
+  characterId?: string
+  characterName?: string
+  creatorId?: string
+  image?: string
+  count?: number
+}
+
+export interface OrbitNotificationsResult {
+  ok: boolean
+  items: OrbitNotification[]
+  unreadCount: number
+  hasMore: boolean
+  offset: number
+  limit: number
+  error?: string
+}
+
 export interface OrbitReviewUser {
   id: string
   name: string
@@ -478,6 +537,19 @@ export interface OrbitReviewReply {
   createdAt: string
   isLikedByUser?: boolean
   user: OrbitReviewUser
+}
+
+export interface OrbitReviewGifItem {
+  slug: string
+  contentType: string
+  title: string
+  animatedUrl: string
+  previewUrl: string
+  stillUrl: string
+  width: number
+  height: number
+  previewWidth: number
+  previewHeight: number
 }
 
 export interface OrbitPersonaGroup {
@@ -650,6 +722,7 @@ export interface OrbitSearchResult {
   items: OrbitCard[]
   total: number
   page: number
+  pageSize?: number
   hasMore: boolean
   source: string
   offline?: boolean
@@ -692,13 +765,8 @@ export const JANITOR_SUPABASE_ANON_KEY =
 
 export const ORBIT_PROXY_MODELS = ['orbit-proxy', 's-connect-proxy', 'cards-unmask-proxy'] as const
 
-/** Creators permanently hidden across Discover, Search, Following, Library, and Leaderboard. */
-export const PREBANNED_CREATORS: readonly string[] = [
-  'foul',
-  'BonFireyz',
-  'Dezea',
-  'SydneyFeet',
-]
+/** Optional list of creator handles/IDs hidden across Discover, Search, Following, Library, and Leaderboard. */
+export const PREBANNED_CREATORS: readonly string[] = []
 
 const PREBANNED_CREATOR_SET = new Set(
   PREBANNED_CREATORS.map((h) => h.replace(/^@+/, '').trim().toLowerCase()).filter(Boolean),
@@ -740,7 +808,7 @@ export const ORBIT_INPAGE_SESSION_PROBE =
   "(() => { try { const scan = (st) => { if (!st) return null; for (let i = 0; i < st.length; i++) { const k = st.key(i); const v = st.getItem(k); if (!v || !v.includes('access_token')) continue; try { const j = JSON.parse(v); const s = j?.access_token ? j : (j?.currentSession?.access_token ? j.currentSession : (j?.session?.access_token ? j.session : null)); if (s?.access_token) return JSON.stringify({ access_token: s.access_token, refresh_token: s.refresh_token || '', user: s.user || j?.user || null }); } catch {} } return null; }; const hit = scan(localStorage) || scan(sessionStorage); if (hit) return hit; if (document.cookie) { const pairs = document.cookie.split(';').map((s) => s.trim().split('=')); const chunks = pairs.filter(([k]) => /auth-token/i.test(k) && !/verifier|flow/i.test(k)).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })); if (chunks.length) { let raw = decodeURIComponent(chunks.map(([, ...r]) => r.join('=')).join('')); if (raw.startsWith('base64-')) raw = atob(raw.slice(7).replace(/-/g, '+').replace(/_/g, '/')); return raw; } } } catch {} return null; })()"
 
 export const ORBIT_EXTRACTION_SCRIPT =
-  "(() => { try { let out = null; const scan = (st) => { if (!st) return null; for (let i = 0; i < st.length; i++) { const k = st.key(i); const v = st.getItem(k); if (!v || !v.includes('access_token')) continue; try { const j = JSON.parse(v); const s = j?.access_token ? j : (j?.currentSession?.access_token ? j.currentSession : (j?.session?.access_token ? j.session : null)); if (s?.access_token) return JSON.stringify({ access_token: s.access_token, refresh_token: s.refresh_token || '', user: s.user || j?.user || null }); } catch {} } return null; }; out = scan(localStorage) || scan(sessionStorage); if (!out && document.cookie) { const pairs = document.cookie.split(';').map((s) => s.trim().split('=')); const chunks = pairs.filter(([k]) => /auth-token/i.test(k) && !/verifier|flow/i.test(k)).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })); if (chunks.length) { let raw = decodeURIComponent(chunks.map(([, ...r]) => r.join('=')).join('')); if (raw.startsWith('base64-')) raw = atob(raw.slice(7).replace(/-/g, '+').replace(/_/g, '/')); out = raw; } } if (!out) { alert('No active JanitorAI session found. Please sign in first.'); return; } if (typeof copy === 'function') copy(out); else if (navigator.clipboard) navigator.clipboard.writeText(out); console.log('[Orbit] Session extracted and copied.'); alert('Orbit: Session copied to clipboard. Paste it into Singularity.'); } catch (e) { alert('Extraction failed: ' + e.message); } })()"
+  "(() => { try { let out = null; const scan = (st) => { if (!st) return null; for (let i = 0; i < st.length; i++) { const k = st.key(i); const v = st.getItem(k); if (!v || !v.includes('access_token')) continue; try { const j = JSON.parse(v); const s = j?.access_token ? j : (j?.currentSession?.access_token ? j.currentSession : (j?.session?.access_token ? j.session : null)); if (s?.access_token) return JSON.stringify({ access_token: s.access_token, refresh_token: s.refresh_token || '', user: s.user || j?.user || null }); } catch {} } return null; }; out = scan(localStorage) || scan(sessionStorage); if (!out && document.cookie) { const pairs = document.cookie.split(';').map((s) => s.trim().split('=')); const chunks = pairs.filter(([k]) => /auth-token/i.test(k) && !/verifier|flow/i.test(k)).sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true })); if (chunks.length) { let raw = decodeURIComponent(chunks.map(([, ...r]) => r.join('=')).join('')); if (raw.startsWith('base64-')) raw = atob(raw.slice(7).replace(/-/g, '+').replace(/_/g, '/')); out = raw; } } if (!out) { alert('No active JanitorAI session found. Please sign in first.'); return; } if (typeof copy === 'function') copy(out); else if (navigator.clipboard) navigator.clipboard.writeText(out); console.log('[Orbit] Session extracted and copied.'); alert('Orbit: Session copied to clipboard. Paste it into Sunless.'); } catch (e) { alert('Extraction failed: ' + e.message); } })()"
 
 export function extractBotId(query: string): string | null {
   const q = String(query ?? '').trim()
@@ -1242,6 +1310,26 @@ export function parseJanitorSessionInput(raw: string): {
   }
 }
 
+function stripHtmlForPrompt(raw?: string | null): string {
+  if (!raw) return ''
+  return String(raw)
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, '')
+    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 export function buildOrbitSystemPrompt(card: OrbitCard, persona: OrbitPersona, settings: OrbitChatSettings): string {
   const charName = card.chatName || card.name || 'Character'
   let sys = `[Roleplay Instruction: You are roleplaying as ${charName}. Stay strictly in-character. Depict ${charName}'s actions, thoughts, and spoken dialogue using rich, vivid 3rd-person descriptive prose. Put spoken dialogue inside quotation marks ("..."). Put actions, thoughts, and narration inside asterisks (*...*). Never speak, decide, or act on behalf of {{user}}. Maintain scene continuity.]`
@@ -1262,7 +1350,8 @@ export function buildOrbitSystemPrompt(card: OrbitCard, persona: OrbitPersona, s
     sys += `\n\n[Avoid using or mentioning these words or phrases: ${settings.forbiddenWords.join(', ')}]`
   }
 
-  sys += `\n\n<character_definition>\nName: ${charName}\nDescription: ${card.description || ''}\nPersonality: ${card.personality || ''}\nScenario: ${card.scenario || ''}${card.exampleDialogs ? `\nExample Dialogs:\n${card.exampleDialogs}` : ''}\n</character_definition>`
+  const cleanDesc = stripHtmlForPrompt(card.description)
+  sys += `\n\n<character_definition>\nName: ${charName}\nDescription: ${cleanDesc}\nPersonality: ${card.personality || ''}\nScenario: ${card.scenario || ''}${card.exampleDialogs ? `\nExample Dialogs:\n${card.exampleDialogs}` : ''}\n</character_definition>`
   sys += `\n\n<user_persona>\nName: ${persona.name || 'User'}\n${persona.pronouns ? `Pronouns: ${persona.pronouns}\n` : ''}Details: ${persona.description || ''}\n</user_persona>`
 
   return replaceMacros(sys, charName, persona.name || 'User', persona.pronouns)

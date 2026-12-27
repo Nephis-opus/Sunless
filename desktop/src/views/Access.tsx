@@ -751,21 +751,21 @@ export function AccessView({ say }: { say: (text: string) => void }) {
     error: '',
   })
   const [portDraft, setPortDraft] = useState('6969')
-  const [portDirty, setPortDirty] = useState(false)
+  const portDirtyRef = useRef(false)
   const [busy, setBusy] = useState<'install' | 'start' | 'stop' | 'refresh' | 'provider' | null>(null)
   const [copied, setCopied] = useState(false)
 
   const applyStatus = useCallback((next: AccessStatus) => {
     setStatus(next)
-    setPortDraft((prev) => (portDirty ? prev : String(next.port || 6969)))
-  }, [portDirty])
+    if (!portDirtyRef.current) setPortDraft(String(next.port || 6969))
+  }, [])
 
   const load = useCallback(async () => {
     try {
       const s = await desk.call('access:status') as AccessStatus
       setStatus(s)
       setPortDraft(String(s.port || 6969))
-      setPortDirty(false)
+      portDirtyRef.current = false
     } catch (e) {
       say(reason(e))
     }
@@ -786,6 +786,7 @@ export function AccessView({ say }: { say: (text: string) => void }) {
     setBusy('provider')
     try {
       const next = await desk.call('access:provider', nextProvider) as AccessStatus
+      portDirtyRef.current = false
       applyStatus(next)
     } catch (e) {
       say(reason(e))
@@ -819,7 +820,7 @@ export function AccessView({ say }: { say: (text: string) => void }) {
     setBusy('start')
     try {
       const next = await desk.call('access:start', parsed) as AccessStatus
-      setPortDirty(false)
+      portDirtyRef.current = false
       applyStatus(next)
       if (next.state === 'online') say(`Tunnel live on port ${next.port}`)
       else if (next.state === 'needs_login') say('Finish approval in your browser to bring the tunnel online')
@@ -836,6 +837,7 @@ export function AccessView({ say }: { say: (text: string) => void }) {
     setBusy('stop')
     try {
       const next = await desk.call('access:stop') as AccessStatus
+      portDirtyRef.current = false
       applyStatus(next)
       say('Tunnel stopped')
     } catch (e) {
@@ -852,7 +854,7 @@ export function AccessView({ say }: { say: (text: string) => void }) {
       const prevUrl = status.publicUrl
       const prevState = status.state
       const next = await desk.call('access:refresh') as AccessStatus
-      setPortDirty(false)
+      portDirtyRef.current = false
       applyStatus(next)
       if (next.state === 'online' && prevState === 'online' && next.publicUrl && next.publicUrl !== prevUrl) {
         say('Tunnel dropped and was restarted automatically')
@@ -1049,16 +1051,16 @@ export function AccessView({ say }: { say: (text: string) => void }) {
                   <span className="accessstatelabel">{stateLabel}</span>
                   {status.error && <span className="accesserr" title={status.error}>{status.error}</span>}
                 </div>
-                <label className="accessport" title="Local gateway port exposed by the tunnel">
+                <label className="accessport" title={online ? 'Stop tunnel to change port' : 'Local gateway port exposed by the tunnel'}>
                   <span>Port</span>
                   <input
                     type="text"
                     inputMode="numeric"
                     value={portDraft}
-                    disabled={busy === 'start'}
+                    disabled={online || busy !== null}
                     onChange={(e) => {
                       setPortDraft(e.target.value.replace(/[^\d]/g, '').slice(0, 5))
-                      setPortDirty(true)
+                      portDirtyRef.current = true
                     }}
                   />
                 </label>

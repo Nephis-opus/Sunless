@@ -253,6 +253,7 @@ export function ChoiceSelect({
   displayValue,
   minWidth,
   align = 'left',
+  disabled = false,
 }: {
   value: string
   options: { value: string; label: string; note?: string }[]
@@ -263,6 +264,7 @@ export function ChoiceSelect({
   displayValue?: string
   minWidth?: number
   align?: 'left' | 'right'
+  disabled?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
@@ -291,7 +293,8 @@ export function ChoiceSelect({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={ariaLabel}
-        onClick={() => setOpen((o) => !o)}
+        disabled={disabled}
+        onClick={() => !disabled && setOpen((o) => !o)}
         onKeyDown={(e) => {
           if (!open || !options.length) return
           if (e.key === 'ArrowDown') {

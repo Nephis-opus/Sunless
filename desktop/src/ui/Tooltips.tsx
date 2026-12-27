@@ -110,11 +110,11 @@ export function computeTooltipPosition(params: {
 /** Global floating tooltip layer that promotes native [title] attributes into custom styled tooltips. */
 export function Tooltips() {
   useEffect(() => {
-    const existing = document.getElementById('singularity-tooltip')
+    const existing = document.getElementById('sunless-tooltip')
     if (existing) existing.remove()
 
     const tip = document.createElement('div')
-    tip.id = 'singularity-tooltip'
+    tip.id = 'sunless-tooltip'
     tip.className = 'hs-tooltip'
     tip.setAttribute('role', 'tooltip')
     tip.setAttribute('aria-hidden', 'true')

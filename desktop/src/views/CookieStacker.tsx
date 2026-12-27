@@ -82,6 +82,7 @@ export function CookieStacker({ say }: { say: (text: string) => void }) {
   const [device, setDevice] = useState<CodexDevice | null>(null)
   const [copiedCode, setCopiedCode] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  const [confirmSignOutAll, setConfirmSignOutAll] = useState(false)
   const [checkingCookies, setCheckingCookies] = useState(false)
 
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -143,11 +144,20 @@ export function CookieStacker({ say }: { say: (text: string) => void }) {
   useEffect(() => { void load() }, [load])
 
   useEffect(() => {
-    if (!moreOpen) return
+    if (!moreOpen) {
+      setConfirmSignOutAll(false)
+      return
+    }
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMoreOpen(false) }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [moreOpen])
+
+  useEffect(() => {
+    if (!confirmSignOutAll) return
+    const t = window.setTimeout(() => setConfirmSignOutAll(false), 3500)
+    return () => window.clearTimeout(t)
+  }, [confirmSignOutAll])
 
   // Poll OpenAI device-code authorization while active.
   useEffect(() => {
@@ -532,7 +542,13 @@ export function CookieStacker({ say }: { say: (text: string) => void }) {
                 <div className="grow">
                   <b>Waiting for approval in your browser</b>
                   <span className="hint">
-                    Open <a href={device.verifyUrl} target="_blank" rel="noreferrer">{device.verifyUrl}</a> and enter code:
+                    Open{' '}
+                    {/^https:\/\//i.test(device.verifyUrl) ? (
+                      <a href={device.verifyUrl} target="_blank" rel="noreferrer">{device.verifyUrl}</a>
+                    ) : (
+                      <span>{device.verifyUrl}</span>
+                    )}{' '}
+                    and enter code:
                   </span>
                 </div>
                 <div className="row">
@@ -692,8 +708,13 @@ export function CookieStacker({ say }: { say: (text: string) => void }) {
                 type="button"
                 className="cookiemodal-opt export"
                 disabled={codexAccounts.length === 0 || codexBusy}
-                title={codexAccounts.length === 0 ? 'No Codex accounts signed in' : 'Remove all Codex accounts from Sunless'}
+                title={codexAccounts.length === 0 ? 'No Codex accounts signed in' : confirmSignOutAll ? 'Click again to remove all Codex accounts' : 'Remove all Codex accounts from Sunless'}
                 onClick={async () => {
+                  if (!confirmSignOutAll) {
+                    setConfirmSignOutAll(true)
+                    return
+                  }
+                  setConfirmSignOutAll(false)
                   setMoreOpen(false)
                   setCodexBusy(true)
                   try {
@@ -708,7 +729,7 @@ export function CookieStacker({ say }: { say: (text: string) => void }) {
                 }}
               >
                 <span className="cookiemodal-icon"><IconClose /></span>
-                <b>Sign out all</b>
+                <b>{confirmSignOutAll ? 'Confirm sign out all?' : 'Sign out all'}</b>
               </button>
             </div>
           )}

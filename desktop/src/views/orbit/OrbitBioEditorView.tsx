@@ -14,6 +14,7 @@ import type {
 } from '../../../shared/orbit'
 import { desk } from '../../lib/desk'
 import { BioCanvasEngine, type BioTool } from './bio/BioCanvasEngine'
+import { OrbitCollabButton, useCollabState } from './OrbitCollabButton'
 import {
   IconActions,
   IconAlignBottom,
@@ -80,7 +81,9 @@ import {
   BIO_TEMPLATE_PRESETS,
   bioUid,
   compileBioPageToHtml,
+  countLocalBioAssetImages,
   createBlankBioProject,
+  listCustomGoogleFonts,
 } from './bio/bioTemplates'
 import { importSvgToBioNodes } from './bio/svgImporter'
 import { estimateTextStyleFromVectorNode, replaceNodeTextPreservingStyle } from '../../../shared/bioTextMetrics'
@@ -110,7 +113,7 @@ const BLEND_MODES: { label: string; value: BioBlendMode }[] = [
 ]
 
 type RailTab = 'file' | 'assets'
-type StudioMode = 'draw' | 'design' | 'preview' | 'code'
+type StudioMode = 'draw' | 'design' | 'code'
 type DockMenu = null | 'move' | 'frame' | 'shape' | 'pen' | 'components'
 type TemplateFilter = 'All' | 'Character Bios' | 'Banners' | 'Series' | 'Minimal'
 
@@ -332,21 +335,166 @@ function ScrubNumber({
   )
 }
 
+function TemplatePreviewThumb({ tpl }: { tpl: (typeof BIO_TEMPLATE_PRESETS)[number] }) {
+  const { frame, nodes } = useMemo(() => {
+    const built = tpl.build()
+    const pg = built.pages[0]
+    const rootFrame = pg.nodes.find((n) => n.type === 'frame' && !n.parentId) ?? null
+    return { frame: rootFrame, nodes: pg.nodes }
+  }, [tpl])
+
+  if (!frame) return null
+  const children = nodes.filter((n) => n.parentId === frame.id && n.visible)
+  return (
+    <svg
+      className="bio-template-svg"
+      viewBox={`0 0 ${frame.w} ${frame.h}`}
+      preserveAspectRatio="xMidYMid meet"
+      aria-hidden="true"
+    >
+      <rect
+        x={0}
+        y={0}
+        width={frame.w}
+        height={frame.h}
+        rx={frame.radius || 0}
+        fill={frame.fillEnabled ? frame.fill : '#111113'}
+        stroke={frame.strokeEnabled ? frame.stroke : 'none'}
+        strokeWidth={frame.strokeEnabled ? Math.max(1, frame.strokeWidth) : 0}
+      />
+      {children.map((n) => {
+        const op = Math.max(0, Math.min(1, n.opacity / 100))
+        if (n.type === 'line') {
+          return (
+            <line
+              key={n.id}
+              x1={n.x}
+              y1={n.y + n.h / 2}
+              x2={n.x + n.w}
+              y2={n.y + n.h / 2}
+              stroke={n.strokeEnabled ? n.stroke : '#3f3f46'}
+              strokeWidth={Math.max(1.5, n.strokeWidth)}
+              opacity={op}
+            />
+          )
+        }
+        if (n.type === 'ellipse') {
+          return (
+            <ellipse
+              key={n.id}
+              cx={n.x + n.w / 2}
+              cy={n.y + n.h / 2}
+              rx={n.w / 2}
+              ry={n.h / 2}
+              fill={n.fillEnabled ? n.fill : 'none'}
+              stroke={n.strokeEnabled ? n.stroke : 'none'}
+              strokeWidth={n.strokeEnabled ? Math.max(1, n.strokeWidth) : 0}
+              opacity={op}
+            />
+          )
+        }
+        if (n.type === 'text') {
+          const fs = Math.max(10, n.fontSize ?? 14)
+          const firstLine = (n.text ?? '').split('\n')[0].slice(0, 42)
+          const tx = n.textAlign === 'center' ? n.x + n.w / 2 : n.textAlign === 'right' ? n.x + n.w : n.x
+          const anchor = n.textAlign === 'center' ? 'middle' : n.textAlign === 'right' ? 'end' : 'start'
+          return (
+            <text
+              key={n.id}
+              x={tx}
+              y={n.y + fs}
+              fill={n.fillEnabled ? n.fill : '#f4f4f5'}
+              fontSize={fs}
+              fontWeight={n.fontWeight ?? 400}
+              fontFamily={n.fontFamily || 'sans-serif'}
+              textAnchor={anchor}
+              opacity={op}
+            >
+              {firstLine}
+            </text>
+          )
+        }
+        return (
+          <rect
+            key={n.id}
+            x={n.x}
+            y={n.y}
+            width={Math.max(1, n.w)}
+            height={Math.max(1, n.h)}
+            rx={n.radius || 0}
+            fill={n.fillEnabled ? n.fill : 'none'}
+            stroke={n.strokeEnabled ? n.stroke : 'none'}
+            strokeWidth={n.strokeEnabled ? Math.max(1, n.strokeWidth) : 0}
+            opacity={op}
+          />
+        )
+      })}
+    </svg>
+  )
+}
+
 export function OrbitBioEditorView({
   say,
 }: {
   say: (t: string) => void
 }) {
   const [projects, setProjects] = useState<OrbitBioProject[]>([])
+  const collab = useCollabState()
   const [openTabs, setOpenTabs] = useState<OrbitBioProject[]>([])
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
   const [view, setView] = useState<'home' | 'editor'>('home')
   const [templateFilter, setTemplateFilter] = useState<TemplateFilter>('All')
   const [templateSearch, setTemplateSearch] = useState('')
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const confirmDeleteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   // Studio UI state
   const [railTab, setRailTab] = useState<RailTab>('file')
   const [leftCollapsed, setLeftCollapsed] = useState(false)
+  const [leftWidth, setLeftWidth] = useState(() => {
+    try {
+      const v = Number(localStorage.getItem('sunless:bio:left-width'))
+      return Number.isFinite(v) && v >= 160 && v <= 420 ? v : 224
+    } catch { return 224 }
+  })
+  const [rightWidth, setRightWidth] = useState(() => {
+    try {
+      const v = Number(localStorage.getItem('sunless:bio:right-width'))
+      return Number.isFinite(v) && v >= 210 && v <= 460 ? v : 264
+    } catch { return 264 }
+  })
+  const [resizingPanel, setResizingPanel] = useState<'left' | 'right' | null>(null)
+  const startPanelResize = useCallback((side: 'left' | 'right', e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    const startX = e.clientX
+    const startW = side === 'left' ? leftWidth : rightWidth
+    const minW = side === 'left' ? 160 : 210
+    const maxW = side === 'left' ? 420 : 460
+    let latest = startW
+    setResizingPanel(side)
+    const prevCursor = document.body.style.cursor
+    const prevSelect = document.body.style.userSelect
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+    const onMove = (ev: PointerEvent) => {
+      const delta = side === 'left' ? ev.clientX - startX : startX - ev.clientX
+      latest = Math.max(minW, Math.min(maxW, Math.round(startW + delta)))
+      if (side === 'left') setLeftWidth(latest)
+      else setRightWidth(latest)
+    }
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      document.body.style.cursor = prevCursor
+      document.body.style.userSelect = prevSelect
+      setResizingPanel(null)
+      try {
+        localStorage.setItem(side === 'left' ? 'sunless:bio:left-width' : 'sunless:bio:right-width', String(latest))
+      } catch {}
+    }
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }, [leftWidth, rightWidth])
   const [studioMode, setStudioMode] = useState<StudioMode>('design')
   const [variablesOpen, setVariablesOpen] = useState(false)
   const [actionsOpen, setActionsOpen] = useState(false)
@@ -362,7 +510,8 @@ export function OrbitBioEditorView({
   const [independentCorners, setIndependentCorners] = useState(false)
   const [draggingFiles, setDraggingFiles] = useState(false)
   const [exportScale, setExportScale] = useState<1 | 2>(2)
-  const [exportFormat, setExportFormat] = useState<'png' | 'svg' | 'html'>('png')
+  const [exportFormat, setExportFormat] = useState<'png' | 'webp' | 'svg' | 'html'>('png')
+  const [uploadingToJanitor, setUploadingToJanitor] = useState(false)
   const [showRulers, setShowRulers] = useState(false)
   const [contextMenu, setContextMenu] = useState<{
     x: number
@@ -429,10 +578,31 @@ export function OrbitBioEditorView({
 
   const pendingImagePosRef = useRef<{ x: number; y: number; parentId: string | null } | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const importProjectInputRef = useRef<HTMLInputElement | null>(null)
   const historyRef = useRef<{ past: BioNode[][]; future: BioNode[][] }>({ past: [], future: [] })
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const engineRef = useRef<BioCanvasEngine | null>(null)
-  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pendingSavesRef = useRef<Map<string, { proj: OrbitBioProject; timer: ReturnType<typeof setTimeout> }>>(new Map())
+
+  const clearPendingSave = useCallback((projectId: string) => {
+    const entry = pendingSavesRef.current.get(projectId)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    pendingSavesRef.current.delete(projectId)
+  }, [])
+
+  // Flush any pending debounced saves on unmount so edits are never lost when switching tabs
+  useEffect(() => {
+    const pendingMap = pendingSavesRef.current
+    return () => {
+      if (confirmDeleteTimerRef.current) clearTimeout(confirmDeleteTimerRef.current)
+      for (const [, entry] of pendingMap) {
+        clearTimeout(entry.timer)
+        void (desk.call('orbit:bio:save', entry.proj) as Promise<OrbitBioProject>).catch(() => {})
+      }
+      pendingMap.clear()
+    }
+  }, [])
 
   useEffect(() => {
     void (desk.call('orbit:bio:list') as Promise<OrbitBioProject[]>)
@@ -445,11 +615,8 @@ export function OrbitBioEditorView({
     const off = desk.on('orbit:bio-live', (raw: unknown) => {
       const ev = raw as { project?: OrbitBioProject; deletedId?: string; openProjectId?: string; activePageId?: string } | null
       if (!ev) return
-      if (saveTimerRef.current) {
-        clearTimeout(saveTimerRef.current)
-        saveTimerRef.current = null
-      }
       if (ev.deletedId) {
+        clearPendingSave(ev.deletedId)
         setProjects((prev) => prev.filter((p) => p.id !== ev.deletedId))
         setOpenTabs((prev) => {
           const next = prev.filter((p) => p.id !== ev.deletedId)
@@ -464,6 +631,7 @@ export function OrbitBioEditorView({
         return
       }
       if (ev.project) {
+        clearPendingSave(ev.project.id)
         const incoming: OrbitBioProject = ev.activePageId
           ? { ...ev.project, activePageId: ev.activePageId }
           : ev.project
@@ -568,7 +736,7 @@ export function OrbitBioEditorView({
 
           if (cmd.action === 'render_preview') {
             if (!targetProj || !targetPage) {
-              reply({ ok: false, error: 'No active Bio Editor project/page.' })
+              reply({ ok: false, error: 'No active Bio Studio project/page.' })
               return
             }
             const needsOpen =
@@ -590,9 +758,10 @@ export function OrbitBioEditorView({
                 await new Promise((r) => setTimeout(r, 50))
               }
             }
-            // Ensure engine holds the exact latest page state before snapshotting (offscreen synchronous draw)
+            // Ensure engine holds the exact latest page state and all images finish loading before snapshotting
             if (engineRef.current) {
               engineRef.current.setPage(targetPage, true)
+              await engineRef.current.waitForImages(2500)
               await new Promise((r) => setTimeout(r, 40))
             }
             const frameId =
@@ -624,7 +793,7 @@ export function OrbitBioEditorView({
 
           if (cmd.action === 'export_svg') {
             if (!targetPage) {
-              reply({ ok: false, error: 'No active Bio Editor page.' })
+              reply({ ok: false, error: 'No active Bio Studio page.' })
               return
             }
             const frameId = typeof payload.frameId === 'string' && payload.frameId.trim() ? payload.frameId.trim() : null
@@ -677,7 +846,11 @@ export function OrbitBioEditorView({
         }
       })()
     })
-    return () => { off?.() }
+    void desk.call('orbit:bio:ready', true).catch(() => {})
+    return () => {
+      void desk.call('orbit:bio:ready', false).catch(() => {})
+      off?.()
+    }
   }, [])
 
   const activeProject = useMemo(
@@ -728,8 +901,10 @@ export function OrbitBioEditorView({
   }, [activePage])
 
   const persistProjectDebounced = useCallback((proj: OrbitBioProject) => {
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-    saveTimerRef.current = setTimeout(() => {
+    const existing = pendingSavesRef.current.get(proj.id)
+    if (existing) clearTimeout(existing.timer)
+    const timer = setTimeout(() => {
+      pendingSavesRef.current.delete(proj.id)
       void (desk.call('orbit:bio:save', proj) as Promise<OrbitBioProject>)
         .then((saved) => {
           if (!saved?.id) return
@@ -737,6 +912,7 @@ export function OrbitBioEditorView({
         })
         .catch(() => {})
     }, 350)
+    pendingSavesRef.current.set(proj.id, { proj, timer })
   }, [])
 
   const mutateActiveProject = useCallback(
@@ -756,7 +932,10 @@ export function OrbitBioEditorView({
   const commitPageNodes = useCallback(
     (nextNodes: BioNode[], pushHistory = true) => {
       if (pushHistory && activePage) {
-        historyRef.current.past.push(activePage.nodes.map((n) => ({ ...n })))
+        const snapshot = typeof structuredClone === 'function'
+          ? structuredClone(activePage.nodes)
+          : (JSON.parse(JSON.stringify(activePage.nodes)) as BioNode[])
+        historyRef.current.past.push(snapshot)
         if (historyRef.current.past.length > 60) historyRef.current.past.shift()
         historyRef.current.future = []
       }
@@ -848,7 +1027,59 @@ export function OrbitBioEditorView({
     say(`Copied "${proj.name}"`)
   }
 
+  const handleExportSavedProject = (proj: OrbitBioProject) => {
+    const payload = {
+      format: 'bio-studio-project',
+      version: 1,
+      exportedAt: Date.now(),
+      project: proj,
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const slug = (proj.name || 'bio-project').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'bio-project'
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `${slug}.bio.json`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+    say(`Exported "${proj.name}"`)
+  }
+
+  const handleImportProjectFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const text = await file.text()
+      const parsed = JSON.parse(text) as { project?: OrbitBioProject } & Partial<OrbitBioProject>
+      const raw = (parsed && typeof parsed === 'object' && parsed.project && typeof parsed.project === 'object')
+        ? parsed.project
+        : parsed
+      if (!raw || !Array.isArray(raw.pages) || raw.pages.length === 0) {
+        say('Invalid Bio Studio project file')
+        return
+      }
+      const now = Date.now()
+      const imported: OrbitBioProject = {
+        ...(raw as OrbitBioProject),
+        id: `bio-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+        name: (typeof raw.name === 'string' && raw.name.trim()) ? raw.name.trim() : file.name.replace(/(\.bio)?\.json$/i, ''),
+        createdAt: now,
+        updatedAt: now,
+      }
+      const saved = (await desk.call('orbit:bio:save', imported).catch(() => imported)) as OrbitBioProject
+      setProjects((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)])
+      openProject(saved)
+      say(`Imported "${saved.name}"`)
+    } catch {
+      say('Could not read project file')
+    }
+  }
+
   const handleDeleteSavedProject = async (id: string) => {
+    clearPendingSave(id)
     await desk.call('orbit:bio:delete', id).catch(() => false)
     setProjects((prev) => prev.filter((p) => p.id !== id))
     setOpenTabs((prev) => prev.filter((p) => p.id !== id))
@@ -1710,8 +1941,8 @@ export function OrbitBioEditorView({
           say(`Imported ${cleanName} (${layerCount} editable layers)`)
           return
         }
-      } catch (err) {
-        console.warn('[BioEditor] Editable SVG parse failed, falling back to image:', err)
+      } catch {
+        // Editable SVG decomposition failed; fall back to placing as an image layer
       }
     }
 
@@ -1835,6 +2066,17 @@ export function OrbitBioEditorView({
   const handleImageFilePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? [])
     e.target.value = ''
+    if (files.length === 0) return
+    if (view === 'home' || !activeProject) {
+      const file = files.find(isSupportedMediaFile)
+      if (!file) {
+        say(`Unsupported file: ${files[0].name}`)
+        return
+      }
+      const proj = createBlankBioProject(file.name.replace(/\.[^.]+$/, '') || 'Imported Bio')
+      void placeMediaFile(file, null, proj)
+      return
+    }
     for (const file of files) {
       void placeMediaFile(file)
     }
@@ -1900,15 +2142,35 @@ export function OrbitBioEditorView({
     return compileBioPageToHtml(activePage, focusFrameId)
   }, [activePage, selectedNode])
 
+  const customBioFonts = useMemo(() => {
+    if (!activePage) return []
+    const focusFrameId =
+      selectedNode?.type === 'frame'
+        ? selectedNode.id
+        : selectedNode?.parentId ?? null
+    return listCustomGoogleFonts(activePage, focusFrameId)
+  }, [activePage, selectedNode])
+
   const handleCopyBioHtml = useCallback(() => {
-    if (!compiledBioHtml) return
+    if (!compiledBioHtml || !activePage) return
+    const focusFrameId =
+      selectedNode?.type === 'frame'
+        ? selectedNode.id
+        : selectedNode?.parentId ?? null
+    const localCount = countLocalBioAssetImages(activePage, focusFrameId)
     void navigator.clipboard.writeText(compiledBioHtml)
-    say('JanitorAI Bio HTML copied to clipboard')
-  }, [compiledBioHtml, say])
+    if (localCount > 0) {
+      say(`Copied HTML — ${localCount} local image${localCount === 1 ? '' : 's'} omitted (upload to JanitorAI first)`)
+    } else {
+      say('JanitorAI Bio HTML copied to clipboard')
+    }
+  }, [compiledBioHtml, activePage, selectedNode, say])
 
   const handleExportPng = useCallback(
-    async (targetNodeId?: string | null) => {
-      const dataUrl = engineRef.current?.exportPng(targetNodeId, exportScale)
+    async (targetNodeId?: string | null, format: 'png' | 'webp' = 'png') => {
+      await engineRef.current?.waitForImages(2500)
+      const mimeType = format === 'webp' ? 'image/webp' : 'image/png'
+      const dataUrl = engineRef.current?.exportPng(targetNodeId, exportScale, mimeType, 0.92)
       if (!dataUrl) {
         say('Nothing visible to export')
         return
@@ -1919,12 +2181,50 @@ export function OrbitBioEditorView({
         'bio-canvas'
       const res = (await desk.call('orbit:bio:export-png', {
         filename: `${targetName}-${exportScale}x`,
+        format,
         dataUrl,
       })) as { ok: boolean; filePath?: string; canceled?: boolean; error?: string }
-      if (res?.ok) say(`Exported PNG (${exportScale}x)`)
+      if (res?.ok) say(`Exported ${format.toUpperCase()} (${exportScale}x)`)
       else if (!res?.canceled && res?.error) say(res.error)
     },
     [activePage, activeProject, exportScale, say],
+  )
+
+  const handleUploadToJanitor = useCallback(
+    async (targetNodeId?: string | null) => {
+      if (uploadingToJanitor) return
+      setUploadingToJanitor(true)
+      try {
+        await engineRef.current?.waitForImages(2500)
+        const dataUrl = engineRef.current?.exportPng(targetNodeId, exportScale, 'image/webp', 0.92)
+        if (!dataUrl) {
+          say('Nothing visible to upload')
+          return
+        }
+        const base64 = dataUrl.includes(',') ? dataUrl.slice(dataUrl.indexOf(',') + 1) : dataUrl
+        const targetName = (
+          (targetNodeId ? activePage?.nodes.find((n) => n.id === targetNodeId)?.name : null) ??
+          activeProject?.name ??
+          'bio-graphic'
+        ).replace(/[^a-zA-Z0-9._-]+/g, '-')
+        const res = (await desk.call('orbit:bio:uploadMedia', {
+          base64,
+          filename: `${targetName || 'bio-graphic'}.webp`,
+          mimeType: 'image/webp',
+        })) as { ok?: boolean; mediaUrl?: string; error?: string }
+        if (!res?.ok || !res.mediaUrl) {
+          say(res?.error || 'Upload to JanitorAI failed')
+          return
+        }
+        await navigator.clipboard.writeText(res.mediaUrl).catch(() => {})
+        say('Uploaded WebP to JanitorAI — URL copied')
+      } catch (err) {
+        say(err instanceof Error ? err.message : 'Upload to JanitorAI failed')
+      } finally {
+        setUploadingToJanitor(false)
+      }
+    },
+    [activePage, activeProject, exportScale, say, uploadingToJanitor],
   )
 
   const handleAlignSelected = (mode: 'left' | 'centerH' | 'right' | 'top' | 'centerV' | 'bottom') => {
@@ -2064,10 +2364,23 @@ export function OrbitBioEditorView({
         onDragLeave={handleStageDragLeave}
         onDrop={handleHomeDrop}
       >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/svg+xml,image/png,image/jpeg,image/webp,image/gif,.svg"
+          style={{ display: 'none' }}
+          onChange={handleImageFilePicked}
+        />
+        <input
+          ref={importProjectInputRef}
+          type="file"
+          accept=".json,.bio.json,application/json"
+          style={{ display: 'none' }}
+          onChange={(e) => void handleImportProjectFile(e)}
+        />
+
         <div className="bio-home-head">
-          <p className="lg-wiki-page-sub">
-            Design JanitorAI character bios, banners, and series headers on a GPU-smooth infinite canvas.
-          </p>
+          <h2 className="bio-home-title">Bio Studio</h2>
           {openTabs.length > 0 && (
             <button type="button" className="btn small" onClick={() => setView('editor')}>
               Return to Canvas ({openTabs.length})
@@ -2079,8 +2392,7 @@ export function OrbitBioEditorView({
           <button type="button" className="bio-home-action-card" onClick={handleNewBlank}>
             <span className="bio-home-action-icon primary">+</span>
             <span className="bio-home-action-meta">
-              <strong>New bio canvas</strong>
-              <span>Start from a blank infinite canvas</span>
+              <strong>New canvas</strong>
             </span>
           </button>
           <button
@@ -2088,10 +2400,29 @@ export function OrbitBioEditorView({
             className="bio-home-action-card"
             onClick={() => openProject(BIO_TEMPLATE_PRESETS[0].build())}
           >
-            <span className="bio-home-action-icon"><IconFrame size={18} /></span>
+            <span className="bio-home-action-icon"><IconFrame size={16} /></span>
             <span className="bio-home-action-meta">
-              <strong>Quick character bio</strong>
-              <span>680 × 760 ready-to-edit bio frame</span>
+              <strong>Quick bio (680 × 760)</strong>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="bio-home-action-card"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <span className="bio-home-action-icon"><IconImage size={16} /></span>
+            <span className="bio-home-action-meta">
+              <strong>Import SVG / Image</strong>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="bio-home-action-card"
+            onClick={() => importProjectInputRef.current?.click()}
+          >
+            <span className="bio-home-action-icon">⤓</span>
+            <span className="bio-home-action-meta">
+              <strong>Import project (.bio.json)</strong>
             </span>
           </button>
         </div>
@@ -2115,6 +2446,16 @@ export function OrbitBioEditorView({
                       className="lg-wiki-textbtn"
                       onClick={(e) => {
                         e.stopPropagation()
+                        handleExportSavedProject(p)
+                      }}
+                    >
+                      Export
+                    </button>
+                    <button
+                      type="button"
+                      className="lg-wiki-textbtn"
+                      onClick={(e) => {
+                        e.stopPropagation()
                         void handleCopySavedProject(p)
                       }}
                     >
@@ -2125,10 +2466,20 @@ export function OrbitBioEditorView({
                       className="lg-wiki-textbtn orbit-options-disconnect"
                       onClick={(e) => {
                         e.stopPropagation()
+                        if (confirmDeleteId !== p.id) {
+                          setConfirmDeleteId(p.id)
+                          if (confirmDeleteTimerRef.current) clearTimeout(confirmDeleteTimerRef.current)
+                          confirmDeleteTimerRef.current = setTimeout(() => {
+                            setConfirmDeleteId((cur) => (cur === p.id ? null : cur))
+                          }, 3500)
+                          return
+                        }
+                        if (confirmDeleteTimerRef.current) clearTimeout(confirmDeleteTimerRef.current)
+                        setConfirmDeleteId(null)
                         void handleDeleteSavedProject(p.id)
                       }}
                     >
-                      Delete
+                      {confirmDeleteId === p.id ? 'Confirm?' : 'Delete'}
                     </button>
                   </div>
                 </div>
@@ -2163,30 +2514,40 @@ export function OrbitBioEditorView({
             </div>
           </div>
 
-          <div className="bio-template-grid">
-            {filteredTemplates.map((tpl) => (
+          {filteredTemplates.length === 0 ? (
+            <div className="bio-template-empty">
+              <span>No templates match{templateSearch.trim() ? ` “${templateSearch.trim()}”` : ''}.</span>
               <button
-                key={tpl.id}
                 type="button"
-                className="bio-template-card"
-                onClick={() => openProject(tpl.build())}
+                className="lg-wiki-textbtn"
+                onClick={() => {
+                  setTemplateSearch('')
+                  setTemplateFilter('All')
+                }}
               >
-                <div className="bio-template-thumb" style={{ background: tpl.previewBg }}>
-                  <div className="bio-template-wire" style={{ borderColor: `${tpl.accent}55` }}>
-                    <span className="bio-template-wire-kicker" style={{ background: tpl.accent }} />
-                    <span className="bio-template-wire-title" />
-                    <span className="bio-template-wire-line" />
-                    <span className="bio-template-wire-line short" />
-                  </div>
-                </div>
-                <div className="bio-template-meta">
-                  <strong>{tpl.name}</strong>
-                  <p>{tpl.description}</p>
-                  <span>{tpl.sizeLabel}</span>
-                </div>
+                Reset
               </button>
-            ))}
-          </div>
+            </div>
+          ) : (
+            <div className="bio-template-grid">
+              {filteredTemplates.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  className="bio-template-card"
+                  onClick={() => openProject(tpl.build())}
+                >
+                  <div className="bio-template-thumb" style={{ background: tpl.previewBg }}>
+                    <TemplatePreviewThumb tpl={tpl} />
+                  </div>
+                  <div className="bio-template-meta">
+                    <strong>{tpl.name}</strong>
+                    <span>{tpl.sizeLabel}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       </div>
     )
@@ -2238,7 +2599,7 @@ export function OrbitBioEditorView({
           <button
             type="button"
             className="bio-topbar-home"
-            title="Bio Editor Home & Templates"
+            title="Bio Studio Home & Templates"
             onClick={() => setView('home')}
           >
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -2315,6 +2676,12 @@ export function OrbitBioEditorView({
         </div>
 
         <div className="bio-topbar-right">
+          <OrbitCollabButton
+            variant="default"
+            allowHost={false}
+            collab={collab}
+            onToast={say}
+          />
           <button
             type="button"
             className={`bio-topbar-btn${showRulers ? ' primary' : ''}`}
@@ -2338,7 +2705,7 @@ export function OrbitBioEditorView({
 
       <div className="bio-workspace">
         {/* Far-Left Icon Rail */}
-        <nav className="bio-rail" aria-label="Bio Editor panels">
+        <nav className="bio-rail" aria-label="Bio Studio panels">
           <button
             type="button"
             className={`bio-rail-btn${railTab === 'file' && !leftCollapsed ? ' on' : ''}`}
@@ -2381,7 +2748,8 @@ export function OrbitBioEditorView({
 
         {/* Left Sidebar */}
         {!leftCollapsed && (
-          <aside className="bio-left">
+          <>
+          <aside className="bio-left" style={{ width: leftWidth }}>
             {railTab === 'file' ? (
               <>
                 <div className="bio-left-doc">
@@ -2680,6 +3048,19 @@ export function OrbitBioEditorView({
               </div>
             )}
           </aside>
+          <div
+            className={`bio-resizer${resizingPanel === 'left' ? ' is-dragging' : ''}`}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize left panel"
+            title="Drag to resize · Double-click to reset"
+            onPointerDown={(e) => startPanelResize('left', e)}
+            onDoubleClick={() => {
+              setLeftWidth(224)
+              try { localStorage.setItem('sunless:bio:left-width', '224') } catch {}
+            }}
+          />
+          </>
         )}
 
         {/* Center Infinite Canvas Stage */}
@@ -2694,22 +3075,6 @@ export function OrbitBioEditorView({
           {draggingFiles && (
             <div className="bio-drop-overlay" aria-hidden="true">
               <div className="bio-drop-pill">Drop SVG or image onto canvas</div>
-            </div>
-          )}
-
-          {/* Live JanitorAI Bio Preview Overlay (Mode 3: Preview) */}
-          {studioMode === 'preview' && (
-            <div className="bio-preview-overlay">
-              <div className="bio-preview-bar">
-                <span>Live JanitorAI Bio Preview</span>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" className="bio-topbar-btn" onClick={handleCopyBioHtml}>Copy HTML</button>
-                  <button type="button" className="bio-topbar-btn primary" onClick={() => setStudioMode('design')}>Back to Canvas</button>
-                </div>
-              </div>
-              <div className="bio-preview-scroll">
-                <div className="bio-preview-mount" dangerouslySetInnerHTML={{ __html: compiledBioHtml }} />
-              </div>
             </div>
           )}
 
@@ -3187,7 +3552,19 @@ export function OrbitBioEditorView({
         </main>
 
         {/* Right Inspector Panel */}
-        <aside className="bio-right">
+        <div
+          className={`bio-resizer${resizingPanel === 'right' ? ' is-dragging' : ''}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize right panel"
+          title="Drag to resize · Double-click to reset"
+          onPointerDown={(e) => startPanelResize('right', e)}
+          onDoubleClick={() => {
+            setRightWidth(264)
+            try { localStorage.setItem('sunless:bio:right-width', '264') } catch {}
+          }}
+        />
+        <aside className="bio-right" style={{ width: rightWidth }}>
           <div className="bio-right-head">
             <div className="bio-right-tabs">
               <button
@@ -3229,6 +3606,11 @@ export function OrbitBioEditorView({
                   <p className="bio-insp-note">
                     Compiled inline HTML/CSS ready to paste directly into your JanitorAI character bio.
                   </p>
+                  {customBioFonts.length > 0 && (
+                    <p className="bio-insp-note" style={{ color: 'color-mix(in srgb, var(--ink) 62%, transparent)' }}>
+                      Note: JanitorAI strips external font links, so {customBioFonts.join(', ')} will fall back unless installed on the viewer&apos;s device. Export as PNG for exact fonts.
+                    </p>
+                  )}
                   <textarea className="bio-html-code" readOnly value={compiledBioHtml} rows={16} />
                   <button type="button" className="bio-export-btn" onClick={handleCopyBioHtml}>
                     Copy JanitorAI Bio HTML
@@ -3821,17 +4203,17 @@ export function OrbitBioEditorView({
                             autoFocus
                             type="text"
                             className="bio-layer-search"
-                            placeholder="Search 40+ Google Fonts…"
+                            placeholder="Search fonts (or type jai)…"
                             value={fontSearch}
                             onChange={(e) => setFontSearch(e.target.value)}
                           />
                           <div className="bio-font-list">
-                            {BIO_FONT_CATALOG.filter(
-                              (f) =>
-                                !fontSearch.trim() ||
-                                f.label.toLowerCase().includes(fontSearch.trim().toLowerCase()) ||
-                                f.category.toLowerCase().includes(fontSearch.trim().toLowerCase()),
-                            ).map((f) => (
+                            {BIO_FONT_CATALOG.filter((f) => {
+                              const q = fontSearch.trim().toLowerCase()
+                              if (!q) return true
+                              if (q === 'jai' || q === 'j.ai' || q === 'safe' || q === 'system') return !f.googleName
+                              return f.label.toLowerCase().includes(q) || f.category.toLowerCase().includes(q)
+                            }).map((f) => (
                               <button
                                 key={f.label}
                                 type="button"
@@ -3844,8 +4226,15 @@ export function OrbitBioEditorView({
                                   setFontPickerOpen(false)
                                 }}
                               >
-                                <span style={{ flex: 1 }}>{f.label}</span>
-                                <span style={{ fontSize: 10, color: '#71717A', fontFamily: 'Inter, sans-serif' }}>{f.category}</span>
+                                <span className="bio-font-opt-name">{f.label}</span>
+                                <span className="bio-font-opt-meta">
+                                  {!f.googleName && (
+                                    <span className="bio-font-jai-badge" title="System font — loads natively in JanitorAI HTML bios">
+                                      J.AI
+                                    </span>
+                                  )}
+                                  <span>{f.category}</span>
+                                </span>
                               </button>
                             ))}
                           </div>
@@ -4030,7 +4419,7 @@ export function OrbitBioEditorView({
                             : selectedNode.fillEnabled
                               ? [{ id: 'primary', enabled: true, type: 'solid', color: selectedNode.fill, opacity: selectedNode.fillOpacity ?? 100 }]
                               : []
-                          const added: BioFillLayer = { id: bioUid('fill'), enabled: true, type: 'solid', color: existing.length ? '#0D99FF' : selectedNode.fill, opacity: existing.length ? 40 : 100 }
+                          const added: BioFillLayer = { id: bioUid('fill'), enabled: true, type: 'solid', color: existing.length ? '#E4E4E7' : selectedNode.fill, opacity: existing.length ? 40 : 100 }
                           updateSelectedNode({ fills: [...existing, added], fillEnabled: true }, true)
                         }}
                       >
@@ -4384,6 +4773,7 @@ export function OrbitBioEditorView({
                       value={exportFormat}
                       options={[
                         { label: 'PNG', value: 'png' as const },
+                        { label: 'WebP', value: 'webp' as const },
                         { label: 'SVG', value: 'svg' as const },
                         { label: 'Bio HTML', value: 'html' as const },
                       ]}
@@ -4396,10 +4786,20 @@ export function OrbitBioEditorView({
                     onClick={() => {
                       if (exportFormat === 'html') handleCopyBioHtml()
                       else if (exportFormat === 'svg') handleExportSvg(selectedNode.id)
-                      else void handleExportPng(selectedNode.id)
+                      else if (exportFormat === 'webp') void handleExportPng(selectedNode.id, 'webp')
+                      else void handleExportPng(selectedNode.id, 'png')
                     }}
                   >
                     Export {selectedNode.name}
+                  </button>
+                  <button
+                    type="button"
+                    className="bio-export-btn"
+                    style={{ marginTop: 6 }}
+                    disabled={uploadingToJanitor}
+                    onClick={() => void handleUploadToJanitor(selectedNode.id)}
+                  >
+                    {uploadingToJanitor ? 'Uploading WebP…' : 'Upload to JanitorAI'}
                   </button>
                 </div>
               </>

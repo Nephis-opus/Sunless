@@ -11,7 +11,7 @@ const KINDS: { id: Report['kind']; name: string; ask: string; icon: ReactNode }[
   { id: 'question', name: 'A question', ask: 'Ask anything about how Sunless works.', icon: <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25" /><path d="M6.2 6.3a1.85 1.85 0 1 1 2.6 1.7c-.5.22-.8.66-.8 1.2v.3" /><circle cx="8" cy="11.4" r=".2" strokeWidth="1.6" /></svg> },
 ]
 
-const ISSUES_URL = 'https://github.com/Nephis-opus/Singularity/issues'
+const ISSUES_URL = 'https://github.com/Nephis-opus/Sunless/issues'
 
 // Local feedback and diagnostics. Reports stay on this machine in reports.jsonl; nothing phones
 // home or uploads automatically. Closes on the X, Cancel, a click outside or Escape; ⌘Enter saves.

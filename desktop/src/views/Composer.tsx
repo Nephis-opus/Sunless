@@ -106,18 +106,30 @@ export function Composer({ crew, setCrew, onSend, access, setAccess, busy = fals
   const [files, setFiles] = useState<string[]>([])
   const [over, setOver] = useState(false)
   const addFiles = (paths: string[]) => setFiles((f) => [...new Set([...f, ...paths.filter(Boolean)])].slice(0, 12))
-  const attach = async () => addFiles(await desk.call('attach'))
-  // Dropped files keep their path; pasted images have none, so they are written to the folder.
+  const attach = async () => {
+    try {
+      const picked = await desk.call('attach')
+      if (Array.isArray(picked)) addFiles(picked)
+    } catch {}
+  }
+  // Dropped files keep their path; pasted images have none, so they are written to .sunless/attachments/.
   const take = async (list: FileList | null) => {
     if (!list?.length) return false
     const out: string[] = []
     for (const f of Array.from(list)) {
-      const path = desk.pathOf?.(f)
-      if (path) { out.push(path); continue }
-      if (!f.type.startsWith('image/')) continue
-      const data = await new Promise<string>((done) => { const r = new FileReader(); r.onload = () => done(String(r.result)); r.readAsDataURL(f) })
-      const saved = await desk.call('attach:data', data, f.type.split('/')[1] || 'png', folder)
-      if (saved) out.push(saved)
+      try {
+        const path = desk.pathOf?.(f)
+        if (path) { out.push(path); continue }
+        if (!f.type.startsWith('image/') || f.size > 12 * 1024 * 1024) continue
+        const data = await new Promise<string>((done, fail) => {
+          const r = new FileReader()
+          r.onload = () => done(String(r.result ?? ''))
+          r.onerror = () => fail(r.error ?? new Error('Read failed'))
+          r.readAsDataURL(f)
+        })
+        const saved = await desk.call('attach:data', data, f.type.split('/')[1] || 'png', folder)
+        if (saved) out.push(saved)
+      } catch {}
     }
     addFiles(out)
     return out.length > 0

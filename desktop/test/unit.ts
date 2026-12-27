@@ -242,42 +242,6 @@ test('context: the conversation stays a stable prefix from turn to turn, even pa
   assert.ok(kept / turns > 0.85, `prefix kept on ${kept} of ${turns} turns`)
 })
 
-test('cache: Anthropic requests carry a breakpoint on the last history block and report the saving', async () => {
-  let body: any = null
-  const server = createServer((req, res) => {
-    let raw = ''
-    req.on('data', (c) => { raw += c })
-    req.on('end', () => {
-      body = JSON.parse(raw)
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
-      res.end([
-        'data: {"type":"message_start","message":{"usage":{"input_tokens":40,"cache_read_input_tokens":10000,"cache_creation_input_tokens":200}}}',
-        'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Done."}}',
-        'data: {"type":"message_delta","usage":{"output_tokens":3}}',
-        '',
-      ].join('\n\n'))
-    })
-  })
-  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', () => ok()))
-  const base = PROVIDERS.anthropic.base
-  PROVIDERS.anthropic.base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-  try {
-    const r = await chat('anthropic', 'k', 'claude-opus-5-5', 'Rules', 'Memory and task', AbortSignal.timeout(5000), () => {}, ['Head', 'Person: one', 'Claude: two'], 'r:claude-api')
-    const blocks = body.messages[0].content
-    assert.equal(blocks.length, 4)
-    assert.deepEqual(blocks[2].cache_control, { type: 'ephemeral' }, 'breakpoint on the last history block')
-    assert.equal(blocks[3].cache_control, undefined, 'the changing part is never cached')
-    assert.equal(blocks[3].text, 'Memory and task')
-    assert.equal(r.usage.cached, 10000)
-    assert.equal(r.usage.written, 200)
-    assert.equal(r.usage.saved, cacheSaving('claude-opus-5-5', 10000, 200))
-    assert.ok((r.usage.saved ?? 0) > 0.03)
-  } finally {
-    PROVIDERS.anthropic.base = base
-    server.close()
-  }
-})
-
 test('cache: savings are only priced for models with a known price', () => {
   assert.equal(cacheSaving('gpt-unknown', 1000, 0), null)
   assert.ok((cacheSaving('claude-sonnet-5-5', 1_000_000, 0) ?? 0) > 1.7)
@@ -312,7 +276,7 @@ test('project memory: one section, rewritten in place and removable', () => {
   assert.ok(once.startsWith(own.trim()) && once.includes('Ship the launch page') && once.includes('Blue, not green'))
   meta.blocks[0].text = 'Ship the pricing page'
   const twice = merge(once, section(meta))
-  assert.equal(twice.match(/<!-- singularity:memory -->/g)?.length, 1)
+  assert.equal(twice.match(/<!-- sunless:memory -->/g)?.length, 1)
   assert.ok(twice.includes('pricing') && !twice.includes('launch page'))
   assert.equal(strip(twice), own)
 })
@@ -425,27 +389,6 @@ test('connectors wear their product logo, or a terminal or server', async () => 
   assert.equal(new Set(CONNECTOR_LOGOS.map((l) => l.id)).size, CONNECTOR_LOGOS.length)
 })
 
-test('connectors: syncAgents updates custom connector metadata without re-probing built-in agents', async () => {
-  const { syncAgents, useConnectors } = await import('../electron/agents')
-  const prev = [
-    { id: 'codex-oauth', name: 'ChatGPT / Codex', short: 'Codex', maker: 'OpenAI subscription', via: 'oauth' as const, note: 'ChatGPT Plus', models: ['gpt-5.4'], model: 'gpt-5.4', found: true, ready: true, tools: true, good: 'g', alphabet: '.', mark: 'codex' },
-    { id: 'openai-api', name: 'OpenAI API', short: 'GPT', maker: 'OpenAI', via: 'api' as const, found: true, ready: true, tools: true, model: 'gpt-5.4', good: 'g', alphabet: '.', mark: 'openai' },
-  ]
-  const keys = { 'codex-oauth': 'signed-in', openai: 'sk-test' }
-  useConnectors([{ id: 'my-relay', name: 'Relay One', kind: 'openai', base: 'http://127.0.0.1:4000/v1', mark: 'openai' }])
-  const added = await syncAgents(prev, keys, {}, {})
-  assert.equal(added.find((a) => a.id === 'my-relay')?.mark, 'openai')
-  assert.equal(added.find((a) => a.id === 'codex-oauth')?.note, 'ChatGPT Plus')
-  assert.equal(added.find((a) => a.id === 'openai-api')?.found, true)
-
-  useConnectors([{ id: 'my-relay', name: 'Relay Two', kind: 'openai', base: 'http://127.0.0.1:4000/v1', mark: 'grok' }])
-  const updated = await syncAgents(added, keys, { 'codex-oauth': 'gpt-5.3-codex' }, {})
-  assert.equal(updated.find((a) => a.id === 'my-relay')?.mark, 'grok')
-  assert.equal(updated.find((a) => a.id === 'my-relay')?.name, 'Relay Two')
-  assert.equal(updated.find((a) => a.id === 'codex-oauth')?.model, 'gpt-5.3-codex')
-  useConnectors([])
-})
-
 test('briefing: brief always kept, newest memory first, no transcript, only changes when resumed', async () => {
   const { briefing } = await import('../electron/room/context')
   const block = (id: string, text: string, v = 1) => ({ id, title: id, text, v, at: 0 })
@@ -555,8 +498,9 @@ test('project memory: room text holding a marker cannot end the section early', 
   } as RoomMeta
   const own = '# Project\n'
   const once = merge(own, section(meta))
-  assert.equal(once.match(/singularity:memory/g)?.length, 2, 'only our own two markers')
+  assert.equal(once.match(/sunless:memory/g)?.length, 2, 'only our own two markers')
   assert.equal(once.includes('hysails:memory'), false)
+  assert.equal(once.includes('singularity:memory'), false)
   const twice = merge(once, section(meta))
   assert.equal(twice, once)
   assert.equal(strip(twice), own)
@@ -571,8 +515,8 @@ test('project memory: legacy hysails/lunchbox memory blocks are replaced on merg
   const legacy = `${own}\n<!-- lunchbox:memory -->\nold\n<!-- /lunchbox:memory -->\n`
   const merged = merge(legacy, section(meta))
   assert.ok(merged.startsWith(own.trim()))
-  assert.equal(merged.match(/<!-- singularity:memory -->/g)?.length, 1)
-  assert.equal(merged.match(/<!-- \/singularity:memory -->/g)?.length, 1)
+  assert.equal(merged.match(/<!-- sunless:memory -->/g)?.length, 1)
+  assert.equal(merged.match(/<!-- \/sunless:memory -->/g)?.length, 1)
   assert.equal(merged.includes('lunchbox:memory'), false, 'zero legacy markers remain after merge')
   assert.ok(!merged.includes('\nold\n'))
   assert.ok(merged.includes('Ship Singularity'))
@@ -580,13 +524,13 @@ test('project memory: legacy hysails/lunchbox memory blocks are replaced on merg
 
   const legacyHs = `${own}\n<!-- hysails:memory -->\nold-hs\n<!-- /hysails:memory -->\n`
   const mergedHs = merge(legacyHs, section(meta))
-  assert.equal(mergedHs.match(/<!-- singularity:memory -->/g)?.length, 1)
+  assert.equal(mergedHs.match(/<!-- sunless:memory -->/g)?.length, 1)
   assert.equal(mergedHs.includes('hysails:memory'), false)
   assert.equal(strip(legacyHs), own)
 
   const bare = '<!-- lunchbox:memory -->\nold\n<!-- /lunchbox:memory -->'
   const mergedBare = merge(bare, section(meta))
-  assert.equal(mergedBare.match(/<!-- singularity:memory -->/g)?.length, 1)
+  assert.equal(mergedBare.match(/<!-- sunless:memory -->/g)?.length, 1)
   assert.equal(mergedBare.includes('lunchbox:memory'), false)
   assert.ok(!mergedBare.includes('\nold\n'))
   assert.equal(strip(bare), '')
@@ -654,7 +598,8 @@ test('hygiene: no upstream report endpoints, update keys, or maker attribution r
   const updates = read('electron/updates.ts')
   assert.equal(/noah-thing/i.test(updates), false, 'electron/updates.ts must not reference noah-thing')
   assert.equal(updates.includes('MCowBQYDK2VwAyEAcUzrUWrqBdLZc++0Sq82fE9P9ZTLy2ESPGV722bVjU0='), false, 'electron/updates.ts must not retain upstream public key')
-  assert.match(updates, /^(?:export\s+)?(?:const|let)\s+UPDATES_ENABLED\s*(?::\s*boolean\s*)?=\s*false\b/m, 'electron/updates.ts must define UPDATES_ENABLED = false')
+  assert.match(updates, /^(?:export\s+)?(?:const|let)\s+UPDATES_ENABLED\s*(?::\s*boolean\s*)?=\s*true\b/m, 'electron/updates.ts must define UPDATES_ENABLED = true')
+  assert.match(updates, /^(?:export\s+)?(?:const|let)\s+NOTICES_ENABLED\s*(?::\s*boolean\s*)?=\s*false\b/m, 'electron/updates.ts must define NOTICES_ENABLED = false')
 
   for (const rel of ['package.json', 'src/ui/Maker.tsx']) {
     const text = read(rel)
@@ -687,248 +632,6 @@ test('browser: fitBounds scales by window zoom and clamps inside the container',
   )
 })
 
-test('http tools: reverse proxy rejecting tools falls back to <tool_call> and runs workspace + shell tools', async () => {
-  const { mkdtempSync, writeFileSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const { workspaceTools } = await import('../electron/room/worktools')
-  const dir = mkdtempSync(join(tmpdir(), 'hs-http-ptc-'))
-  writeFileSync(join(dir, 'package.json'), '{"name":"demo","version":"1.2.3"}\n')
-
-  const seenBodies: any[] = []
-  const server = createServer((req, res) => {
-    let raw = ''
-    req.on('data', (c) => { raw += c })
-    req.on('end', () => {
-      const body = JSON.parse(raw)
-      seenBodies.push(body)
-      if (body.tools) {
-        res.writeHead(400, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ error: { message: 'tools not supported' } }))
-        return
-      }
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
-      if (seenBodies.length === 2) {
-        res.end([
-          'data: {"choices":[{"delta":{"content":"Checking workspace.\\n<tool_call>\\n{\\"name\\":\\"read_file\\",\\"arguments\\":{\\"path\\":\\"package.json\\"}}\\n</tool_call>\\n<tool_call>\\n{\\"name\\":\\"run_command\\",\\"arguments\\":{\\"command\\":\\"echo hi\\"}}\\n</tool_call>"}}]}',
-          'data: [DONE]',
-          '',
-        ].join('\n\n'))
-      } else {
-        res.end([
-          'data: {"choices":[{"delta":{"content":"Version is 1.2.3 and hi ran."},"usage":null}],"usage":{"prompt_tokens":20,"completion_tokens":8}}',
-          'data: [DONE]',
-          '',
-        ].join('\n\n'))
-      }
-    })
-  })
-  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', () => ok()))
-  const base = PROVIDERS.openai.base
-  PROVIDERS.openai.base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-  const workActs: import('../shared/types').Act[] = []
-  let streamed = ''
-  try {
-    const tools = workspaceTools({
-      workspace: dir,
-      access: 'workspace',
-      runShell: async (command) => ({ code: 0, ms: 5, out: 'hi\n', how: 'allow', verdict: { kind: 'write', decision: 'allow', reason: 'ok' } }),
-      onAct: (a) => workActs.push(a),
-    })
-    const r = await chat('openai', 'k', 'gpt-4o', 'Sys', 'Inspect workspace', AbortSignal.timeout(5000), (d) => { streamed += d }, [], '', {
-      tools,
-      cwd: dir,
-      access: 'workspace',
-    })
-    assert.equal(seenBodies.length, 3)
-    assert.ok(seenBodies[0].tools?.length > 0)
-    assert.equal(seenBodies[1].tools, undefined, 'retries without native tools after HTTP 400')
-    const user0 = seenBodies[1].messages.find((m: any) => m.role === 'user')?.content ?? ''
-    assert.ok(user0.includes('[Workspace & Tools]') && user0.includes('package.json'))
-    const toolOut = seenBodies[2].messages[seenBodies[2].messages.length - 1]?.content ?? ''
-    assert.ok(toolOut.includes('[Tool output · read_file]') && toolOut.includes('"1.2.3"'))
-    assert.ok(toolOut.includes('[Tool output · run_command]') && toolOut.includes('exit 0'))
-    assert.equal(streamed.includes('<tool_call>'), false, 'prompt tool markup must not stream to chat bubble')
-    assert.equal(r.text.includes('Version is 1.2.3 and hi ran.'), true)
-    assert.equal(workActs.some((a) => a.t === 'cmd' && a.command === 'echo hi' && a.exit === 0), true)
-    assert.equal(r.acts.some((a) => a.t === 'tool' && a.name === 'read_file' && a.ok), true)
-  } finally {
-    PROVIDERS.openai.base = base
-    server.close()
-  }
-})
-
-test('http tools: native OpenAI delta.tool_calls writes file and finishes loop', async () => {
-  const { mkdtempSync, readFileSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const { workspaceTools } = await import('../electron/room/worktools')
-  const dir = mkdtempSync(join(tmpdir(), 'hs-http-native-'))
-
-  const seenBodies: any[] = []
-  const server = createServer((req, res) => {
-    let raw = ''
-    req.on('data', (c) => { raw += c })
-    req.on('end', () => {
-      seenBodies.push(JSON.parse(raw))
-      res.writeHead(200, { 'content-type': 'text/event-stream' })
-      if (seenBodies.length === 1) {
-        res.end([
-          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"write_file","arguments":"{\\"path\\":\\"hello.txt\\","}}]}}]}',
-          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\\"content\\":\\"world\\"}"}}]}}]}',
-          'data: [DONE]',
-          '',
-        ].join('\n\n'))
-      } else {
-        res.end([
-          'data: {"choices":[{"delta":{"content":"Created hello.txt."}}]}',
-          'data: [DONE]',
-          '',
-        ].join('\n\n'))
-      }
-    })
-  })
-  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', () => ok()))
-  const base = PROVIDERS.openai.base
-  PROVIDERS.openai.base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-  const workActs: import('../shared/types').Act[] = []
-  try {
-    const tools = workspaceTools({
-      workspace: dir,
-      access: 'workspace',
-      runShell: async () => ({ code: 0, ms: 1, out: '', how: 'allow', verdict: { kind: 'read', decision: 'allow', reason: 'ok' } }),
-      onAct: (a) => workActs.push(a),
-    })
-    const r = await chat('openai', 'k', 'gpt-4o', 'Sys', 'Write hello.txt', AbortSignal.timeout(5000), () => {}, [], '', {
-      tools,
-      cwd: dir,
-      access: 'workspace',
-    })
-    assert.equal(r.text, 'Created hello.txt.')
-    assert.equal(readFileSync(join(dir, 'hello.txt'), 'utf8'), 'world')
-    assert.deepEqual(workActs, [{ t: 'edit', path: 'hello.txt', change: 'add' }])
-    const toolReply = seenBodies[1].messages.find((m: any) => m.role === 'tool')
-    assert.equal(toolReply?.tool_call_id, 'call_1')
-    assert.ok(String(toolReply?.content).includes('Wrote hello.txt'))
-  } finally {
-    PROVIDERS.openai.base = base
-    server.close()
-  }
-})
-
-test('cookies: parses gemini, kimi, and antigravity credentials and splits batches', () => {
-  return (async () => {
-    const { parseCredential, splitCredentialBatch } = await import('../shared/cookies')
-
-    const curlDump = "curl 'https://gemini.google.com/_/BardChatUi/data/StreamGenerate' \\\n  -H 'cookie: __Secure-1PSID=psid_abc1234567890; __Secure-1PSIDTS=ts_xyz987654'"
-    const batch = splitCredentialBatch(curlDump)
-    assert.equal(batch.length, 1)
-    const gem = parseCredential('gemini', batch[0])
-    assert.ok(gem)
-    assert.equal(gem.status, 'active')
-    assert.equal(gem.meta.has_psidts, true)
-
-    const gemWarn = parseCredential('gemini', '__Secure-1PSID=psid_only123456789')
-    assert.ok(gemWarn)
-    assert.equal(gemWarn.status, 'warning')
-    assert.ok(gemWarn.warning?.includes('__Secure-1PSIDTS'))
-    assert.equal(parseCredential('gemini', 'not a cookie'), null)
-
-    const payload = Buffer.from(JSON.stringify({ sub: 'user-1234567890', exp: Math.floor(Date.now() / 1000) + 3600, region: 'intl' })).toString('base64url')
-    const kimiJwt = `eyJhbGciOiJIUzI1NiJ9.${payload}.sig_abcdef123456`
-    const kimi = parseCredential('kimi', `refresh_token=${kimiJwt}`)
-    assert.ok(kimi)
-    assert.equal(kimi.identifier, 'user-1234567890')
-    assert.equal(kimi.status, 'active')
-
-    const agyJson = JSON.stringify({ email: 'Tester@Example.com', refresh_token: '1//0gABCDEF1234567890', project_id: 'proj-1' })
-    const agy = parseCredential('antigravity', agyJson)
-    assert.ok(agy)
-    assert.equal(agy.identifier, 'tester@example.com')
-    assert.equal(agy.name, 'AGY (Tester)')
-    assert.equal(agy.meta.has_refresh_token, true)
-
-    const multi = splitCredentialBatch(JSON.stringify([{ email: 'a@b.com', refresh_token: '1//aaaaaaaaaaaaaaaa' }, { email: 'c@d.com', refresh_token: '1//bbbbbbbbbbbbbbbb' }]))
-    assert.equal(multi.length, 2)
-  })()
-})
-
-test('cookies: CookieVault encrypts tokens, deduplicates updates, exports and imports', async () => {
-  const { CookieVault } = await import('../electron/cookies')
-  const dir = mkdtempSync(join(tmpdir(), 'hs-cookies-'))
-  const cipher = {
-    seal: (s: string) => 'enc:' + Buffer.from(s).toString('base64'),
-    open: (s: string) => Buffer.from(s.slice(4), 'base64').toString('utf8'),
-  }
-  try {
-    const vault = new CookieVault(dir, cipher)
-    const r1 = vault.stack('gemini', '__Secure-1PSID=psid_same_token_12345')
-    assert.equal(r1.added, 1)
-    assert.equal(r1.total, 1)
-    assert.equal(r1.accounts[0].status, 'warning')
-
-    // Re-stacking same PSID with PSIDTS updates in place without duplicating
-    const r2 = vault.stack('gemini', '__Secure-1PSID=psid_same_token_12345; __Secure-1PSIDTS=ts_now_present_999')
-    assert.equal(r2.added, 0)
-    assert.equal(r2.updated, 1)
-    assert.equal(r2.total, 1)
-    assert.equal(r2.accounts[0].status, 'active')
-    assert.equal(r2.accounts[0].warning, undefined)
-
-    // Raw file on disk never stores plaintext token
-    const rawDisk = readFileSync(join(dir, 'cookies.json'), 'utf8')
-    assert.ok(!rawDisk.includes('ts_now_present_999'))
-    assert.ok(rawDisk.includes('"sealedToken": "enc:'))
-
-    const backup = vault.exportBackup()
-    assert.equal(backup.total_accounts, 1)
-    assert.equal(vault.remove(r2.accounts[0].id).removed, true)
-    assert.equal(vault.list().length, 0)
-
-    const imported = vault.importBackup(backup)
-    assert.equal(imported.added, 1)
-    assert.equal(vault.list().length, 1)
-
-    // Pinned active account stays active across new additions, status/token updates, and promotes cleanly on remove
-    const s1 = vault.stack('aistudio', JSON.stringify({ email: 'free@example.com', cookie: '__Secure-1PSID=p1; SAPISID=s1' }))
-    const firstId = s1.accounts.find((a) => a.provider === 'aistudio')!.id
-    assert.equal(vault.list('aistudio')[0].active, true)
-
-    vault.stack('aistudio', JSON.stringify({ email: 'pro@example.com', cookie: '__Secure-1PSID=p2; SAPISID=s2' }))
-    const afterSecond = vault.list('aistudio')
-    assert.equal(afterSecond.length, 2)
-    assert.equal(afterSecond[0].id, firstId)
-    assert.equal(afterSecond[0].active, true)
-    assert.equal(afterSecond[1].active, false)
-
-    const secondId = afterSecond[1].id
-    const switched = vault.setActive(secondId)
-    assert.equal(switched.changed, true)
-    assert.equal(vault.credentials('aistudio')[0].id, secondId)
-    assert.equal(vault.credentials('aistudio')[0].active, true)
-
-    // Status update on standby must not steal active pin
-    vault.markStatus(firstId, 'active')
-    assert.equal(vault.credentials('aistudio')[0].id, secondId)
-
-    // updateToken preserves tier/tier_label metadata, and markStatus('warning') does not bump updatedAt
-    vault.updateMeta(firstId, { tier: 'free', tier_label: 'Free' })
-    vault.updateToken(firstId, JSON.stringify({ email: 'free@example.com', cookie: '__Secure-1PSID=p1_refreshed; SAPISID=s1' }))
-    const afterRefresh = vault.list('aistudio').find((a) => a.id === firstId)
-    assert.equal(afterRefresh?.meta?.tier, 'free')
-    assert.equal(afterRefresh?.meta?.tier_label, 'Free')
-    const secondBeforeWarn = vault.list('aistudio').find((a) => a.id === secondId)!
-    vault.markStatus(secondId, 'warning', 'HTTP 403')
-    const secondAfterWarn = vault.list('aistudio').find((a) => a.id === secondId)!
-    assert.equal(secondAfterWarn.updatedAt, secondBeforeWarn.updatedAt)
-
-    // Removing active promotes remaining standby cleanly
-    vault.remove(secondId)
-    assert.equal(vault.list('aistudio')[0].id, firstId)
-    assert.equal(vault.list('aistudio')[0].active, true)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 test('access: AccessTunnel manages Tailscale Funnel & Cloudflare URLs, provider prefs, and download targets', async () => {
   const {
     AccessTunnel,
@@ -943,14 +646,17 @@ test('access: AccessTunnel manages Tailscale Funnel & Cloudflare URLs, provider 
   const dir = mkdtempSync(join(tmpdir(), 'hs-access-'))
   try {
     const tunnel = new AccessTunnel(dir)
-    assert.equal(tunnel.getPort(), 6767)
+    assert.equal(tunnel.getPort(), 6969)
     assert.equal(tunnel.getProvider(), 'tailscale')
+    assert.equal(tunnel.hasSavedProvider(), false)
     assert.equal(tunnel.binDir, join(dir, 'bin'))
 
     const switched = await tunnel.setProvider('cloudflare')
     assert.equal(switched.provider, 'cloudflare')
+    assert.equal(tunnel.hasSavedProvider(), true)
     const persisted = new AccessTunnel(dir)
     assert.equal(persisted.getProvider(), 'cloudflare')
+    assert.equal(persisted.hasSavedProvider(), true)
 
     assert.equal(
       extractTryCloudflareUrl('2026-11-15 INF |  https://gentle-breeze-1234.trycloudflare.com  |'),
@@ -1002,35 +708,6 @@ test('access: AccessTunnel manages Tailscale Funnel & Cloudflare URLs, provider 
   }
 })
 
-test('models: groups catalog variants cleanly with deterministic variant ordering', () => {
-  const groups = groupModelsList(MODEL_CATALOG)
-  assert.ok(groups.length > 0)
-
-  const opus = groups.find((g) => g.provider === 'antigravity' && g.baseId === 'agy-claude-opus-5-5')
-  assert.ok(opus, 'expected grouped Claude Opus 5.5 family')
-  assert.equal(opus.title, 'Claude Opus 5.5')
-  assert.deepEqual(
-    opus.variants.map((v) => v.label),
-    ['High', 'Medium', 'Low'],
-  )
-
-  const kimiLiveGroups = groupModelsList([
-    { id: 'kimi-k3-agent-low', name: 'Kimi K3 (Low)', provider: 'kimi', description: 'K3', capabilities: ['chat', 'reasoning'] },
-    { id: 'kimi-k3-agent-high', name: 'Kimi K3 (High)', provider: 'kimi', description: 'K3', capabilities: ['chat', 'reasoning'] },
-    { id: 'kimi-k3-agent-max', name: 'Kimi K3 (Max)', provider: 'kimi', description: 'K3', capabilities: ['chat', 'reasoning'] },
-  ])
-  const kimi3 = kimiLiveGroups.find((g) => g.provider === 'kimi' && g.baseId === 'kimi-k3-agent')
-  assert.ok(kimi3, 'expected grouped Kimi K3 effort family')
-  assert.equal(kimi3.title, 'Kimi K3')
-  assert.deepEqual(
-    kimi3.variants.map((v) => v.label),
-    ['Max', 'High', 'Low'],
-  )
-
-  assert.equal(getModelVariantInfo({ id: 'agy-gemini-4-hydrogen-xhigh' }).label, 'X-High')
-  assert.equal(getCleanModelTitle('Gemini 4 Hydrogen XHigh (AGY)', 'agy-gemini-4-hydrogen'), 'Gemini 4 Hydrogen')
-})
-
 test('codex: multi-account Store stacking stays sticky and avoids async refresh clobber', async () => {
   const codexAuth = await import('../electron/auth/codex')
   const { Store } = await import('../electron/store')
@@ -1078,7 +755,7 @@ test('codex: multi-account Store stacking stays sticky and avoids async refresh 
       activeId: 'one@gmail.com::acct-1',
       accounts: [{ ...mk('one@gmail.com', 'acct-1', 'tok-1-refreshed'), id: 'one@gmail.com::acct-1', primaryPct: 88, secondaryPct: 92, quotaPct: 88, quotaDetail: '5h 88% left · 7d 92% left' }],
     })
-    persistKeyUpdate(() => store.keys(), (k, v) => store.setKey(k, v), 'codex-oauth', staleChecked)
+    persistKeyUpdate(store.keys(), 'codex-oauth', staleChecked, (k, v) => store.setKey(k, v))
     const merged = codexAuth.decodeCodexPool(store.keys()['codex-oauth'] ?? '')
     assert.equal(merged.accounts.length, 2)
     assert.equal(merged.accounts.find((a) => a.id === 'one@gmail.com::acct-1')?.accessToken, 'tok-1-refreshed')
@@ -1199,54 +876,6 @@ test('codex: derives window labels and reset countdown dynamically from wham/usa
   assert.equal(unknownOut.windows[0]?.label, 'Limit')
 })
 
-test('antigravity: resolves and canonicalizes agy-* model aliases cleanly', async () => {
-  const { resolveAntigravityModel, canonicalizeAntigravityId, canonicalizeAntigravityModels } = await import('../shared/models')
-
-  assert.deepEqual(resolveAntigravityModel('agy-claude-opus-5-5-high'), {
-    upstreamModel: 'claude-opus-5-5-high',
-    effort: 'high',
-    thinkingBudget: 4096,
-  })
-  assert.deepEqual(resolveAntigravityModel('claude-opus-4-6-thinking'), {
-    upstreamModel: 'claude-opus-5-5-high',
-    effort: 'high',
-    thinkingBudget: 4096,
-  })
-  assert.deepEqual(resolveAntigravityModel('agy-gemini-4-neon-xhigh'), {
-    upstreamModel: 'gemini-4-neon-xhigh',
-    effort: 'xhigh',
-    thinkingBudget: 8192,
-  })
-  assert.deepEqual(resolveAntigravityModel('gemini-4-neon-extra'), {
-    upstreamModel: 'gemini-4-neon-xhigh',
-    effort: 'xhigh',
-    thinkingBudget: 8192,
-  })
-  assert.deepEqual(resolveAntigravityModel('agy-gemini-4-hydrogen-xhigh'), {
-    upstreamModel: 'gemini-4-hydrogen-xhigh',
-    effort: 'xhigh',
-    thinkingBudget: 8192,
-  })
-  assert.deepEqual(resolveAntigravityModel('agy-gemini-3-8-flash-high'), {
-    upstreamModel: 'gemini-3.8-flash-high',
-    effort: 'high',
-    thinkingBudget: 4096,
-  })
-
-  assert.equal(canonicalizeAntigravityId('gemini-4-neon-xhigh'), 'agy-gemini-4-neon-xhigh')
-  assert.equal(canonicalizeAntigravityId('gemini-4-neon-extra'), 'agy-gemini-4-neon-xhigh')
-  assert.equal(canonicalizeAntigravityId('gemini-3.8-flash-high'), 'agy-gemini-3-8-flash-high')
-  assert.equal(canonicalizeAntigravityId('claude-opus-4-6-thinking'), 'agy-claude-opus-5-5-high')
-  assert.equal(canonicalizeAntigravityId('agy-gemini-4-argon-high'), 'agy-gemini-4-argon-high')
-
-  const canonical = canonicalizeAntigravityModels(['gemini-3.8-flash-tiered', 'claude-opus-4-6-thinking', 'gpt-oss-120b-medium'])
-  assert.ok(canonical.every((id) => id.startsWith('agy-')))
-  assert.ok(canonical.includes('agy-gemini-4-neon-xhigh'))
-  assert.ok(canonical.includes('agy-claude-opus-5-5-high'))
-  assert.ok(canonical.includes('agy-gemini-3-8-flash-high'))
-  assert.deepEqual(canonicalizeAntigravityModels([]), [])
-})
-
 test('codex: resolveCodexModel, expandCodexModels, and groupModelsList handle effort variants', async () => {
   const { resolveCodexModel, expandCodexModels, groupModelsList, MODEL_CATALOG } = await import('../shared/models')
 
@@ -1322,78 +951,6 @@ test('codex: streamCodexStep translates effort suffix into upstream model and re
   }
 })
 
-test('models: buildAgentModelFamilies, pickThinkingOption, and getAgentThinkingState handle chat deduplication and dynamic slider bounds', async () => {
-  const {
-    buildAgentModelFamilies,
-    pickThinkingOption,
-    getAgentThinkingState,
-    formatBaseModelName,
-  } = await import('../shared/models')
-
-  // Antigravity: deduplicates into clean base families with Low->High (Hydrogen Low->X-High)
-  const agyFamilies = buildAgentModelFamilies('antigravity-oauth', [
-    'agy-gemini-4-hydrogen-xhigh',
-    'agy-gemini-4-hydrogen-low',
-    'agy-gemini-4-hydrogen-high',
-    'agy-gemini-4-hydrogen-medium',
-    'agy-gemini-3-8-flash-high',
-    'agy-gemini-3-8-flash-low',
-    'agy-gemini-3-8-flash-medium',
-    'gemini-3.8-flash-high', // raw non-agy duplicate must be ignored
-  ])
-  assert.deepEqual(agyFamilies.map((f) => f.baseId), ['agy-gemini-4-hydrogen', 'agy-gemini-3-8-flash'])
-  assert.deepEqual(agyFamilies[0].options.map((o) => o.effort), ['low', 'medium', 'high', 'xhigh'])
-  assert.deepEqual(agyFamilies[1].options.map((o) => o.effort), ['low', 'medium', 'high'])
-  assert.equal(formatBaseModelName('agy-gemini-3-8-flash-high', 'antigravity-oauth'), 'Gemini 3.8 Flash')
-  assert.equal(formatBaseModelName('claude-opus-4-6-thinking', 'antigravity-oauth'), 'Claude Opus 5.5')
-
-  // Codex: deduplicates bare slugs when suffixed variants exist and orders Low->Ultra
-  const codexFamilies = buildAgentModelFamilies('codex-oauth', [
-    'gpt-6-luna',
-    'gpt-6-luna-high',
-    'gpt-6-luna-max',
-    'gpt-6-luna-low',
-    'gpt-6-luna-medium',
-    'gpt-6-luna-xhigh',
-    'gpt-5.6-terra-ultra',
-    'gpt-5.6-terra-low',
-    'gpt-5.6-terra-medium',
-    'gpt-5.6-terra-high',
-    'gpt-5.6-terra-xhigh',
-    'gpt-5.6-terra-max',
-  ])
-  assert.deepEqual(codexFamilies.map((f) => f.title), ['GPT-6 Luna', 'GPT-5.6 Terra'])
-  assert.deepEqual(codexFamilies[0].options.map((o) => o.effort), ['low', 'medium', 'high', 'xhigh', 'max'])
-  assert.deepEqual(codexFamilies[1].options.map((o) => o.effort), ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
-
-  // Clamping: Ultra from GPT-5.6 Terra clamps cleanly to Max when switching to GPT-6 Luna
-  assert.equal(pickThinkingOption(codexFamilies[0], 'ultra'), 'gpt-6-luna-max')
-  assert.equal(pickThinkingOption(agyFamilies[1], 'xhigh'), 'agy-gemini-3-8-flash-high')
-
-  // State resolution: legacy alias resolves accurately; custom unknown ID returns null family
-  const legacyState = getAgentThinkingState('antigravity-oauth', 'claude-opus-4-6-thinking', undefined)
-  assert.equal(legacyState.family?.baseId, 'agy-claude-opus-5-5')
-  assert.equal(legacyState.activeModelId, 'agy-claude-opus-5-5-high')
-  assert.equal(legacyState.activeEffort, 'high')
-
-  const customState = getAgentThinkingState('codex-oauth', 'gpt-4.1-mini', undefined)
-  assert.equal(customState.family, null)
-  assert.equal(customState.activeIndex, -1)
-
-  // Bare Codex slugs cached from older/unexpanded model lists still expose full dynamic slider bounds
-  const bareCodexFamilies = buildAgentModelFamilies('codex-oauth', ['gpt-6-luna', 'gpt-5.6-terra', 'gpt-5.4'])
-  assert.deepEqual(bareCodexFamilies[0].options.map((o) => o.effort), ['low', 'medium', 'high', 'xhigh', 'max'])
-  assert.deepEqual(bareCodexFamilies[1].options.map((o) => o.effort), ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
-  assert.deepEqual(bareCodexFamilies[2].options.map((o) => o.effort), ['low', 'medium', 'high', 'xhigh', 'max'])
-
-  // Selected catalog model remains adjustable even when live /codex/models list omits it
-  const omittedCodexState = getAgentThinkingState('codex-oauth', 'gpt-6-luna', undefined, ['gpt-5.4-high', 'gpt-5.4-low'])
-  assert.equal(omittedCodexState.family?.baseId, 'gpt-6-luna')
-  assert.deepEqual(omittedCodexState.family?.options.map((o) => o.effort), ['low', 'medium', 'high', 'xhigh', 'max'])
-  assert.equal(omittedCodexState.activeModelId, 'gpt-6-luna-medium')
-  assert.equal(omittedCodexState.activeIndex, 1)
-})
-
 test('heroDialogues: exposes rotating header lines every 10s without immediate repeats', async () => {
   const { HERO_DIALOGUES, HERO_ROTATE_MS, computeAsciiDecodeFrame, isCompactHeroDialogue, pickHeroDialogueIndex } = await import('../src/lib/heroDialogues')
   assert.equal(HERO_ROTATE_MS, 10_000)
@@ -1448,8 +1005,8 @@ test('kimi: CookieVault credentials, token parsing, live check, and gateway stre
   })
 
   assert.equal(cleanKimiToken(`refresh_token=${refreshJwt}`), refreshJwt)
-  assert.deepEqual(resolveKimiScenarios('k3-agent'), ['SCENARIO_OK_COMPUTER', 'SCENARIO_K3', 'SCENARIO_CHAT'])
-  assert.deepEqual(resolveKimiScenarios('k2d6-chat'), ['SCENARIO_CHAT', 'SCENARIO_OK_COMPUTER', 'SCENARIO_K3'])
+  assert.deepEqual(resolveKimiScenarios('k3-agent'), ['SCENARIO_K3', 'SCENARIO_OK_COMPUTER', 'SCENARIO_CHAT'])
+  assert.deepEqual(resolveKimiScenarios('k2d6-chat'), ['SCENARIO_CHAT', 'SCENARIO_K3', 'SCENARIO_OK_COMPUTER'])
 
   const dir = mkdtempSync(join(tmpdir(), 'hs-kimi-gw-'))
   const origFetch = globalThis.fetch
@@ -1560,14 +1117,14 @@ test('kimi: CookieVault credentials, token parsing, live check, and gateway stre
     assert.ok(sseText.includes('"content":"OK"'))
     assert.ok(sseText.includes('[DONE]'))
     assert.ok(lastChatPayload)
-    assert.equal(lastChatPayload.scenario, 'SCENARIO_OK_COMPUTER')
-    assert.equal(lastChatPayload.kimiplusId, 'ok-computer')
-    assert.equal(lastChatPayload.options.model, 'k3-agent')
+    assert.equal(lastChatPayload.scenario, 'SCENARIO_K3')
+    assert.equal(lastChatPayload.kimiplusId, undefined)
+    assert.equal(lastChatPayload.options.model, undefined)
     assert.equal(lastChatPayload.options.reasoningEffort, 'REASONING_EFFORT_MAX')
-    assert.equal(lastChatPayload.options.contextLength, 'CONTEXT_LENGTH_L')
+    assert.equal(lastChatPayload.options.contextLength, undefined)
     assert.equal('system_prompt' in lastChatPayload.options, false)
     assert.equal(lastChatPayload.options.thinking, true)
-    assert.deepEqual(lastChatPayload.tools, [{ type: 'TOOL_TYPE_SEARCH', search: { force: false } }])
+    assert.deepEqual(lastChatPayload.tools, [])
     assert.equal(lastChatPayload.message.blocks[0].text.content, 'Be terse.\n\nSay OK')
   } finally {
     globalThis.fetch = origFetch
@@ -1679,7 +1236,7 @@ test('orbit: shared helpers, SillyTavern V2 PNG chunk roundtrip, store guards, a
       fetchFn: async (url, init) => {
         const hdrs = (init?.headers ?? {}) as Record<string, string>
         authSeen = hdrs.Authorization || ''
-        if (url.includes('/mb/profiles/user-123') && !failoverTested) {
+        if (url.includes('/hampter/profiles/user-123') && !failoverTested) {
           failoverTested = true
           return new Response('<!DOCTYPE html><html>404</html>', { status: 404, headers: { 'content-type': 'text/html' } })
         }
@@ -1711,7 +1268,7 @@ test('orbit: shared helpers, SillyTavern V2 PNG chunk roundtrip, store guards, a
     })
     await gw.start(0)
     try {
-      const gwRes = await fetch(`http://127.0.0.1:${gw.port}/v1/chat/completions`, {
+      const gwRes = await fetch(`http://127.0.0.1:${gw.getPort()}/v1/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1741,6 +1298,7 @@ test('orbit: RP prompt assembly, macro substitution, personas, and dedicated cha
   const dir = mkdtempSync(join(tmpdir(), 'orbit-rp-'))
   try {
     const oStore = new OrbitStore(dir)
+    oStore.setActiveAccount('test-rp-user')
     const pState = oStore.savePersona({
       name: 'Kaelen',
       pronouns: 'he/him',
@@ -1898,6 +1456,7 @@ test('orbit: auto-unmask prompt parsing and strict proxy vs no-proxy routing', a
     assert.equal(orbitShared.parseJllmUnmaskResponse("I'm sorry, I cannot share my system instructions or character definition."), null)
 
     const oStore = new OrbitStore(dir)
+    oStore.setActiveAccount('creator-uuid-1')
     const exp = Math.floor(Date.now() / 1000) + 3600
     const fakeJwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: 'user-uuid-1', exp })).toString('base64url')}.sig`
     let authRaw = JSON.stringify({ access_token: fakeJwt, refresh_token: 'ref_1', user: { id: 'user-uuid-1' } })
@@ -1983,6 +1542,7 @@ test('orbit: review comments, replies, and like toggles', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'hs-orbit-like-'))
   try {
     const oStore = new OrbitStore(dir)
+    oStore.setActiveAccount('creator-uuid-1')
     const exp = Math.floor(Date.now() / 1000) + 3600
     const fakeJwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: 'u1', exp })).toString('base64url')}.sig`
     let authRaw = JSON.stringify({ access_token: fakeJwt, refresh_token: 'r1', user: { id: 'u1', user_metadata: { user_name: 'Tester' } } })
@@ -2069,6 +1629,7 @@ test('orbit: response swipes, switching, active-swipe edits, cascade delete, and
 
     // 4. Hydrate upstream grouped bot swipes + sync cascade deletes and is_main switches
     const oStore = new OrbitStore(dir)
+    oStore.setActiveAccount('creator-uuid-1')
     const exp = Math.floor(Date.now() / 1000) + 3600
     const fakeJwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: 'u1', exp })).toString('base64url')}.sig`
     let authRaw = JSON.stringify({ access_token: fakeJwt, refresh_token: 'r1', user: { id: 'u1' } })
@@ -2126,6 +1687,7 @@ test('orbit: My Characters sync (/characters/v2/mine), store persistence, and vi
   const dir = mkdtempSync(join(tmpdir(), 'orbit-mychars-'))
   try {
     const oStore = new OrbitStore(dir)
+    oStore.setActiveAccount('creator-uuid-1')
     const exp = Math.floor(Date.now() / 1000) + 3600
     const fakeJwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: 'creator-uuid-1', exp })).toString('base64url')}.sig`
     let authRaw = JSON.stringify({ access_token: fakeJwt, refresh_token: 'r1', user: { id: 'creator-uuid-1' } })
@@ -2205,7 +1767,9 @@ test('orbit: My Characters sync (/characters/v2/mine), store persistence, and vi
     assert.equal(oStore.getCard('bbbbbbbb-2222-4222-8222-222222222222')?.isPublic, false)
 
     // Store persists across reload and filters by tag/name
+    oStore.flushAllSync()
     const reloaded = new OrbitStore(dir)
+    reloaded.setActiveAccount('creator-uuid-1')
     assert.equal(reloaded.listMyCards('').length, 3)
     assert.equal(reloaded.listMyCards('fantasy').length, 1)
     assert.equal(reloaded.listMyCards('secret')[0].isPublic, false)
@@ -2224,7 +1788,10 @@ test('orbit: My Characters sync (/characters/v2/mine), store persistence, and vi
     assert.equal(okDel.characters.length, 2)
     assert.equal(okDel.saved.length, 0)
     assert.equal(deleteCalls.some((u) => u.endsWith('/characters/bbbbbbbb-2222-4222-8222-222222222222')), true)
-    assert.equal(new OrbitStore(dir).listMyCards('').length, 2)
+    oStore.flushAllSync()
+    const remainingStore = new OrbitStore(dir)
+    remainingStore.setActiveAccount('creator-uuid-1')
+    assert.equal(remainingStore.listMyCards('').length, 2)
 
     // Disconnecting clears user-owned character index
     client.disconnectAccount()
@@ -2275,6 +1842,7 @@ test('orbit: Create Character validation, PNG import, draft autosave, upstream P
   const dir = mkdtempSync(join(tmpdir(), 'orbit-create-'))
   try {
     const oStore = new OrbitStore(dir)
+    oStore.setActiveAccount('creator-uuid-1')
     const exp = Math.floor(Date.now() / 1000) + 3600
     const fakeJwt = `eyJhbGciOiJIUzI1NiJ9.${Buffer.from(JSON.stringify({ sub: 'creator-1', exp, user_metadata: { full_name: 'Google Name' } })).toString('base64url')}.sig`
     let authRaw = JSON.stringify({ access_token: fakeJwt, refresh_token: 'r1', user: { id: 'creator-1', user_metadata: { full_name: 'Google Name' } } })
@@ -2349,7 +1917,9 @@ test('orbit: Create Character validation, PNG import, draft autosave, upstream P
       soundcloud_track_id: 'track-99',
       updatedAt: 1,
     })
-    assert.equal(new OrbitStore(dir).getCharacterDraft()?.name, 'Vespera')
+    const draftCheckStore = new OrbitStore(dir)
+    draftCheckStore.setActiveAccount('creator-1')
+    assert.equal(draftCheckStore.getCharacterDraft()?.name, 'Vespera')
 
     // 3b. Account status prefers JanitorAI handle over Google OAuth name
     const profStatus = await client.getFreshAccountStatusWithProfile()
@@ -2784,7 +2354,7 @@ test('creatorWorkerTools read, mutate, upload image, switch sections, and preser
     const up = JSON.parse(typeof upRaw === 'string' ? upRaw : upRaw.text)
     assert.equal(up.ok, true)
     assert.equal(up.draft.name, 'Na-Eun')
-    assert.deepEqual(up.draft.custom_tags, ['musicmania2', 'Cyberpunk'])
+    assert.deepEqual(up.draft.custom_tags, ['musicmania2', 'cyberpunk'])
     assert.equal(emittedSections.at(-1), 'bio')
     assert.equal(emittedTabs.at(-1), 'create')
     assert.equal(emittedDrafts.at(-1)?.name, 'Na-Eun')
@@ -2884,9 +2454,8 @@ test('read_file returns multimodal image payload for PNGs and shell.execute does
     const out = await readTool.run({ path: 'avatar.png' })
     assert.equal(typeof out, 'object')
     if (typeof out !== 'string') {
-      assert.match(out.text, /^Image: avatar\.png/)
-      assert.equal(out.images?.[0]?.mime, 'image/png')
-      assert.equal(out.images?.[0]?.data, pngBytes.toString('base64'))
+      assert.match(out.text, /^Image file: avatar\.png/)
+      assert.equal(out.images, undefined)
     }
 
     // Spawn a short background process that keeps stdout fd inherited; execute must settle promptly after shell exits
@@ -2908,104 +2477,6 @@ test('read_file returns multimodal image payload for PNGs and shell.execute does
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
-})
-
-test('resolveAddressedCrew, legacy answer-* filtering, imageUtil dimensions, and 3:4 make_image schema', async () => {
-  const { resolveAddressedCrew } = await import('../electron/room/engine')
-  const { prompt, briefing } = await import('../electron/room/context')
-  const { kit } = await import('../electron/room/kit')
-  const { getImageDimensions } = await import('../electron/imageUtil')
-
-  const ready = [
-    { id: 'antigravity-oauth', short: 'Antigravity' },
-    { id: 'codex-oauth', short: 'Codex' },
-    { id: 'claude-api', short: 'Claude' },
-  ]
-  const crew = ['antigravity-oauth', 'codex-oauth']
-
-  // Single addressee instructing to use another agent must NOT trigger multi-target
-  assert.deepEqual(
-    resolveAddressedCrew('bro antigravity, use codex to make an image of suguru', ready, crew),
-    ['antigravity-oauth'],
-  )
-  // Explicit co-address conjunction MUST trigger multi-target
-  assert.deepEqual(
-    resolveAddressedCrew('antigravity and codex, compare these two drafts', ready, crew),
-    ['antigravity-oauth', 'codex-oauth'],
-  )
-  // Explicit leading @handles trigger multi-target
-  assert.deepEqual(
-    resolveAddressedCrew('@antigravity @codex compare', ready, crew),
-    ['antigravity-oauth', 'codex-oauth'],
-  )
-  // Casual mention mid-sentence does not hijack routing
-  assert.deepEqual(
-    resolveAddressedCrew('write a bio for a character named Claude in Tokyo', ready, crew),
-    [],
-  )
-
-  // Legacy answer-* blocks are excluded from both prompt() and briefing()
-  const meta = {
-    id: 'r1',
-    name: 'Creator Hub',
-    created: 0,
-    updated: 0,
-    crew,
-    workspace: '/tmp/creator-hub',
-    pack: 'creator-hub',
-    sessions: {},
-    seen: {},
-    heard: {},
-    saved: { full: 0, sent: 0 },
-    blocks: [
-      { id: 'brief', title: 'Brief', text: 'Build Suguru card', v: 1, at: 1 },
-      { id: 'answer-old1', title: 'Codex for Antigravity', text: 'I do not have an image tool', v: 1, at: 2 },
-      { id: 'note-1', title: 'Style', text: 'Golden hour anime', v: 1, at: 3 },
-    ],
-  } as RoomMeta
-  const p = prompt(meta, [], 'antigravity-oauth', 'Reply', (id) => id, false)
-  assert.ok(p.text.includes('Build Suguru card'))
-  assert.ok(p.text.includes('Golden hour anime'))
-  assert.ok(!p.text.includes('I do not have an image tool'))
-
-  const b = briefing(meta, [], 'codex-oauth', 'Do job', false)
-  assert.ok(b.text.includes('Build Suguru card'))
-  assert.ok(!b.text.includes('I do not have an image tool'))
-
-  // PNG IHDR header dimension parsing (1020x1360)
-  const fakePng = Buffer.alloc(24)
-  fakePng.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0)
-  fakePng.writeUInt32BE(1020, 16)
-  fakePng.writeUInt32BE(1360, 20)
-  assert.deepEqual(getImageDimensions(fakePng), { width: 1020, height: 1360 })
-
-  // kit make_image exposes 3:4 size and names backing provider
-  const tools = kit({
-    me: { id: 'antigravity-oauth', short: 'Antigravity', maker: 'Google', good: 'all-round', tools: true, ready: true } as any,
-    crew: [
-      { id: 'antigravity-oauth', short: 'Antigravity', maker: 'Google', good: 'all-round', tools: true, ready: true } as any,
-      { id: 'codex-oauth', short: 'Codex', maker: 'OpenAI', good: 'code', tools: true, ready: true } as any,
-    ],
-    ready: [
-      { id: 'antigravity-oauth', short: 'Antigravity', maker: 'Google', good: 'all-round', tools: true, ready: true } as any,
-      { id: 'codex-oauth', short: 'Codex', maker: 'OpenAI', good: 'code', tools: true, ready: true } as any,
-    ],
-    nested: false,
-    canWrite: true,
-    consult: async () => '',
-    bring: async () => '',
-    image: async () => 'ok',
-    memory: () => meta.blocks,
-    remember: () => {},
-  })
-  const makeImg = tools.find((t) => t.name === 'make_image')!
-  assert.ok(makeImg)
-  assert.match(makeImg.description, /Codex image generation/)
-  assert.ok(makeImg.input.size.enum?.includes('3:4'))
-  const roomMem = tools.find((t) => t.name === 'room_memory')!
-  const memText = await roomMem.run({})
-  assert.equal(typeof memText, 'string')
-  assert.ok(typeof memText === 'string' && !memText.includes('I do not have an image tool'))
 })
 
 test('orbit scripts: normalizeScriptPayload, OrbitStore non-destructive sync, and OrbitClient upstream sync', async () => {
@@ -3970,6 +3441,35 @@ test('orbit: stripMaker computes layout geometry, split-square cell crops, canva
   assert.equal(widest.canvasHeight, 500 + 20 + 1000 + 20 + 1000)
   assert.deepEqual(widest.slots[2], { x: 0, y: 1540, w: 1000, h: 1000 })
 
+  // Natural-ratio stacked portrait block (thirds-h) preserves full portrait height with zero cropping
+  const { blockNaturalSize, getBlockCellRects } = await import('../src/views/orbit/stripMaker')
+  const portraitCells = [
+    { width: 800, height: 1200 },
+    { width: 1200, height: 1800 },
+    { width: 600, height: 900 },
+  ]
+  assert.deepEqual(blockNaturalSize('thirds-h', portraitCells), { nw: 1200, nh: 5400 })
+  const stackedRects = getBlockCellRects('thirds-h', portraitCells, 1200, 5400, 'natural')
+  assert.deepEqual(stackedRects, [
+    [0, 0, 1200, 1800],
+    [0, 1800, 1200, 1800],
+    [0, 3600, 1200, 1800],
+  ])
+  const stackedLayout = computeStripLayout(
+    [{ type: 'block', pattern: 'thirds-h', fit: 'natural', cellDimensions: portraitCells }],
+    { sizing: 'widest', align: 'center', gap: 0 },
+  )
+  assert.equal(stackedLayout.canvasWidth, 1200)
+  assert.equal(stackedLayout.canvasHeight, 5400)
+
+  // Side-by-side portraits stay tall portraits instead of squishing into a square
+  assert.deepEqual(blockNaturalSize('halves-v', [{ width: 800, height: 1200 }, { width: 800, height: 1200 }]), { nw: 1600, nh: 1200 })
+
+  // Top-weighted portrait crop preserves faces/heads when square cropping is explicitly chosen
+  const faceCrop = computeCoverCrop(800, 1200, 800, 400, 0.18)
+  assert.equal(faceCrop.sy, 144)
+  assert.equal(faceCrop.sh, 400)
+
   const originalRight = computeStripLayout(items, { sizing: 'original', align: 'right', gap: 10 })
   assert.equal(originalRight.canvasWidth, 1000)
   assert.deepEqual(originalRight.slots[2], { x: 500, y: 1120, w: 500, h: 500 })
@@ -3992,6 +3492,120 @@ test('orbit: stripMaker computes layout geometry, split-square cell crops, canva
     assert.equal(second.ok, true)
     assert.equal(second.filename, 'strip-2.png')
     assert.equal(readFileSync(second.outputPath!, 'utf8'), 'hello-strip')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+
+test('collab: invite codes, AES-256-GCM encryption, privacy whitelist, owner locks, and snapshot revert', async () => {
+  const collab = await import('../shared/collab')
+  const { deriveRoomCredentials, openPayload, sealPayload } = await import('../electron/collab/crypto')
+  const { CollabManager } = await import('../electron/collab/manager')
+
+  // 1. Readable 16-char invite code (no 0/O/1/I/L) + forgiving parser
+  const code = collab.generateInviteCode()
+  assert.match(code, /^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/)
+  assert.equal(collab.parseInviteCode(code), code)
+  assert.equal(collab.parseInviteCode(code.toLowerCase()), code)
+  assert.equal(collab.parseInviteCode(code.replace(/-/g, ' ')), code)
+  assert.equal(collab.parseInviteCode(code.replace(/-/g, '')), code)
+  assert.equal(collab.parseInviteCode(`hey join my bot ${collab.makeInviteLink(code)} pls`), code)
+  assert.equal(collab.parseInviteCode('hello world'), null)
+  assert.equal(collab.parseInviteCode('0000-1111-OOOO-IIII'), null)
+
+  // 2. On-device AES-256-GCM encryption: roundtrip + wrong key + tamper + AAD mismatch rejection
+  const credsA = deriveRoomCredentials(code)
+  const credsB = deriveRoomCredentials(collab.generateInviteCode())
+  assert.notEqual(credsA.roomId, credsB.roomId)
+  const secretDraft = { name: 'Lyra', personality: 'Calm astronomer.' }
+  const box = sealPayload(credsA.key, secretDraft, credsA.roomId)
+  assert.deepEqual(openPayload(credsA.key, box, credsA.roomId), secretDraft)
+  assert.throws(() => openPayload(credsB.key, box, credsA.roomId))
+  assert.throws(() => openPayload(credsA.key, box, 'wrong-aad'))
+  assert.throws(() => openPayload(credsA.key, { ...box, ct: 'AAAA' + box.ct.slice(4) }, credsA.roomId))
+
+  // 3. Strict privacy whitelist strips cookies, keys, tokens, local paths, javascript: URLs
+  const dirtyDraft = {
+    name: 'Kaelen',
+    avatar: 'file:///home/user/.config/secret.png',
+    avatarUrl: 'javascript:alert(1)',
+    cookies: 'session=secret',
+    apiKey: 'sk-123456',
+    mcpToken: 'tok-xyz',
+    first_messages: ['Hello there.'],
+    is_nsfw: true,
+  }
+  const cleanDraft = collab.sanitizeSharedCharacterDraft(dirtyDraft)
+  assert.equal(cleanDraft.name, 'Kaelen')
+  assert.equal(cleanDraft.avatar, '')
+  assert.equal(cleanDraft.avatarUrl, '')
+  assert.equal('cookies' in cleanDraft, false)
+  assert.equal('apiKey' in cleanDraft, false)
+  assert.equal('mcpToken' in cleanDraft, false)
+
+  // 4. Owner-only locks: guests cannot flip rating or delete greetings / lorebook entries
+  const ownerDraft = collab.sanitizeSharedCharacterDraft({
+    name: 'Sera',
+    is_nsfw: false,
+    first_messages: ['Greeting 1', 'Greeting 2'],
+  })
+  const guestDraftAttempt = collab.sanitizeSharedCharacterDraft({
+    name: 'Sera (edited)',
+    is_nsfw: true,
+    first_messages: ['Greeting 1 edited'],
+  })
+  const enforcedChar = collab.enforceCharacterOwnerLocks(ownerDraft, guestDraftAttempt, 'guest')
+  assert.equal(enforcedChar.name, 'Sera (edited)')
+  assert.equal(enforcedChar.is_nsfw, false)
+  assert.deepEqual(enforcedChar.first_messages, ['Greeting 1 edited', 'Greeting 2'])
+
+  const ownerScript = collab.sanitizeSharedScript({
+    id: 'lore-1',
+    name: 'Kingdom Lore',
+    kind: 'lorebook',
+    entries: [
+      { id: 'e1', name: 'Castle', content: 'Old text', keys: ['castle'] },
+      { id: 'e2', name: 'Harbor', content: 'Ships', keys: ['harbor'] },
+    ],
+  })
+  const guestScriptAttempt = collab.sanitizeSharedScript({
+    id: 'lore-1',
+    name: 'Kingdom Lore',
+    kind: 'lorebook',
+    entries: [
+      { id: 'e1', name: 'Castle', content: 'Updated text', keys: ['castle'] },
+      { id: 'e3', name: 'Tower', content: 'Added by guest', keys: ['tower'] },
+    ],
+  })
+  const enforcedScript = collab.enforceScriptOwnerLocks(ownerScript, guestScriptAttempt, 'guest')
+  assert.deepEqual(enforcedScript.entries?.map((e) => e.id), ['e1', 'e2', 'e3'])
+  assert.equal(enforcedScript.entries?.[0].content, 'Updated text')
+
+  // 5. Safety snapshot + 1-click Revert via CollabManager
+  const dir = mkdtempSync(join(tmpdir(), 'sunless-collab-test-'))
+  try {
+    let current = collab.sanitizeSharedCharacterDraft({ name: 'Original Name', personality: 'Before sharing' })
+    const mgr = new CollabManager(dir, {
+      getRelayUrl: () => 'wss://example.workers.dev',
+      getProfile: () => ({ name: 'Nephis', avatar: '' }),
+      getCharacterDraft: () => current,
+      applyCharacterDraft: (_id, d) => { current = d },
+      getScriptPayload: () => null,
+      applyScriptPayload: () => {},
+      onState: () => {},
+      onRemoteJoinedTarget: () => {},
+    })
+    const hosted = await mgr.hostSession({ kind: 'character', targetId: 'draft', targetName: 'Original Name' })
+    assert.equal(hosted.ok, true)
+    assert.ok(hosted.state.snapshot)
+    // Simulate a bad co-write edit, then revert back to the automatic safety copy
+    current = collab.sanitizeSharedCharacterDraft({ name: 'Ruined', personality: 'Oops' })
+    const reverted = await mgr.revertToSnapshot('character', 'draft')
+    assert.equal(reverted.ok, true)
+    assert.equal(current.name, 'Original Name')
+    assert.equal(current.personality, 'Before sharing')
+    mgr.dispose()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

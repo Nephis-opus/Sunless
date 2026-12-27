@@ -10,7 +10,7 @@ import { env, which } from './system'
 // project's history. Files the project ignores are skipped, and so are the usual heavy folders:
 // dependencies, build output and caches, all of which can be made again from the sources.
 const SKIP = [
-  'node_modules/', '.git/', '.venv/', 'venv/', '__pycache__/', '.next/', '.nuxt/', 'target/', '.gradle/', '.DS_Store', '*.log', '.singularity/attachments/', '.hysails/attachments/', '.lunchbox/attachments/',
+  'node_modules/', '.git/', '.venv/', 'venv/', '__pycache__/', '.next/', '.nuxt/', 'target/', '.gradle/', '.DS_Store', '*.log', '.sunless/attachments/', '.singularity/attachments/', '.hysails/attachments/', '.lunchbox/attachments/',
   'dist/', 'build/', 'out/', 'coverage/', '.cache/', '.turbo/', '.parcel-cache/', '.svelte-kit/', '.angular/', '.expo/', '.output/', '.vercel/',
   '.pytest_cache/', '.mypy_cache/', '.ruff_cache/', '.tox/', '.terraform/', 'DerivedData/', 'Pods/',
 ]
@@ -68,7 +68,7 @@ export class Snapshots {
       mkdirSync(gitDir, { recursive: true })
       await git(['init', '-q'])
       await git(['config', 'user.name', 'Sunless'])
-      await git(['config', 'user.email', 'checkpoints@singularity.local'])
+      await git(['config', 'user.email', 'checkpoints@sunless.local'])
       await git(['config', 'gc.auto', '256'])
       mkdirSync(join(gitDir, 'info'), { recursive: true })
     }
@@ -99,7 +99,7 @@ export class Snapshots {
         if (size > MAX_FILE) big.push(path)
       }))
     }
-    const specs = join(this.repo(workspace), 'singularity-pathspec')
+    const specs = join(this.repo(workspace), 'sunless-pathspec')
     writeFileSync(specs, ['.', ...big.map((p) => `:(exclude,literal)${p}`)].join('\0') + '\0')
     try {
       await git(['add', '-A', '--ignore-errors', `--pathspec-from-file=${specs}`, '--pathspec-file-nul'], 60000)

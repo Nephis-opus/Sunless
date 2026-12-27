@@ -16,7 +16,6 @@ import {
   IconMore,
   IconPlus,
   IconSearch,
-  IconSettings,
 } from '../../ui/icons'
 import { OrbitCardFallbackAscii } from './OrbitAscii'
 import { formatOrbitDate, sanitizeOrbitBio } from './utils'
@@ -67,7 +66,7 @@ export function OrbitChatsList({
   onOpenBotId,
   onOpenCreatorId,
   onDeleteSession,
-  onOpenSettings,
+  onOpenSettings: _onOpenSettings,
   say,
 }: {
   sessions: OrbitChatSession[]
@@ -93,6 +92,7 @@ export function OrbitChatsList({
   // Folders state (live JanitorAI sync)
   const [folders, setFolders] = useState<OrbitChatFolder[]>([])
   const [loadingFolders, setLoadingFolders] = useState(false)
+  const [foldersError, setFoldersError] = useState('')
   const [creatingFolder, setCreatingFolder] = useState(false)
   const [newFolderName, setNewFolderName] = useState('')
   const [folderBusy, setFolderBusy] = useState(false)
@@ -115,9 +115,11 @@ export function OrbitChatsList({
   const rootRef = useRef<HTMLDivElement>(null)
   const createInputRef = useRef<HTMLInputElement>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
+  const folderReqSeqRef = useRef(0)
 
   const loadFolders = async () => {
     setLoadingFolders(true)
+    setFoldersError('')
     try {
       const res = (await desk.call('orbit:chats:folders')) as {
         ok: boolean
@@ -126,17 +128,23 @@ export function OrbitChatsList({
       }
       if (res?.ok && Array.isArray(res.folders)) {
         setFolders(res.folders)
+      } else {
+        setFoldersError(res?.error || 'Could not load folders.')
       }
-    } catch {} finally {
+    } catch (e) {
+      setFoldersError(e instanceof Error ? e.message : 'Could not load folders.')
+    } finally {
       setLoadingFolders(false)
     }
   }
 
   const loadFolderItems = async (folderId: string) => {
+    const seq = ++folderReqSeqRef.current
     setLoadingFolderId(folderId)
     setFolderError('')
     try {
       const res = (await desk.call('orbit:chats:folder:items', folderId, 1, 20)) as OrbitChatFolderListResult
+      if (folderReqSeqRef.current !== seq) return
       if (!res?.ok) {
         setFolderError(res?.error || 'Could not load folder conversations.')
         return
@@ -147,9 +155,12 @@ export function OrbitChatsList({
         prev.map((f) => (f.id === folderId ? { ...f, chatCount: resolvedCount } : f)),
       )
     } catch (e) {
+      if (folderReqSeqRef.current !== seq) return
       setFolderError(e instanceof Error ? e.message : 'Could not load folder conversations.')
     } finally {
-      setLoadingFolderId((cur) => (cur === folderId ? null : cur))
+      if (folderReqSeqRef.current === seq) {
+        setLoadingFolderId((cur) => (cur === folderId ? null : cur))
+      }
     }
   }
 
@@ -617,7 +628,7 @@ export function OrbitChatsList({
                             {s.isUnpublishedBot && <span className="my-chats-unpub-badge">Unpublished</span>}
                           </div>
                           <div className="orbit-folder-conv-preview">
-                            {s.summary?.trim() || s.lastMessagePreview?.trim() || 'no summary :('}
+                            {s.summary?.trim() || s.lastMessagePreview?.trim() || 'No summary'}
                           </div>
                           <div className="orbit-folder-conv-foot">
                             <span>{formatOrbitDate(s.updatedAt || s.createdAt)}</span>
@@ -720,8 +731,8 @@ export function OrbitChatsList({
                   <b>No conversations found</b>
                   <span className="quiet" style={{ fontSize: 12.5 }}>
                     {viewMode.kind === 'published'
-                      ? 'You have no published chats yet.'
-                      : 'Start exploring characters to begin your first chat, or click Sync to pull from JanitorAI.'}
+                      ? 'No published chats yet.'
+                      : 'Start a character chat, or click Refresh to pull from JanitorAI.'}
                   </span>
                 </div>
               ) : (
@@ -781,7 +792,7 @@ export function OrbitChatsList({
                           <div className="my-chats-char-meta">
                             <span className="my-chats-char-name">{entry.botName}</span>
                             <span className="my-chats-count-text">
-                              chats: <span className="my-chats-count-num">{entry.sessions.length}</span>
+                              <span className="my-chats-count-num">{entry.sessions.length}</span> {entry.sessions.length === 1 ? 'chat' : 'chats'}
                             </span>
                           </div>
                         </div>
@@ -937,7 +948,7 @@ export function OrbitChatsList({
                                         <div className="my-chat-text-col">
                                           <span className="my-chat-time-label">{formatOrbitDate(s.updatedAt || s.createdAt)}</span>
                                           <span className="my-chat-summary-preview">
-                                            {s.summary?.trim() || s.lastMessagePreview?.trim() || 'no summary :('}
+                                            {s.summary?.trim() || s.lastMessagePreview?.trim() || 'No summary'}
                                           </span>
                                         </div>
                                       </div>
@@ -1074,16 +1085,6 @@ export function OrbitChatsList({
             <span className="grow">Published Chats</span>
             <small>{publishedCount}</small>
           </button>
-          {onOpenSettings && (
-            <button
-              type="button"
-              className="orbit-chats-rail-item"
-              onClick={onOpenSettings}
-            >
-              <IconSettings />
-              <span className="grow">Settings</span>
-            </button>
-          )}
         </div>
 
         <div className="orbit-chats-rail-divider" />
@@ -1153,10 +1154,17 @@ export function OrbitChatsList({
                 </div>
               ))}
             </div>
+          ) : foldersError ? (
+            <div className="orbit-chats-folder-empty">
+              <span>{foldersError}</span>
+              <button type="button" className="btn small quiet" onClick={() => void loadFolders()}>
+                Retry
+              </button>
+            </div>
           ) : folders.length === 0 ? (
             <div className="orbit-chats-folder-empty">
               <IconFolderPlus />
-              <span>A little order for all your stories. Group your chats into folders.</span>
+              <span>No folders yet.</span>
             </div>
           ) : (
             <div className="orbit-chats-folder-list">

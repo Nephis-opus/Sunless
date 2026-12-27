@@ -1,0 +1,10 @@
+[
+  {
+    "id": "v0-1-0-launch",
+    "date": "2026-12-25",
+    "tag": "update",
+    "version": "0.1.0",
+    "title": "Sunless initial build",
+    "body": "First clean Sunless build getting ready for public release.\n\nIncludes Kimi & Codex rooms, the local OpenAI-compatible gateway, Orbit (Discover, Chats, Following, Library, Personas), Creator Hub (My Characters, Scripts & Lorebooks, Bio Studio, Loregate Anime & Wiki), auto-updates via GitHub Releases, and a proper Profile section in Settings.\n\nFuture dev logs and update notes will show up right here — live from GitHub once the repo is public."
+  }
+]
