@@ -18,6 +18,47 @@ const MAX_PATCH_HISTORY = 200
 const MAX_CLIENTS_PER_ROOM = 12
 const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000 // 30 days
 const ROOM_ID_RE = /^[a-f0-9]{24,64}$/
+const JOIN_CODE_RE = /^[A-Z0-9]{4}(?:-?[A-Z0-9]{4}){3}$/
+
+function formatJoinCode(raw: string): string | null {
+  const clean = decodeURIComponent(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+  if (clean.length !== 16 || !JOIN_CODE_RE.test(clean)) return null
+  return `${clean.slice(0, 4)}-${clean.slice(4, 8)}-${clean.slice(8, 12)}-${clean.slice(12, 16)}`
+}
+
+function renderJoinHtml(code: string): string {
+  const deepLink = `sunless://join/${encodeURIComponent(code)}`
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Join Sunless Room</title>
+<meta http-equiv="refresh" content="0;url=${deepLink}" />
+<style>
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:#0a0a0b;color:#f4f4f5;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;display:grid;place-items:center}
+  .card{width:min(420px,calc(100vw - 32px));padding:26px 24px;border-radius:12px;background:#111113;border:1px solid rgba(255,255,255,.12);text-align:center}
+  h1{margin:0 0 8px;font-size:20px;font-weight:600;letter-spacing:-.02em}
+  p{margin:0 0 18px;font-size:13px;line-height:1.5;color:#a1a1aa}
+  .btn{display:inline-flex;align-items:center;justify-content:center;width:100%;height:38px;border-radius:8px;background:#f4f4f5;color:#0a0a0b;font-size:13.5px;font-weight:600;text-decoration:none}
+  .btn:hover{opacity:.9}
+  .code{margin-top:14px;padding:10px 12px;border-radius:8px;background:#0a0a0b;border:1px solid rgba(255,255,255,.08);font:500 13px/1 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.08em;color:#e4e4e7;user-select:all}
+  .hint{margin:10px 0 0;font-size:11.5px;color:#71717a}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Opening Sunless…</h1>
+    <p>Accept the prompt in your browser to jump straight into the shared room.</p>
+    <a class="btn" href="${deepLink}">Open in Sunless</a>
+    <div class="code">${code}</div>
+    <p class="hint">Or paste this code into Sharing inside Sunless.</p>
+  </div>
+  <script>try{window.location.replace(${JSON.stringify(deepLink)})}catch(e){}</script>
+</body>
+</html>`
+}
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -27,6 +68,20 @@ export default {
       return new Response(JSON.stringify({ ok: true, service: 'sunless-relay' }), {
         status: 200,
         headers: { 'content-type': 'application/json' },
+      })
+    }
+
+    if (url.pathname.startsWith('/join/')) {
+      const code = formatJoinCode(url.pathname.slice('/join/'.length))
+      if (!code) {
+        return new Response('Invalid invite code', { status: 400 })
+      }
+      return new Response(renderJoinHtml(code), {
+        status: 200,
+        headers: {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+        },
       })
     }
 

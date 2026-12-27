@@ -70,12 +70,14 @@ export type CollabPatchMessage =
   | {
       type: 'character'
       draft: OrbitCharacterDraft
+      fields?: string[]
       targetId: string
       at: number
     }
   | {
       type: 'script'
       script: CollabSharedScriptPayload
+      fields?: string[]
       targetId: string
       at: number
     }
@@ -86,11 +88,21 @@ export type CollabPatchMessage =
       at: number
     }
 
+export type CollabRoomEvent = {
+  event: 'published' | 'updated'
+  kind: CollabKind
+  targetName: string
+  botId?: string
+  by: string
+  at: number
+}
+
 export type CollabInnerMessage =
   | { t: 'hello'; peer: CollabPeer; kind: CollabKind; targetId: string; targetName: string }
   | { t: 'presence'; peerId: string; name: string; avatar: string; role: CollabRole; editingField: string; at: number }
   | { t: 'snapshot'; kind: CollabKind; targetId: string; targetName: string; role: CollabRole; payload: CollabPatchMessage; at: number }
   | { t: 'patch'; role: CollabRole; payload: CollabPatchMessage; at: number }
+  | { t: 'event'; event: 'published' | 'updated'; kind: CollabKind; targetName: string; botId?: string; by: string; at: number }
   | { t: 'leave'; peerId: string; at: number }
   | { t: 'close'; reason: string; at: number }
 
@@ -163,6 +175,14 @@ export function makeInviteLink(code: string): string {
   return `sunless://join/${formatInviteCode(code)}`
 }
 
+export function makeHttpsInviteLink(relayUrl: string | undefined, code: string): string {
+  const cleanCode = formatInviteCode(code)
+  if (!isValidCodeBody(cleanCode.replace(/-/g, ''))) return ''
+  const norm = normalizeRelayUrl(relayUrl || DEFAULT_COLLAB_RELAY_URL)
+  if (!norm.startsWith('wss://')) return ''
+  return `${norm.replace(/^wss:\/\//i, 'https://')}/join/${encodeURIComponent(cleanCode)}`
+}
+
 const VALID_CHAR_SET = new Set(CODE_ALPHABET.split(''))
 
 function isValidCodeBody(body: string): boolean {
@@ -175,16 +195,18 @@ function isValidCodeBody(body: string): boolean {
 
 /**
  * Forgiving parser for invite codes pasted by users:
- * - full links: sunless://join/ABCD-EFGH-JKLM-NPQR
+ * - full links: sunless://join/ABCD-EFGH-JKLM-NPQR or https://.../join/ABCD-EFGH-JKLM-NPQR
  * - lowercase / spaces / no dashes / surrounded by chat text
  */
 export function parseInviteCode(input: string): string | null {
   const raw = String(input || '').trim()
   if (!raw) return null
 
-  const urlMatch = raw.match(/sunless:\/\/join\/([A-Za-z0-9\s-]{16,32})/i)
+  const urlMatch = raw.match(/(?:sunless:\/\/|https?:\/\/[^/\s]+)\/join\/([A-Za-z0-9%+\s-]{16,40})/i)
   if (urlMatch) {
-    const cleaned = urlMatch[1].replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+    let part = urlMatch[1]
+    try { part = decodeURIComponent(part) } catch {}
+    const cleaned = part.replace(/[^A-Za-z0-9]/g, '').toUpperCase()
     if (isValidCodeBody(cleaned)) return formatInviteCode(cleaned)
   }
 

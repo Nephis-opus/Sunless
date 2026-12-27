@@ -77,30 +77,33 @@ export function NewRoom({ onCreated, go, say, access, setAccess, workspace, setW
 
   return (
     <div className={`newroom${starting ? ' starting' : ''}`}>
-      <KoiPond />
-      <div className="newmeta rise" style={{ '--i': 1 } as CSSProperties}>
-        <Menu label="Where the room works" className="foldermenu" button={<><IconFolder />{workspace ? <span className="mono">{short(workspace)}</span> : 'New folder for this room'}</>}>
-          {(close) => (
-            <>
-              <button className={`item${!workspace ? ' on' : ''}`} onClick={() => { setWorkspace(''); close() }}>
-                <IconFolderPlus />
-                <span className="grow"><b>New folder for this room</b><span>Inside {short(env.cwd)}, named after what you ask</span></span>
-              </button>
-              {recent.slice(0, 4).map((r) => (
-                <button key={r} className="item" onClick={() => { setWorkspace(r); close() }}>
-                  <IconFolder />
-                  <span className="grow"><b className="mono">{short(r)}</b><span>Used recently</span></span>
+      <header className="newtopbar">
+        <div className="newmeta">
+          <Menu label="Where the room works" className="foldermenu" button={<><IconFolder />{workspace ? <span className="mono">{short(workspace)}</span> : 'New folder for this room'}</>}>
+            {(close) => (
+              <>
+                <button className={`item${!workspace ? ' on' : ''}`} onClick={() => { setWorkspace(''); close() }}>
+                  <IconFolderPlus />
+                  <span className="grow"><b>New folder for this room</b><span>Inside {short(env.cwd)}, named after what you ask</span></span>
                 </button>
-              ))}
-              <button className="item" onClick={() => { close(); pick() }}>
-                <IconFolder />
-                <span className="grow"><b>Choose a folder…</b><span>An existing project on {machine()}</span></span>
-              </button>
-            </>
-          )}
-        </Menu>
-      </div>
-      <div className="newbody">
+                {recent.slice(0, 4).map((r) => (
+                  <button key={r} className="item" onClick={() => { setWorkspace(r); close() }}>
+                    <IconFolder />
+                    <span className="grow"><b className="mono">{short(r)}</b><span>Used recently</span></span>
+                  </button>
+                ))}
+                <button className="item" onClick={() => { close(); pick() }}>
+                  <IconFolder />
+                  <span className="grow"><b>Choose a folder…</b><span>An existing project on {machine()}</span></span>
+                </button>
+              </>
+            )}
+          </Menu>
+        </div>
+      </header>
+      <div className="newstage">
+        <KoiPond />
+        <div className="newbody">
         <h1 className={`rise newheadline${compactHeadline ? ' compact' : ''}`} style={{ '--i': 1 } as CSSProperties}>
           <AsciiHeadline text={headline} />
         </h1>
@@ -126,6 +129,7 @@ export function NewRoom({ onCreated, go, say, access, setAccess, workspace, setW
             ))}
           </div>
         )}
+      </div>
       </div>
     </div>
   )

@@ -455,11 +455,14 @@ export function OrbitScriptEditorView({
     }
   }, [script.id, onScriptUpdated, onSectionChange])
 
-  // Sunless Multiplayer: live script/lorebook co-writing
+  // Sunless Multiplayer: live script/lorebook co-writing (per-field diff + 90ms debounce)
   const collab = useCollabState()
   const isCollabScript = Boolean(collab?.active && collab.kind === 'script' && (collab.role === 'guest' || collab.targetId === script.id))
   const isCollabGuest = isCollabScript && collab?.role === 'guest'
   const skipCollabPushRef = useRef(false)
+  const lastCollabScriptRef = useRef<{ name: string; description: string; color?: string; depth?: number; entriesJson: string; code: string } | null>(null)
+  const lastLocalCodeAtRef = useRef(0)
+  const lastLocalEntriesAtRef = useRef(0)
 
   useEffect(() => {
     if (!isCollabScript) return
@@ -467,11 +470,16 @@ export function OrbitScriptEditorView({
       if (!Array.isArray(list)) return
       const match = (list as OrbitScript[]).find((sc) => sc.id === script.id || (collab?.targetId && sc.id === collab.targetId))
       if (!match) return
+      const now = Date.now()
       skipCollabPushRef.current = true
       if (match.kind === 'lorebook' && Array.isArray(match.entries)) {
-        setEntries(match.entries.map(normalizeLorebookEntry))
+        if (now - lastLocalEntriesAtRef.current >= 1000) {
+          setEntries(match.entries.map(normalizeLorebookEntry))
+        }
       } else if (typeof match.code === 'string') {
-        setCode(match.code)
+        if (now - lastLocalCodeAtRef.current >= 1000) {
+          setCode(match.code)
+        }
       }
       onScriptUpdated(match)
     })
@@ -480,23 +488,61 @@ export function OrbitScriptEditorView({
 
   useEffect(() => {
     if (!isCollabScript || hydrating) return
+    const entriesJson = script.kind === 'lorebook' ? JSON.stringify(entries) : ''
     if (skipCollabPushRef.current) {
       skipCollabPushRef.current = false
-      return
-    }
-    const timer = window.setTimeout(() => {
-      void desk.call('collab:pushScript', {
-        id: script.id,
+      lastCollabScriptRef.current = {
         name: script.name,
-        kind: script.kind,
         description: script.description,
         color: script.color,
         depth: script.depth,
-        entries: script.kind === 'lorebook' ? entries : undefined,
-        code: script.kind === 'script' ? code : undefined,
-        updatedAt: new Date().toISOString(),
-      }).catch(() => {})
-    }, 250)
+        entriesJson,
+        code: script.kind === 'script' ? code : '',
+      }
+      return
+    }
+    const prev = lastCollabScriptRef.current
+    const fields: string[] = []
+    if (prev) {
+      if (prev.name !== script.name) fields.push('name')
+      if (prev.description !== script.description) fields.push('description')
+      if (prev.color !== script.color) fields.push('color')
+      if (prev.depth !== script.depth) fields.push('depth')
+      if (script.kind === 'lorebook' && prev.entriesJson !== entriesJson) {
+        fields.push('entries')
+        lastLocalEntriesAtRef.current = Date.now()
+      }
+      if (script.kind === 'script' && prev.code !== code) {
+        fields.push('code')
+        lastLocalCodeAtRef.current = Date.now()
+      }
+      if (fields.length === 0) return
+    }
+    const timer = window.setTimeout(() => {
+      lastCollabScriptRef.current = {
+        name: script.name,
+        description: script.description,
+        color: script.color,
+        depth: script.depth,
+        entriesJson,
+        code: script.kind === 'script' ? code : '',
+      }
+      void desk.call(
+        'collab:pushScript',
+        {
+          id: script.id,
+          name: script.name,
+          kind: script.kind,
+          description: script.description,
+          color: script.color,
+          depth: script.depth,
+          entries: script.kind === 'lorebook' ? entries : undefined,
+          code: script.kind === 'script' ? code : undefined,
+          updatedAt: new Date().toISOString(),
+        },
+        fields.length > 0 ? fields : undefined,
+      ).catch(() => {})
+    }, 90)
     return () => window.clearTimeout(timer)
   }, [isCollabScript, hydrating, script.id, script.name, script.kind, script.description, script.color, script.depth, entries, code])
 
@@ -626,12 +672,15 @@ export function OrbitScriptEditorView({
       if (res.script) onScriptUpdated(res.script)
       setDirty(false)
       say(`Published "${script.name}" to JanitorAI.`)
+      if (isCollabScript) {
+        void desk.call('collab:notifyEvent', { event: 'published', targetName: script.name }).catch(() => {})
+      }
     } catch (e) {
       say(reason(e))
     } finally {
       setPublishing(false)
     }
-  }, [publishing, script, entries, code, historyList, onScriptUpdated, say])
+  }, [publishing, script, entries, code, historyList, onScriptUpdated, say, isCollabScript])
 
   const handleDeleteCurrentScript = useCallback(async () => {
     if (deletingScript) return

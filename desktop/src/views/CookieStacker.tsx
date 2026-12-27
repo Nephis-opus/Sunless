@@ -339,7 +339,7 @@ export function CookieStacker({ say }: { say: (text: string) => void }) {
     <div className={`cookieview${autoGuideOpen ? ' withguide' : ''}`}>
     <div className="cookieleft">
     <AsciiWaves />
-    <div className="cookiecorner">
+    <div className="cookiecorner" data-tour="cookie-guide">
       {!autoGuideOpen && (
         <span className="guidebtn-hint" aria-hidden="true">
           <span className="guidebtn-label">Press here for guide</span>

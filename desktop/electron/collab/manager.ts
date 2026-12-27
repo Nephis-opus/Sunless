@@ -22,6 +22,7 @@ import {
   type CollabPatchMessage,
   type CollabPeer,
   type CollabRole,
+  type CollabRoomEvent,
   type CollabSafetySnapshot,
   type CollabSessionState,
   type CollabSharedScriptPayload,
@@ -48,7 +49,40 @@ type CollabManagerCallbacks = {
   applyWatchState?: (targetId: string, watch: CollabWatchState) => void
   onState: (state: CollabSessionState) => void
   onRemoteJoinedTarget: (info: { kind: CollabKind; targetId: string; targetName: string }) => void
+  onRoomEvent?: (evt: CollabRoomEvent) => void
   discord?: DiscordPresence
+}
+
+function mergeCharacterFields(
+  base: OrbitCharacterDraft,
+  incoming: OrbitCharacterDraft,
+  fields?: string[],
+): OrbitCharacterDraft {
+  if (!fields || fields.length === 0) return incoming
+  const allowed = new Set(fields)
+  const out: Record<string, unknown> = { ...(base as unknown as Record<string, unknown>) }
+  const inc = incoming as unknown as Record<string, unknown>
+  for (const key of allowed) {
+    if (key in inc) out[key] = inc[key]
+  }
+  out.updatedAt = Math.max(Number(base.updatedAt) || 0, Number(incoming.updatedAt) || Date.now())
+  return sanitizeSharedCharacterDraft(out as unknown as OrbitCharacterDraft)
+}
+
+function mergeScriptFields(
+  base: CollabSharedScriptPayload,
+  incoming: CollabSharedScriptPayload,
+  fields?: string[],
+): CollabSharedScriptPayload {
+  if (!fields || fields.length === 0) return incoming
+  const allowed = new Set(fields)
+  const out: Record<string, unknown> = { ...(base as unknown as Record<string, unknown>) }
+  const inc = incoming as unknown as Record<string, unknown>
+  for (const key of allowed) {
+    if (key in inc) out[key] = inc[key]
+  }
+  out.updatedAt = incoming.updatedAt || base.updatedAt
+  return sanitizeSharedScript(out as unknown as CollabSharedScriptPayload)
 }
 
 const HEARTBEAT_MS = 20_000
@@ -95,6 +129,7 @@ export class CollabManager {
   }
 
   setDiscordConnected(connected: boolean) {
+    if (this.discordConnected === connected) return
     this.discordConnected = connected
     this.emitState()
   }
@@ -139,8 +174,8 @@ export class CollabManager {
     this.cb.discord.setActivity({
       details: isWatch ? `Watching ${label}` : `Editing ${label}`,
       state: isWatch
-        ? (peerCount > 1 ? `Watch party (${peerCount} watching)` : 'Watch party open')
-        : (peerCount > 1 ? `Co-writing (${peerCount} people)` : 'Open for co-writing'),
+        ? (peerCount > 1 ? 'Watch party' : 'Watch party open')
+        : (peerCount > 1 ? 'Co-writing' : 'Open for co-writing'),
       joinCode: this.state.code || undefined,
       partyId: this.roomId ? this.roomId.slice(0, 24) : undefined,
       partySize: peerCount,
@@ -379,9 +414,12 @@ export class CollabManager {
     })
   }
 
-  pushCharacterPatch(draft: OrbitCharacterDraft) {
+  pushCharacterPatch(draft: OrbitCharacterDraft, fields?: string[]) {
     if (!this.state.active || this.state.kind !== 'character' || !this.roomKey) return
-    const clean = sanitizeSharedCharacterDraft(draft)
+    const cleanIncoming = sanitizeSharedCharacterDraft(draft)
+    const clean = this.lastAppliedChar && fields && fields.length > 0
+      ? mergeCharacterFields(this.lastAppliedChar, cleanIncoming, fields)
+      : cleanIncoming
     const guarded = this.lastAppliedChar && this.state.role === 'guest'
       ? enforceCharacterOwnerLocks(this.lastAppliedChar, clean, 'guest')
       : clean
@@ -393,6 +431,7 @@ export class CollabManager {
     const payload: CollabPatchMessage = {
       type: 'character',
       draft: guarded,
+      ...(fields && fields.length > 0 ? { fields: fields.slice(0, 32) } : {}),
       targetId: this.state.targetId,
       at: Date.now(),
     }
@@ -404,9 +443,12 @@ export class CollabManager {
     this.sendEncrypted(msgKind, msg)
   }
 
-  pushScriptPatch(script: CollabSharedScriptPayload) {
+  pushScriptPatch(script: CollabSharedScriptPayload, fields?: string[]) {
     if (!this.state.active || this.state.kind !== 'script' || !this.roomKey) return
-    const clean = sanitizeSharedScript(script)
+    const cleanIncoming = sanitizeSharedScript(script)
+    const clean = this.lastAppliedScript && fields && fields.length > 0
+      ? mergeScriptFields(this.lastAppliedScript, cleanIncoming, fields)
+      : cleanIncoming
     const guarded = this.lastAppliedScript && this.state.role === 'guest'
       ? enforceScriptOwnerLocks(this.lastAppliedScript, clean, 'guest')
       : clean
@@ -418,6 +460,7 @@ export class CollabManager {
     const payload: CollabPatchMessage = {
       type: 'script',
       script: guarded,
+      ...(fields && fields.length > 0 ? { fields: fields.slice(0, 24) } : {}),
       targetId: this.state.targetId,
       at: Date.now(),
     }
@@ -427,6 +470,22 @@ export class CollabManager {
         ? { t: 'snapshot', kind: 'script', targetId: this.state.targetId, targetName: this.state.targetName, role: 'owner', payload, at: Date.now() }
         : { t: 'patch', role: 'guest', payload, at: Date.now() }
     this.sendEncrypted(msgKind, msg)
+  }
+
+  notifyRoomEvent(input: { event: 'published' | 'updated'; targetName?: string; botId?: string }) {
+    if (!this.state.active || !this.state.kind || !this.roomKey) return
+    const prof = this.cb.getProfile()
+    const cleanName = String(input.targetName || this.state.targetName || 'item').slice(0, 120)
+    const botId = typeof input.botId === 'string' ? input.botId.slice(0, 80) : undefined
+    this.sendEncrypted('event', {
+      t: 'event',
+      event: input.event === 'published' ? 'published' : 'updated',
+      kind: this.state.kind,
+      targetName: cleanName,
+      ...(botId ? { botId } : {}),
+      by: (prof.name || 'Host').slice(0, 48),
+      at: Date.now(),
+    })
   }
 
   pushWatchState(watch: CollabWatchState) {
@@ -663,6 +722,18 @@ export class CollabManager {
       return
     }
 
+    if (msg.t === 'event') {
+      this.cb.onRoomEvent?.({
+        event: msg.event === 'published' ? 'published' : 'updated',
+        kind: msg.kind || this.state.kind || 'character',
+        targetName: String(msg.targetName || this.state.targetName || '').slice(0, 120),
+        ...(typeof msg.botId === 'string' && msg.botId ? { botId: msg.botId.slice(0, 80) } : {}),
+        by: String(msg.by || 'Host').slice(0, 48),
+        at: typeof msg.at === 'number' ? msg.at : Date.now(),
+      })
+      return
+    }
+
     if (msg.t === 'snapshot' || msg.t === 'patch') {
       const payload = msg.payload
       if (!payload) return
@@ -676,10 +747,13 @@ export class CollabManager {
           this.state.targetId = targetId
           this.state.snapshot = this.saveBeforeSharingSnapshot('character', targetId, 'Before joining')
         }
-        const incoming = sanitizeSharedCharacterDraft(payload.draft)
+        const incomingRaw = sanitizeSharedCharacterDraft(payload.draft)
+        const mergedIncoming = this.lastAppliedChar && payload.fields && payload.fields.length > 0
+          ? mergeCharacterFields(this.lastAppliedChar, incomingRaw, payload.fields)
+          : incomingRaw
         const applied = this.lastAppliedChar
-          ? enforceCharacterOwnerLocks(this.lastAppliedChar, incoming, senderRole)
-          : incoming
+          ? enforceCharacterOwnerLocks(this.lastAppliedChar, mergedIncoming, senderRole)
+          : mergedIncoming
         this.lastAppliedChar = applied
         if (applied.name.trim()) this.state.targetName = applied.name.trim()
         this.cb.applyCharacterDraft(targetId, applied)
@@ -689,7 +763,7 @@ export class CollabManager {
         // If a guest tried a locked change (rating or greeting delete), owner broadcasts the authoritative state back.
         if (
           this.state.role === 'owner' &&
-          (applied.is_nsfw !== incoming.is_nsfw || applied.first_messages.length !== incoming.first_messages.length)
+          (applied.is_nsfw !== mergedIncoming.is_nsfw || applied.first_messages.length !== mergedIncoming.first_messages.length)
         ) {
           this.pushCharacterPatch(applied)
         }
@@ -705,10 +779,13 @@ export class CollabManager {
           this.state.targetId = targetId
           this.state.snapshot = this.saveBeforeSharingSnapshot('script', targetId, 'Before joining')
         }
-        const incoming = sanitizeSharedScript(payload.script)
+        const incomingRaw = sanitizeSharedScript(payload.script)
+        const mergedIncoming = this.lastAppliedScript && payload.fields && payload.fields.length > 0
+          ? mergeScriptFields(this.lastAppliedScript, incomingRaw, payload.fields)
+          : incomingRaw
         const applied = this.lastAppliedScript
-          ? enforceScriptOwnerLocks(this.lastAppliedScript, incoming, senderRole)
-          : incoming
+          ? enforceScriptOwnerLocks(this.lastAppliedScript, mergedIncoming, senderRole)
+          : mergedIncoming
         this.lastAppliedScript = applied
         if (applied.name.trim()) this.state.targetName = applied.name.trim()
         this.cb.applyScriptPayload(targetId, applied)
@@ -719,8 +796,8 @@ export class CollabManager {
           this.state.role === 'owner' &&
           applied.kind === 'lorebook' &&
           Array.isArray(applied.entries) &&
-          Array.isArray(incoming.entries) &&
-          applied.entries.length !== incoming.entries.length
+          Array.isArray(mergedIncoming.entries) &&
+          applied.entries.length !== mergedIncoming.entries.length
         ) {
           this.pushScriptPatch(applied)
         }

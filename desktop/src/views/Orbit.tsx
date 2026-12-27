@@ -962,7 +962,18 @@ export function OrbitView({
         })
       }
     })
-    return () => off()
+    const offEvent = desk.on('collab:event', (payload: unknown) => {
+      const evt = payload as { event?: 'published' | 'updated'; kind?: CollabKind; targetName?: string; by?: string } | null
+      if (!evt?.event) return
+      const who = evt.by?.trim() || 'Host'
+      const what = evt.targetName?.trim() || (evt.kind === 'script' ? 'lorebook' : 'character')
+      const verb = evt.event === 'published' ? 'published' : 'updated'
+      say(`${who} ${verb} "${what}" on JanitorAI`)
+    })
+    return () => {
+      off()
+      offEvent()
+    }
   }, [])
 
   // Live Discord Rich Presence across Orbit & Creator Hub (LoreGate updates finer-grained watching state itself).
@@ -1596,23 +1607,32 @@ export function OrbitView({
   const needsAuthAndTunnel = !(currentRoute.kind === 'tab' && (tab === 'loregate' || tab === 'bio-editor' || tab === 'leaderboard'))
 
   if (needsAuthAndTunnel && (!accountChecked || !accessChecked)) {
-    const isCardGridTab = tab === 'discover' || tab === 'following' || tab === 'library' || tab === 'characters'
+    const showTopbarSkeleton = isRouteWithTopbar(currentRoute.kind, tab)
     return (
-      <div className="page orbit-page">
-        <div className="pagebody wide orbit-wide">
-          {isCardGridTab ? (
-            <>
-              <header className="orbit-hero rise">
-                <div className="orbit-hero-left">
-                  <h1><AsciiHeadline text={SECTION_META[tab].title} /></h1>
-                  <p>{SECTION_META[tab].subtitle}</p>
+      <div className={`page orbit-page${showTopbarSkeleton ? ' has-topbar' : ''}`}>
+        {showTopbarSkeleton && (
+          <header className="orbit-discover-topbar" aria-hidden="true">
+            <div className="orbit-editor-topbar-center">
+              {tab === 'scripts' || tab === 'create' || tab === 'edit' ? (
+                <span className="orbit-topbar-page-title">
+                  {tab === 'scripts' ? 'Scripts & Lorebooks' : tab === 'edit' ? 'Update character' : 'Create character'}
+                </span>
+              ) : (
+                <div className="orbit-topbar-search-wrap">
+                  <div className="loregate-search-box">
+                    <IconSearch />
+                    <input type="text" disabled value="" placeholder={tab === 'discover' ? 'Search characters or Paste link' : tab === 'characters' ? 'Filter your characters…' : tab === 'leaderboard' ? 'Search creators…' : 'Paste character URL or UUID…'} readOnly />
+                  </div>
                 </div>
-              </header>
-              <OrbitCardSkeletonGrid count={12} />
-            </>
-          ) : (
-            <OrbitCardSkeletonGrid count={12} />
-          )}
+              )}
+            </div>
+            <button type="button" className="orbit-topbar-refresh-btn spinning" disabled aria-label="Loading">
+              <IconReload />
+            </button>
+          </header>
+        )}
+        <div className="pagebody wide orbit-wide">
+          <OrbitCardSkeletonGrid count={12} />
         </div>
       </div>
     )

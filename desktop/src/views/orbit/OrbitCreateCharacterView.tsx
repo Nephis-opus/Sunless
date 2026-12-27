@@ -16,9 +16,9 @@ import {
 } from '../../../shared/orbit'
 import { desk } from '../../lib/desk'
 import { Loader } from '../../ui/bits'
-import { IconBack, IconDown, IconPlus } from '../../ui/icons'
+import { IconDown, IconPlus } from '../../ui/icons'
 import { OrbitCardTile } from './OrbitCardTile'
-import { CollabFieldBadge, OrbitCollabButton, useCollabState } from './OrbitCollabButton'
+import { CollabFieldBadge, useCollabState } from './OrbitCollabButton'
 import { OrbitMusicManiaModal } from './OrbitMusicManiaModal'
 import { OrbitStripMakerModal } from './OrbitStripMakerModal'
 import { OrbitWebpConverterModal } from './OrbitWebpConverterModal'
@@ -301,6 +301,14 @@ export function OrbitCreateCharacterView({
   const collabPeers = isCollabChar ? (collab?.peers ?? []) : []
   const skipNextAutoSaveRef = useRef(false)
   const skipNextCollabPushRef = useRef(false)
+  const lastCollabSentRef = useRef<OrbitCharacterDraft | null>(null)
+  const lastLocalFieldAtRef = useRef<Record<string, number>>({})
+  const [collabPublishedBanner, setCollabPublishedBanner] = useState<{
+    event: 'published' | 'updated'
+    targetName: string
+    by: string
+    botId?: string
+  } | null>(null)
   const notifyCollabField = (field: string) => {
     if (!isCollabChar) return
     void desk.call('collab:field', field).catch(() => {})
@@ -310,15 +318,54 @@ export function OrbitCreateCharacterView({
     const off = desk.on(channel, (incoming: unknown) => {
       if (!incoming || typeof incoming !== 'object') return
       const nextRaw = incoming as OrbitCharacterDraft
-      skipNextAutoSaveRef.current = true
-      skipNextCollabPushRef.current = true
-      setDraft({
+      const normalized: OrbitCharacterDraft = {
         ...makeBlankDraft(),
         ...nextRaw,
         first_messages: Array.isArray(nextRaw.first_messages) && nextRaw.first_messages.length > 0 ? nextRaw.first_messages : [''],
+      }
+      const now = Date.now()
+      let descriptionChanged = false
+      let anyChanged = false
+      skipNextAutoSaveRef.current = true
+      skipNextCollabPushRef.current = true
+      setDraft((prev) => {
+        const merged: Record<string, unknown> = { ...(prev as unknown as Record<string, unknown>) }
+        const inc = normalized as unknown as Record<string, unknown>
+        for (const key of Object.keys(inc)) {
+          if (key === 'updatedAt') continue
+          const prevJson = JSON.stringify(merged[key])
+          const nextJson = JSON.stringify(inc[key])
+          if (prevJson === nextJson) continue
+          // Don't snap back a field the local user literally typed in within the last 1.1s.
+          if (isCollabChar && now - (lastLocalFieldAtRef.current[key] ?? 0) < 1100) {
+            continue
+          }
+          merged[key] = inc[key]
+          anyChanged = true
+          if (key === 'description') descriptionChanged = true
+        }
+        if (!anyChanged) return prev
+        merged.updatedAt = Math.max(Number(prev.updatedAt) || 0, Number(normalized.updatedAt) || now)
+        const result = merged as unknown as OrbitCharacterDraft
+        lastCollabSentRef.current = result
+        return result
       })
-      setLocalPreviewUrl('')
-      setBioRenderEpoch((n) => n + 1)
+      if (anyChanged && normalized.avatar !== lastCollabSentRef.current?.avatar) {
+        setLocalPreviewUrl('')
+      }
+      if (descriptionChanged) {
+        setBioRenderEpoch((n) => n + 1)
+      }
+    })
+    const offCollabEvt = desk.on('collab:event', (payload: unknown) => {
+      const evt = payload as { event?: 'published' | 'updated'; kind?: string; targetName?: string; by?: string; botId?: string } | null
+      if (!evt?.event || (evt.kind && evt.kind !== 'character')) return
+      setCollabPublishedBanner({
+        event: evt.event === 'published' ? 'published' : 'updated',
+        targetName: evt.targetName || draft.name || 'Character',
+        by: evt.by || 'Host',
+        botId: evt.botId,
+      })
     })
     const offScripts = isEdit
       ? desk.on('orbit:scripts', (list: unknown) => {
@@ -327,9 +374,10 @@ export function OrbitCreateCharacterView({
       : undefined
     return () => {
       off?.()
+      offCollabEvt?.()
       offScripts?.()
     }
-  }, [isEdit])
+  }, [isEdit, isCollabChar])
 
   useEffect(() => {
     if (!scriptDropdownOpen) return
@@ -374,16 +422,34 @@ export function OrbitCreateCharacterView({
     }
   }, [draft, draftReady, isEdit, editSession?.botId])
 
-  // Broadcast local edits to co-writing room (debounced 250ms, echo-guarded)
+  // Broadcast only changed fields to co-writing room (fast 90ms debounce, echo-guarded)
   useEffect(() => {
     if (!draftReady || !isCollabChar) return
     if (skipNextCollabPushRef.current) {
       skipNextCollabPushRef.current = false
+      lastCollabSentRef.current = draft
       return
     }
+    const prev = lastCollabSentRef.current
+    const changedKeys: string[] = []
+    if (prev) {
+      const a = prev as unknown as Record<string, unknown>
+      const b = draft as unknown as Record<string, unknown>
+      const now = Date.now()
+      for (const key of Object.keys(b)) {
+        if (key === 'updatedAt') continue
+        if (JSON.stringify(a[key]) !== JSON.stringify(b[key])) {
+          changedKeys.push(key)
+          lastLocalFieldAtRef.current[key] = now
+        }
+      }
+      if (changedKeys.length === 0) return
+    }
     const timer = setTimeout(() => {
-      void desk.call('collab:pushCharacter', { ...draft, updatedAt: Date.now() }).catch(() => {})
-    }, 250)
+      const payload = { ...draft, updatedAt: Date.now() }
+      lastCollabSentRef.current = payload
+      void desk.call('collab:pushCharacter', payload, changedKeys.length > 0 ? changedKeys : undefined).catch(() => {})
+    }, 90)
     return () => clearTimeout(timer)
   }, [draft, draftReady, isCollabChar])
 
@@ -990,6 +1056,9 @@ export function OrbitCreateCharacterView({
         } else {
           say(`Updated ${res.bot.name} on JanitorAI`)
         }
+        if (isCollabChar) {
+          void desk.call('collab:notifyEvent', { event: 'updated', targetName: res.bot.name, botId: res.bot.id }).catch(() => {})
+        }
         onUpdated?.(res.bot, res.characters || [])
         return
       }
@@ -1006,6 +1075,9 @@ export function OrbitCreateCharacterView({
         return
       }
       say(`Created ${res.bot.name} on JanitorAI`)
+      if (isCollabChar) {
+        void desk.call('collab:notifyEvent', { event: 'published', targetName: res.bot.name, botId: res.bot.id }).catch(() => {})
+      }
       onCreated(res.bot, res.characters || [])
     } catch (err) {
       say(err instanceof Error ? err.message : isEdit ? 'Failed to update character' : 'Failed to create character')
@@ -1084,11 +1156,8 @@ export function OrbitCreateCharacterView({
     <div className="orbit-create-shell">
       {/* Left Persistent Live Card Preview Rail */}
       <aside className="orbit-create-rail">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <button type="button" className="ghostbtn orbit-create-back" onClick={onBack}>
-            <IconBack /> My Characters
-          </button>
-          {isEdit && onCancelEdit && (
+        {isEdit && onCancelEdit && (
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8 }}>
             <button
               type="button"
               className="ghostbtn"
@@ -1098,8 +1167,8 @@ export function OrbitCreateCharacterView({
             >
               Discard Edit
             </button>
-          )}
-        </div>
+          </div>
+        )}
 
         <div id="orbit-create-field-avatar" className="orbit-create-preview-block">
           <div className="orbit-field-label-row">
@@ -1215,11 +1284,6 @@ export function OrbitCreateCharacterView({
             )}
           </div>
           {errors.avatar && <p className="orbit-field-error">{errors.avatar}</p>}
-          <div className="orbit-create-preview-meta">
-            <span className={`orbit-pill ${draft.is_nsfw ? 'nsfw' : 'public'}`}>
-              {draft.is_nsfw ? 'Limitless' : 'Limited'}
-            </span>
-          </div>
           <button
             type="button"
             className="btn quiet small orbit-webp-trigger-btn"
@@ -1241,27 +1305,38 @@ export function OrbitCreateCharacterView({
 
       {/* Main Editor Column */}
       <div ref={mainAreaRef} className="orbit-create-main">
-        {restoredFromAutosave && (
-          <div className="orbit-create-autosave-banner" role="status">
-            <span>This form was restored from auto-save.</span>
-            <button type="button" className="btn small quiet" onClick={handleClearDraft}>
-              Clear
-            </button>
-          </div>
-        )}
-
         {/* Section 1: Overview */}
         {activeSection === 'overview' && (
         <section id="orbit-create-general" className="orbit-create-section">
-          <header className="orbit-create-section-head orbit-collab-section-head">
+          <header
+            className="orbit-create-section-head"
+            style={{
+              display: 'flex',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
+          >
             <h2>{isEdit ? 'Update character' : 'Create a character'}</h2>
-            <OrbitCollabButton
-              kind="character"
-              targetId={isEdit && editSession ? editSession.botId : 'draft'}
-              targetName={draft.name || editSession?.botName || 'Untitled character'}
-              collab={collab}
-              onToast={say}
-            />
+            {restoredFromAutosave && (
+              <div
+                role="status"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  fontSize: 12,
+                  color: 'var(--dim)',
+                }}
+              >
+                <span>This form was restored from auto-save.</span>
+                <button type="button" className="btn small quiet" onClick={handleClearDraft}>
+                  Clear
+                </button>
+              </div>
+            )}
           </header>
 
           {/* Title * */}
@@ -1479,16 +1554,7 @@ export function OrbitCreateCharacterView({
         {activeSection === 'bio' && (
         <section id="orbit-create-bio" className="orbit-create-section">
           <header className="orbit-create-section-head">
-            <div className="orbit-collab-section-head">
-              <h2>Character Bio <span className="orbit-req">*</span></h2>
-              <OrbitCollabButton
-                kind="character"
-                targetId={isEdit && editSession ? editSession.botId : 'draft'}
-                targetName={draft.name || editSession?.botName || 'Untitled character'}
-                collab={collab}
-                onToast={say}
-              />
-            </div>
+            <h2>Character Bio <span className="orbit-req">*</span></h2>
             <p>Public profile presentation, formatting, and visuals shown on your character page. Does not consume chat prompt tokens.</p>
             <CollabFieldBadge peers={collabPeers} field="Bio" />
           </header>
@@ -1685,16 +1751,7 @@ export function OrbitCreateCharacterView({
         {activeSection === 'definition' && (
         <section id="orbit-create-definition" ref={defSectionRef} className="orbit-create-section">
           <header className="orbit-create-section-head">
-            <div className="orbit-collab-section-head">
-              <h2>Definition</h2>
-              <OrbitCollabButton
-                kind="character"
-                targetId={isEdit && editSession ? editSession.botId : 'draft'}
-                targetName={draft.name || editSession?.botName || 'Untitled character'}
-                collab={collab}
-                onToast={say}
-              />
-            </div>
+            <h2>Definition</h2>
             <p>The heart of your character — how they speak, behave, and what they know.</p>
           </header>
 
@@ -2146,6 +2203,38 @@ export function OrbitCreateCharacterView({
               Public/Private, Definition visibility, Proxy, and Published chats settings are on the character page.
             </div>
           </section>
+        )}
+
+        {collabPublishedBanner && (
+          <div
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              padding: '10px 14px',
+              marginBottom: 12,
+              borderRadius: 7,
+              background: 'var(--well)',
+              border: '1px solid var(--line2)',
+              fontSize: 12.5,
+              color: 'var(--ink)',
+            }}
+          >
+            <span>
+              <b>{collabPublishedBanner.by}</b>{' '}
+              {collabPublishedBanner.event === 'published' ? 'published' : 'updated'}{' '}
+              <b>{collabPublishedBanner.targetName}</b> on JanitorAI.
+            </span>
+            <button
+              type="button"
+              className="btn small quiet"
+              onClick={() => setCollabPublishedBanner(null)}
+            >
+              Dismiss
+            </button>
+          </div>
         )}
 
         {/* Bottom Token & Submit Bar (Always shown across Overview and Definition) */}

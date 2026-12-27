@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { parseInviteCode, type CollabKind, type CollabPeer, type CollabSessionState } from '../../../shared/collab'
+import { makeHttpsInviteLink, parseInviteCode, type CollabKind, type CollabPeer, type CollabSessionState } from '../../../shared/collab'
 import { desk } from '../../lib/desk'
 import { Loader } from '../../ui/bits'
 import { IconCheck, IconCopy, IconLink, IconRewind, IconStop, IconUsers } from '../../ui/icons'
@@ -155,7 +155,10 @@ export function OrbitCollabButton({
         setOpen(true)
         return
       }
-      if (res.state?.link) {
+      if (res.state?.code) {
+        const shareUrl = makeHttpsInviteLink(res.state.relayUrl, res.state.code) || res.state.link
+        await copyLink(shareUrl)
+      } else if (res.state?.link) {
         await copyLink(res.state.link)
       }
       setOpen(true)
@@ -291,23 +294,29 @@ export function OrbitCollabButton({
               </b>
               <span>{collab ? statusLabel(collab) : 'Not sharing'}</span>
             </div>
-            {collab?.discordConnected && (
-              <span className="orbit-collab-discord" title="Live status is shown on Discord">
-                Discord
-              </span>
-            )}
+            <span
+              className={`orbit-collab-discord${collab?.discordConnected ? ' is-live' : ''}`}
+              title={
+                collab?.discordConnected
+                  ? 'Connected to Discord. Use the + menu in a DM to invite friends to this room.'
+                  : 'Discord Desktop not detected. Retrying automatically every 15s.'
+              }
+            >
+              <i className="orbit-collab-discord-dot" aria-hidden="true" />
+              {collab?.discordConnected ? 'Discord live' : 'Discord off'}
+            </span>
           </div>
 
           {error && <p className="orbit-collab-error">{error}</p>}
 
-          {isThisRoom && collab?.link && (
+          {isThisRoom && collab?.code && (
             <div className="orbit-collab-linkrow">
-              <code className="orbit-collab-code" title={collab.link}>{collab.code}</code>
+              <code className="orbit-collab-code" title={makeHttpsInviteLink(collab.relayUrl, collab.code) || collab.link}>{collab.code}</code>
               <button
                 type="button"
                 className="btn small"
-                onClick={() => void copyLink(collab.link)}
-                title="Copy invite link"
+                onClick={() => void copyLink(makeHttpsInviteLink(collab.relayUrl, collab.code) || collab.link)}
+                title="Copy clickable invite link for Discord"
               >
                 {copied ? <IconCheck /> : <IconCopy />}
                 <span>{copied ? 'Copied' : 'Copy'}</span>

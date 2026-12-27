@@ -755,3 +755,46 @@ input[type=number].select{width:64px}
 .support-post h3{margin:0;font-size:15.5px;font-weight:600;color:var(--ink);letter-spacing:-.01em}
 .support-post p{margin:0;font-size:13.5px;line-height:1.65;color:var(--dim);white-space:pre-wrap;max-width:74ch}
 @media (max-width:720px){.support-profile{padding:0 20px 20px}.support-content{padding:20px 20px 36px}.support-pfp{width:76px;height:76px}}
+
+/* Interactive App Tour (spotlight + hand-drawn curly sketch arrows) */
+.apptour{position:fixed;inset:0;z-index:1200;pointer-events:none;color:var(--ink)}
+.apptour-svg{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;display:block}
+.apptour-hole{transition:x 220ms var(--out),y 220ms var(--out),width 220ms var(--out),height 220ms var(--out)}
+.apptour-ring{opacity:.82;stroke-dasharray:5 4;animation:apptour-ring-in 260ms var(--out) both}
+.apptour-arrow{color:var(--ink);opacity:.92;filter:drop-shadow(0 2px 8px rgba(0,0,0,.6));animation:apptour-float 2.6s ease-in-out infinite}
+.apptour-arrow-line{stroke-dasharray:1;stroke-dashoffset:1;animation:apptour-draw 520ms cubic-bezier(.35,.9,.25,1) forwards}
+.apptour-arrow-head{stroke-dasharray:1;stroke-dashoffset:1;animation:apptour-draw 220ms 380ms cubic-bezier(.35,.9,.25,1) forwards}
+.apptour-card{position:fixed;z-index:1210;pointer-events:auto;padding:16px 16px 14px;border-radius:10px;background:var(--sheet);border:1px solid var(--line2);box-shadow:0 18px 50px rgba(0,0,0,.55);display:flex;flex-direction:column;gap:9px;animation:apptour-card-in 220ms var(--out) both}
+.apptour-card.centered{box-shadow:0 24px 64px rgba(0,0,0,.65)}
+.apptour-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.apptour-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.apptour-badge{font:500 10px/1 var(--mono);letter-spacing:.08em;color:var(--dim);text-transform:uppercase}
+.apptour-notetag{font:500 10px/1 var(--mono);letter-spacing:.02em;padding:3px 6px;border-radius:5px;border:1px solid var(--line2);color:var(--ink);background:var(--well)}
+.apptour-close{width:24px;height:24px;border-radius:6px;display:grid;place-items:center;color:var(--faint);transition:color 140ms var(--out),background-color 140ms var(--out)}
+.apptour-close:hover{color:var(--ink);background:var(--hover)}
+.apptour-title{margin:0;font-size:15.5px;font-weight:600;line-height:1.25;letter-spacing:-.01em;color:var(--ink)}
+.apptour-body{margin:0;font-size:12.5px;line-height:1.55;color:var(--dim)}
+.apptour-tip{padding:7px 9px;border-radius:7px;background:var(--well);border:1px solid var(--line);font-size:11.5px;line-height:1.45;color:var(--dim)}
+.apptour-map{display:flex;align-items:center;justify-content:space-between;gap:4px;padding:10px 8px;border-radius:8px;background:var(--well);border:1px solid var(--line)}
+.apptour-map-node{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;gap:2px;text-align:center}
+.apptour-map-node b{font-size:11px;font-weight:600;color:var(--ink);white-space:nowrap}
+.apptour-map-node span{font:400 10px/1.2 var(--mono);color:var(--faint);white-space:nowrap}
+.apptour-map-arr{width:22px;height:14px;flex:none;color:var(--dim);opacity:.8}
+.apptour-dots{display:flex;align-items:center;justify-content:center;gap:5px;padding-top:2px}
+.apptour-dot{width:6px;height:6px;padding:0;border-radius:999px;background:var(--line2);cursor:pointer;transition:width 180ms var(--out),background-color 180ms var(--out)}
+.apptour-dot.done{background:color-mix(in srgb,var(--ink) 45%,transparent)}
+.apptour-dot.on{width:18px;background:var(--ink)}
+.apptour-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:2px}
+.apptour-nav{display:flex;align-items:center;gap:6px}
+.apptour-foot .btn{display:inline-flex;align-items:center;gap:5px}
+.apptour-foot .btn svg{width:13px;height:13px}
+@keyframes apptour-draw{to{stroke-dashoffset:0}}
+@keyframes apptour-ring-in{from{opacity:0}to{opacity:.82}}
+@keyframes apptour-card-in{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@keyframes apptour-float{0%,100%{transform:translateY(0)}50%{transform:translateY(-2.5px)}}
+@media (prefers-reduced-motion:reduce){
+  .apptour-arrow{animation:none}
+  .apptour-arrow-line,.apptour-arrow-head{stroke-dashoffset:0;animation:none}
+  .apptour-card,.apptour-ring{animation:none}
+  .apptour-hole{transition:none}
+}

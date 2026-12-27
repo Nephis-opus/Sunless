@@ -18290,11 +18290,31 @@ html[data-platform="win32"] .app .orbit-discover-topbar {
   color: var(--quiet);
 }
 .orbit-collab-discord {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 10.5px;
   color: var(--quiet);
   border: 1px solid var(--hair);
   border-radius: 7px;
-  padding: 2px 6px;
+  padding: 2px 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.orbit-collab-discord-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--quiet);
+  opacity: 0.55;
+}
+.orbit-collab-discord.is-live {
+  color: var(--ink);
+  border-color: var(--hair-2);
+}
+.orbit-collab-discord.is-live .orbit-collab-discord-dot {
+  background: var(--ok, #4ade80);
+  opacity: 1;
 }
 .orbit-collab-error {
   margin: 0;

@@ -6,6 +6,7 @@ import { Loader, Sure } from './ui/bits'
 import { Logo } from './ui/Logo'
 import { IconAgents, IconBack, IconBrowser, IconCharacters, IconChat, IconCoffee, IconForward, IconGlobe, IconInbox, IconLibrary, IconModels, IconOrbit, IconPin, IconPlus, IconSearch, IconSettings, IconStack, IconUser, IconUsers } from './ui/icons'
 import { ZoomButton } from './ui/ZoomControl'
+import { AppTour, type TourViewTarget } from './ui/AppTour'
 import { Onboarding } from './views/Onboarding'
 import { RoomView } from './views/Room'
 import { NewRoom } from './views/NewRoom'
@@ -80,6 +81,7 @@ export function App() {
   const [zoom, setZoom] = useState({ level: 2.5, defaultLevel: 2.5 })
   const look: Look = 'sunless'
   const [ready, setReady] = useState<boolean>(() => saved('ready', false))
+  const [tourOpen, setTourOpen] = useState(false)
   const [arriving, setArriving] = useState(false)
   const [view, setView] = useState<View>(() => {
     const initTab = (window as unknown as { __hsInitialTab?: string }).__hsInitialTab
@@ -413,11 +415,33 @@ export function App() {
     setTimeout(() => setArriving(false), 1100)
   }
 
+  // Auto-launch the interactive tour once after onboarding finishes (replayable from Settings or Ctrl+K).
+  useEffect(() => {
+    if (!loaded || !ready) return
+    if (saved<boolean>('tour.v1', false)) return
+    const t = setTimeout(() => setTourOpen(true), 420)
+    return () => clearTimeout(t)
+  }, [loaded, ready])
+
+  const closeTour = useCallback(() => {
+    keep('tour.v1', true)
+    setTourOpen(false)
+  }, [])
+
+  const tourNavigate = useCallback((target: TourViewTarget) => {
+    setPalette(false)
+    if (target === 'new') setView({ name: 'new' })
+    else if (target === 'cookies') setView({ name: 'cookies' })
+    else if (target === 'models') setView({ name: 'models' })
+    else if (target === 'access') setView({ name: 'access' })
+  }, [])
+
   if (!loaded) return <div className="booting"><Loader size={14} /></div>
   if (!ready) return <Onboarding onDone={finish} workspace={workspace} setTheme={(t, e) => setTheme(t, e)} theme={theme} />
 
   const commands: Command[] = [
     { group: 'Actions', label: 'New room', hint: `${mod}N`, run: () => go({ name: 'new' }) },
+    { group: 'Actions', label: 'Interactive app tour', hint: 'Walkthrough', run: () => { setPalette(false); setTourOpen(true) } },
     ...rooms.map((r) => ({ group: 'Rooms' as const, label: r.name, hint: r.waiting ? 'needs you' : r.busy ? 'working' : ago(r.updated), run: () => go({ name: 'room', id: r.id }) })),
     ...skills.map((s) => ({ group: 'Skills' as const, label: s.name, hint: `${s.steps.length} steps`, run: () => go({ name: 'new', skill: s }) })),
     { group: 'Go to', label: 'Orbit', hint: `${alt}2 · Discover characters`, run: () => goOrbitTab('discover') },
@@ -495,7 +519,7 @@ export function App() {
               </div>
             )}
             {!inSpace && (
-              <button className={`sbitem${on('new') ? ' on' : ''}`} onClick={() => go({ name: 'new' })} title={`Start a new room (${mod}N)`}>{on('new') && sel}<IconPlus />New room<kbd>{mod}N</kbd></button>
+              <button data-tour="nav-new" className={`sbitem${on('new') ? ' on' : ''}`} onClick={() => go({ name: 'new' })} title={`Start a new room (${mod}N)`}>{on('new') && sel}<IconPlus />New room<kbd>{mod}N</kbd></button>
             )}
             {!inSpace && (
               <button ref={searchButton} className={`sbitem${palette ? ' on' : ''}`} onClick={() => openPalette(true)} title={`Search (${mod}K)`}><IconSearch />Search<kbd>{mod}K</kbd></button>
@@ -504,13 +528,13 @@ export function App() {
             {!inSpace ? (
               <>
                 <div className="sblabel">Orbit &amp; Creator</div>
-                <button className={`sbitem${on('orbit') ? ' on' : ''}`} onClick={() => goOrbitTab('discover')} title={`Browse Orbit character cards, SillyTavern exports, and RP studio (${alt}2)`}>{on('orbit') && sel}<IconOrbit />Orbit<kbd>{alt}2</kbd></button>
-                <button className={`sbitem${on('creator') && creatorTab !== 'loregate' ? ' on' : ''}`} onClick={() => goCreatorTab('characters')} title={`Manage your created bots and build new JanitorAI characters (${alt}3)`}>{on('creator') && creatorTab !== 'loregate' && sel}<IconCharacters />Creator Hub<kbd>{alt}3</kbd></button>
-                <button className={`sbitem${on('creator') && creatorTab === 'loregate' ? ' on' : ''}`} onClick={() => { goCreatorTab('loregate'); window.dispatchEvent(new CustomEvent('loregate:home')) }} title={`Loregate — canon, anime & wiki vault workspace (${alt}4)`}>{on('creator') && creatorTab === 'loregate' && sel}<IconGlobe />Loregate<kbd>{alt}4</kbd></button>
+                <button data-tour="nav-orbit" className={`sbitem${on('orbit') ? ' on' : ''}`} onClick={() => goOrbitTab('discover')} title={`Browse Orbit character cards, SillyTavern exports, and RP studio (${alt}2)`}>{on('orbit') && sel}<IconOrbit />Orbit<kbd>{alt}2</kbd></button>
+                <button data-tour="nav-creator" className={`sbitem${on('creator') && creatorTab !== 'loregate' ? ' on' : ''}`} onClick={() => goCreatorTab('characters')} title={`Manage your created bots and build new JanitorAI characters (${alt}3)`}>{on('creator') && creatorTab !== 'loregate' && sel}<IconCharacters />Creator Hub<kbd>{alt}3</kbd></button>
+                <button data-tour="nav-loregate" className={`sbitem${on('creator') && creatorTab === 'loregate' ? ' on' : ''}`} onClick={() => { goCreatorTab('loregate'); window.dispatchEvent(new CustomEvent('loregate:home')) }} title={`Loregate — canon, anime & wiki vault workspace (${alt}4)`}>{on('creator') && creatorTab === 'loregate' && sel}<IconGlobe />Loregate<kbd>{alt}4</kbd></button>
                 <div className="sblabel">Agents &amp; Gateway</div>
-                <button className={`sbitem${on('models') ? ' on' : ''}`} onClick={() => go({ name: 'models' })} title="Live Kimi & Codex models and reasoning effort">{on('models') && sel}<IconModels />Models</button>
-                <button className={`sbitem${on('cookies') ? ' on' : ''}`} onClick={() => go({ name: 'cookies' })} title="Manage your Kimi & Codex accounts">{on('cookies') && sel}<IconStack />Cookies</button>
-                <button className={`sbitem${on('access') ? ' on' : ''}`} onClick={() => go({ name: 'access' })} title="Expose your gateway over a public HTTPS tunnel">{on('access') && sel}<IconGlobe />Access{accessOnline && <i className="livedot" title="Tunnel is online" />}</button>
+                <button data-tour="nav-models" className={`sbitem${on('models') ? ' on' : ''}`} onClick={() => go({ name: 'models' })} title="Live Kimi & Codex models and reasoning effort">{on('models') && sel}<IconModels />Models</button>
+                <button data-tour="nav-cookies" className={`sbitem${on('cookies') ? ' on' : ''}`} onClick={() => go({ name: 'cookies' })} title="Manage your Kimi & Codex accounts">{on('cookies') && sel}<IconStack />Cookies</button>
+                <button data-tour="nav-access" className={`sbitem${on('access') ? ' on' : ''}`} onClick={() => go({ name: 'access' })} title="Expose your gateway over a public HTTPS tunnel">{on('access') && sel}<IconGlobe />Access{accessOnline && <i className="livedot" title="Tunnel is online" />}</button>
                 <button className={`sbitem${on('browser') ? ' on' : ''}`} onClick={() => go({ name: 'browser' })} title="Embedded browser">{on('browser') && sel}<IconBrowser />Browser{hasBrowserDriver && <i className="livedot" title="Active browser" />}</button>
                 {needs > 0 && <button className={`sbitem needsyou${on('waiting') ? ' on' : ''}`} onClick={() => go({ name: 'waiting' })} title="Rooms waiting on your approval or reply">{on('waiting') && sel}<IconInbox />Needs you<small>{needs}</small></button>}
                 <div className="sblabel">Rooms</div>
@@ -649,7 +673,7 @@ export function App() {
                   </div>
                 </>
               )}
-              <div className="sbfoot-row">
+              <div className="sbfoot-row" data-tour="sbfoot-row">
                 <button className={`sbitem grow${on('support') ? ' on' : ''}`} onClick={() => go({ name: 'support' })} title="Dev logs, updates, and Ko-fi">{on('support') && sel}<IconCoffee />Support</button>
                 <button className={`sbfoot-icon${on('settings') ? ' on' : ''}`} onClick={() => go({ name: 'settings' })} title="Appearance and app settings" aria-label="Settings"><IconSettings /></button>
                 <ZoomButton level={zoom.level} defaultLevel={zoom.defaultLevel} zoomPct={zoomPct} onSet={zoomSet} onReset={zoomReset} />
@@ -698,12 +722,13 @@ export function App() {
           {view.name === 'cookies' && <CookieStacker say={say} />}
           {view.name === 'access' && <AccessView say={say} />}
           {view.name === 'support' && <SupportView say={say} />}
-          {view.name === 'settings' && <Settings theme={theme} setTheme={setTheme} zoom={zoom.level} defaultZoom={zoom.defaultLevel} onZoomStep={zoomStep} onZoomReset={zoomReset} say={say} restart={() => flow(() => { keep('ready', false); setReady(false) })} />}
+          {view.name === 'settings' && <Settings theme={theme} setTheme={setTheme} zoom={zoom.level} defaultZoom={zoom.defaultLevel} onZoomStep={zoomStep} onZoomReset={zoomReset} say={say} takeTour={() => { setView({ name: 'new' }); setTourOpen(true) }} restart={() => flow(() => { keep('ready', false); setReady(false) })} />}
         </Guard>
       </main>
 
       <Notices />
       <Tooltips />
+      <AppTour open={tourOpen} onClose={closeTour} onNavigate={tourNavigate} onOpenOrbit={() => goOrbitTab('discover')} />
       {ctx && <RoomContext key={ctx.room.id + ctx.x + ctx.y} {...ctx} close={() => setCtx(null)} say={say} />}
       {report && <ReportSheet open={report} close={() => setReport(null)} say={say} />}
       {palette && <Palette commands={commands} close={() => openPalette(false)} openHit={openHit} anchor={searchButton} />}

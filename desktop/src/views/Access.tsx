@@ -912,7 +912,7 @@ export function AccessView({ say }: { say: (text: string) => void }) {
                 : 'Instant link — no account needed, creates a new URL each time you restart.'}
             </p>
           </div>
-          <div className="row accessactions">
+          <div className="row accessactions" data-tour="access-actions">
             {!status.installed ? (
               <button className="btn small" disabled={busy !== null} onClick={install} title={`Install isolated ${binLabel}`}>
                 {busy === 'install' ? 'Installing...' : `Install ${binLabel}`}

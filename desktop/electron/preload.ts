@@ -18,6 +18,7 @@ const EVENTS = new Set([
   'nav',
   'collab',
   'collab:open',
+  'collab:event',
   'orbit:watch-sync',
   'orbit:chat',
   'orbit:chat:summary',

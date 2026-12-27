@@ -858,12 +858,20 @@ function wire() {
     collabManager?.setEditingField(String(field ?? ''))
     return true
   })
-  h('collab:pushCharacter', (draft: OrbitCharacterDraft) => {
-    collabManager?.pushCharacterPatch(draft)
+  h('collab:pushCharacter', (draft: OrbitCharacterDraft, fields?: string[]) => {
+    collabManager?.pushCharacterPatch(draft, Array.isArray(fields) ? fields.map(String) : undefined)
     return true
   })
-  h('collab:pushScript', (script: CollabSharedScriptPayload) => {
-    collabManager?.pushScriptPatch(script)
+  h('collab:pushScript', (script: CollabSharedScriptPayload, fields?: string[]) => {
+    collabManager?.pushScriptPatch(script, Array.isArray(fields) ? fields.map(String) : undefined)
+    return true
+  })
+  h('collab:notifyEvent', (input: { event: 'published' | 'updated'; targetName?: string; botId?: string }) => {
+    collabManager?.notifyRoomEvent({
+      event: input?.event === 'published' ? 'published' : 'updated',
+      targetName: typeof input?.targetName === 'string' ? input.targetName : undefined,
+      botId: typeof input?.botId === 'string' ? input.botId : undefined,
+    })
     return true
   })
   h('collab:pushWatch', (watch: CollabWatchState) => {
@@ -2946,6 +2954,7 @@ app.whenReady().then(async () => {
       const editSess = orbitStore.getEditCharacterSession()
       if (editSess && (targetId === editSess.botId || targetId === 'edit-session')) {
         const nextSess = orbitStore.saveEditCharacterSession({ ...editSess, draft, updatedAt: Date.now() })
+        emit('orbit:edit-draft', nextSess.draft)
         emit('orbit:edit-session', nextSess)
         return
       }
@@ -3009,6 +3018,7 @@ app.whenReady().then(async () => {
     },
     onState: (s) => emit('collab', s),
     onRemoteJoinedTarget: (info) => emit('collab:open', info),
+    onRoomEvent: (evt) => emit('collab:event', evt),
     discord: discordPresence,
   })
   discordPresence.configure({

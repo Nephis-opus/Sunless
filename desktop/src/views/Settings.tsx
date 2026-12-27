@@ -5,13 +5,14 @@ import { Maker } from '../ui/Maker'
 import { readAvatar } from '../lib/avatar'
 import { desk, mod, reason, reload, short, unavailable, useApp } from '../lib/desk'
 
-export function Settings({ theme, setTheme, zoom, defaultZoom, onZoomStep, onZoomReset, restart, say }: {
+export function Settings({ theme, setTheme, zoom, defaultZoom, onZoomStep, onZoomReset, takeTour, restart, say }: {
   theme: 'dark' | 'light'
   setTheme: (t: 'dark' | 'light', e?: MouseEvent) => void
   zoom: number
   defaultZoom: number
   onZoomStep: (delta: number) => void
   onZoomReset: () => void
+  takeTour: () => void
   restart: () => void
   say?: (t: string) => void
 }) {
@@ -271,6 +272,10 @@ export function Settings({ theme, setTheme, zoom, defaultZoom, onZoomStep, onZoo
               <div className="grow"><b>No system keychain</b><span>Saved credentials are stored encoded, not encrypted. Install a keyring such as GNOME Keyring or KWallet to seal them.</span></div>
             </div>
           )}
+          <div className="setting">
+            <div className="grow"><b>Interactive app tour</b><span>Walk through Cookies, Access, Orbit, Creator Hub, and Loregate with guided arrows.</span></div>
+            <button className="btn small quiet" onClick={takeTour} title="Start the interactive app tour">Take tour</button>
+          </div>
           <div className="setting">
             <div className="grow"><b>Welcome screens</b><span>See the first run again.</span></div>
             <button className="btn small quiet" onClick={restart} title="Re-open the onboarding walkthrough">Show again</button>
