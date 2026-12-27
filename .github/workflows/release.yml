@@ -43,10 +43,8 @@ jobs:
           name: sunless-${{ runner.os }}
           path: |
             desktop/release/*.dmg
-            desktop/release/*.zip
             desktop/release/*.exe
             desktop/release/*.AppImage
             desktop/release/*.deb
-            desktop/release/*.blockmap
             desktop/release/*.yml
           if-no-files-found: error
