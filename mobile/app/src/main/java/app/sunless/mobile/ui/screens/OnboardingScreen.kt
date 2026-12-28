@@ -82,7 +82,7 @@ import app.sunless.mobile.ui.components.LocalHaptics
 import app.sunless.mobile.ui.components.LocalReveal
 import app.sunless.mobile.ui.components.LocalS
 import app.sunless.mobile.ui.components.LocalVm
-import app.sunless.mobile.ui.components.SingularityLogo
+import app.sunless.mobile.ui.components.SunlessLogo
 import app.sunless.mobile.ui.components.reveal
 import app.sunless.mobile.ui.components.springClick
 import app.sunless.mobile.ui.components.trackCenter
@@ -172,7 +172,7 @@ fun OnboardingScreen() {
 
         AsciiBand(
             rows = 11,
-            word = if (step == 0) "SINGULARITY" else null,
+            word = if (step == 0) "SUNLESS" else null,
             label = bandLabel,
             busy = false,
             inkColor = ink,
@@ -346,7 +346,7 @@ private fun WelcomeStep(
     onNext: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        SingularityLogo(
+        SunlessLogo(
             size = 36.dp,
             tint = ink,
             modifier = Modifier
@@ -365,7 +365,7 @@ private fun WelcomeStep(
         )
 
         Text(
-            text = "Singularity is your workspace for AI inference — built primarily for long-form RP on JanitorAI, and ready whenever you need to write or debug code.",
+            text = "Sunless is your workspace for AI inference — built primarily for long-form RP on JanitorAI, and ready whenever you need to write or debug code.",
             fontSize = 14.sp,
             lineHeight = 21.sp,
             color = dim,
@@ -849,7 +849,7 @@ private fun ApiKeyStep(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             HyPrimaryButton(
-                text = "Open Singularity",
+                text = "Open Sunless",
                 kbd = "↵",
                 haptic = H.CONFIRM,
                 onClick = { onDone(true) },

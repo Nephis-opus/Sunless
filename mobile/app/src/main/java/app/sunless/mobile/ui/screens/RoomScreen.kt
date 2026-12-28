@@ -126,6 +126,7 @@ import app.sunless.mobile.ui.screens.chat.AttachToolsSheet
 import app.sunless.mobile.ui.screens.chat.ComposerBar
 import app.sunless.mobile.ui.screens.chat.CrewSheet
 import app.sunless.mobile.ui.screens.chat.HeroDialogues
+import app.sunless.mobile.ui.screens.chat.KoiPondCanvas
 import app.sunless.mobile.ui.screens.chat.ThinkSheet
 import app.sunless.mobile.ui.screens.chat.WorkspaceFolderChip
 import app.sunless.mobile.ui.screens.chat.cleanLiveStreamingText
@@ -380,7 +381,7 @@ fun RoomScreen(
             crewAgents.first().short.lowercase()
         } else {
             val raw = crewAgents.joinToString(" + ") { it.short.lowercase() }
-            raw.ifBlank { "hysails" }.take(48)
+            raw.ifBlank { "sunless" }.take(48)
         }
     }
     val heroPattern = remember(room.id) { AsciiPatterns.nextPattern() }
@@ -834,7 +835,7 @@ fun RoomScreen(
             html = html,
             onDismiss = { previewHtml = null },
             onSaveHtml = { body ->
-                val name = "hysails-app-${System.currentTimeMillis() % 10000}.html"
+                val name = "sunless-app-${System.currentTimeMillis() % 10000}.html"
                 vm.saveHtmlToWorkspace(room.id, name, body)
             },
         )
@@ -997,13 +998,13 @@ private fun EmptyHeroCanvas(
     }
     val headline = HeroDialogues.LINES[heroIdx.coerceIn(0, HeroDialogues.LINES.lastIndex)]
 
-    Box(
-        modifier = modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = onDismissFocus,
-        ),
-    ) {
+    Box(modifier = modifier) {
+        KoiPondCanvas(
+            isDark = isDark,
+            calm = calm,
+            onTapBackground = onDismissFocus,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         // Top-left folder dropdown matching PC NewRoom.tsx
         WorkspaceFolderChip(
@@ -2222,7 +2223,7 @@ private fun saveImageToPictures(context: Context, file: File, mime: String): Boo
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
             put(MediaStore.Images.Media.MIME_TYPE, mime.ifBlank { "image/png" })
-            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/HySails")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Sunless")
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
@@ -2235,7 +2236,7 @@ private fun saveImageToPictures(context: Context, file: File, mime: String): Boo
         true
     } else {
         @Suppress("DEPRECATION")
-        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "HySails")
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Sunless")
         dir.mkdirs()
         file.copyTo(File(dir, file.name), overwrite = true)
         true
@@ -2302,7 +2303,7 @@ private fun ImageLightboxDialog(
                             .border(1.dp, Color(0x36F2F0EA), RoundedCornerShape(8.dp))
                             .clickable {
                                 val ok = saveImageToPictures(context, file, attachment.mime)
-                                onToast(if (ok) "Saved to Pictures/HySails" else "Could not save image")
+                                onToast(if (ok) "Saved to Pictures/Sunless" else "Could not save image")
                             }
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                     ) {

@@ -165,7 +165,7 @@ class GatewayService : Service() {
     private fun acquireLocks() {
         if (wakeLock?.isHeld != true) {
             val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Singularity::GatewayWakeLock")?.apply {
+            wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Sunless::GatewayWakeLock")?.apply {
                 setReferenceCounted(false)
                 runCatching { acquire() }
             }
@@ -178,7 +178,7 @@ class GatewayService : Service() {
             } else {
                 WifiManager.WIFI_MODE_FULL_HIGH_PERF
             }
-            wifiLock = wm?.createWifiLock(mode, "Singularity::GatewayWifiLock")?.apply {
+            wifiLock = wm?.createWifiLock(mode, "Sunless::GatewayWifiLock")?.apply {
                 setReferenceCounted(false)
                 runCatching { acquire() }
             }
@@ -201,7 +201,7 @@ class GatewayService : Service() {
             "Gateway & Tailscale Funnel",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Keeps your Singularity gateway and Tailscale Funnel running in the background."
+            description = "Keeps your Sunless gateway and Tailscale Funnel running in the background."
             setShowBadge(false)
         }
         mgr.createNotificationChannel(ch)
@@ -215,24 +215,24 @@ class GatewayService : Service() {
         val body: String
         when {
             funnel.state == "online" && funnel.endpointUrl.isNotEmpty() -> {
-                title = "Singularity · Tailscale Funnel Online"
+                title = "Sunless · Tailscale Funnel Online"
                 body = "${funnel.endpointUrl} (${gw.requestCount} req)"
             }
             funnel.state == "needs_login" -> {
-                title = "Singularity · Tailscale Waiting Approval"
+                title = "Sunless · Tailscale Waiting Approval"
                 body = "Tap to finish Tailscale verification in browser"
             }
             funnel.state == "starting" -> {
-                title = "Singularity · Starting Tailscale Funnel…"
+                title = "Sunless · Starting Tailscale Funnel…"
                 body = "Connecting to tailnet on port ${funnel.port}"
             }
             gw.running && gw.bindHost == "0.0.0.0" -> {
-                title = "Singularity · Local Gateway Online (:${gw.port})"
+                title = "Sunless · Local Gateway Online (:${gw.port})"
                 val ip = gw.lanAddresses.firstOrNull() ?: "127.0.0.1"
                 body = "http://$ip:${gw.port}/v1/chat/completions"
             }
             else -> {
-                title = "Singularity · Background Gateway"
+                title = "Sunless · Background Gateway"
                 body = "Running on port ${gw.port}"
             }
         }

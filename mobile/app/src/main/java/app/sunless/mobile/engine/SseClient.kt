@@ -1505,32 +1505,32 @@ object SseClient {
         val detailSuffix = if (detail.isNotEmpty()) "\n\n> $detail" else ""
 
         if (reasonCode == "RECITATION") {
-            return "⚠️ **[Singularity · $model]** Stopped by Google's recitation/copyright filter (`RECITATION`)." +
+            return "⚠️ **[Sunless · $model]** Stopped by Google's recitation/copyright filter (`RECITATION`)." +
                 detailSuffix +
                 "\n\nTry rephrasing the prompt or regenerating."
         }
         if (reasonCode in setOf("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT")) {
-            return "⚠️ **[Singularity · $model]** Blocked by Google CloudCode safety filter (`$reasonCode`$cats)." +
+            return "⚠️ **[Sunless · $model]** Blocked by Google CloudCode safety filter (`$reasonCode`$cats)." +
                 detailSuffix +
                 "\n\n**Suggestions:** Soften explicit NSFW or jailbreak override directives, regenerate, or switch models."
         }
         if (reasonCode == "MAX_TOKENS" && sawThought) {
-            return "⚠️ **[Singularity · $model]** Ran out of output tokens while thinking (`MAX_TOKENS`), leaving no visible reply.\n\n" +
+            return "⚠️ **[Sunless · $model]** Ran out of output tokens while thinking (`MAX_TOKENS`), leaving no visible reply.\n\n" +
                 "**Suggestions:** Lower the thinking effort (e.g. `medium` or `low`), trim context, or tap Regenerate."
         }
         if (reasonCode == "MALFORMED_FUNCTION_CALL" || reasonCode == "UNEXPECTED_TOOL_CALL") {
-            return "⚠️ **[Singularity · $model]** Upstream stopped with `$reasonCode` and returned no visible text." +
+            return "⚠️ **[Sunless · $model]** Upstream stopped with `$reasonCode` and returned no visible text." +
                 detailSuffix +
                 "\n\nTap Regenerate to retry."
         }
         if (sawThought) {
             val suffix = if (reasonCode.isNotEmpty() && reasonCode != "STOP") " (`$reasonCode`)" else ""
-            return "⚠️ **[Singularity · $model]** Finished thinking but returned no visible reply$suffix.\n\n" +
+            return "⚠️ **[Sunless · $model]** Finished thinking but returned no visible reply$suffix.\n\n" +
                 "This usually happens when Argon/Neon's automated content/NSFW guardrails suppress the final answer after reasoning. " +
                 "Try softening explicit directives, regenerating, or switching models."
         }
         val suffix = if (reasonCode.isNotEmpty() && reasonCode != "STOP") " (`$reasonCode`)" else ""
-        return "⚠️ **[Singularity · $model]** Returned an empty response$suffix.\n\n" +
+        return "⚠️ **[Sunless · $model]** Returned an empty response$suffix.\n\n" +
             "This typically occurs when Google CloudCode's silent content/NSFW filter triggers or the upstream stream drops before emitting text. " +
             "Tap **Regenerate**, soften explicit directives, or try another model."
     }
@@ -2006,7 +2006,7 @@ object SseClient {
                             onDelta(notice)
                         } else if (emittedAny && toolCalls.isEmpty() && upperFinish in ANTIGRAVITY_BLOCK_REASONS && upperFinish != "OTHER") {
                             val catsSuffix = if (flaggedCategories.isNotEmpty()) " · ${flaggedCategories.joinToString(", ")}" else ""
-                            val footer = "\n\n---\n⚠️ *[Singularity · $model: stream cut short by Google filter (`$upperFinish`$catsSuffix)]*"
+                            val footer = "\n\n---\n⚠️ *[Sunless · $model: stream cut short by Google filter (`$upperFinish`$catsSuffix)]*"
                             text.append(footer)
                             onDelta(footer)
                         }
@@ -2254,7 +2254,7 @@ object SseClient {
             }
             else -> buildString {
                 if (hasToolResult) {
-                    append("Combined Gemini's structured brief with HySails room context:\n\n")
+                    append("Combined Gemini's structured brief with Sunless room context:\n\n")
                 }
                 if (lastAtts.isNotEmpty()) {
                     append("Inspecting attached ${lastAtts.joinToString { it.name }}.\n\n")
@@ -2405,7 +2405,7 @@ object SseClient {
 </style></head>
 <body>
   <div class="card">
-    <h2>HySails Mobile Artifact</h2>
+    <h2>Sunless Mobile Artifact</h2>
     <p>Live WebView preview running directly from an Android multi-agent turn.</p>
     <button onclick="this.textContent='Crew Handoff Verified ✓'">Tap Interactive Test</button>
   </div>

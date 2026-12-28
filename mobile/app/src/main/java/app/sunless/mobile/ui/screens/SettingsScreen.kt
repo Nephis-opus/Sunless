@@ -85,7 +85,7 @@ import app.sunless.mobile.data.Store
 import app.sunless.mobile.engine.Notifier
 import app.sunless.mobile.ui.components.BrandMark
 import app.sunless.mobile.ui.components.H
-import app.sunless.mobile.ui.components.HySailsLogo
+import app.sunless.mobile.ui.components.SunlessLogo
 import app.sunless.mobile.ui.components.LocalHaptics
 import app.sunless.mobile.ui.components.LocalReveal
 import app.sunless.mobile.ui.components.LocalS
@@ -190,7 +190,7 @@ fun SettingsScreen() {
         ) {
             item(key = "pagehead") {
                 Text(
-                    text = "Make Singularity feel right on your phone — tune your theme, default crew, and hardware preferences.",
+                    text = "Make Sunless feel right on your phone — tune your theme, default crew, and hardware preferences.",
                     fontSize = 13.5.sp,
                     lineHeight = 19.sp,
                     color = dim,
@@ -617,7 +617,7 @@ fun SettingsScreen() {
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                HySailsLogo(size = 22.dp, tint = ink)
+                                SunlessLogo(size = 22.dp, tint = ink)
                                 Text(
                                     text = "Sunless",
                                     fontSize = 14.5.sp,
@@ -1041,7 +1041,7 @@ private fun ColumnScope.ColorsStudioAccordion(
     val activeSummary = when {
         settings.customPaletteEnabled -> "OKLCH Studio"
         settings.materialYou && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> "Material You"
-        settings.paletteId == "singularity" || settings.paletteId == "hysails" -> "Singularity Monochrome"
+        settings.paletteId == "singularity" || settings.paletteId == "hysails" -> "Sunless Monochrome"
         else -> Palettes.byId(settings.paletteId).label
     }
     val previewColor = when {
@@ -1143,7 +1143,7 @@ private fun ColumnScope.ColorsStudioAccordion(
                 ) {
                     val chips = remember {
                         listOf(
-                            app.sunless.mobile.ui.theme.PaletteSpec("singularity", "Singularity", Color(0xFF0E0E0D), Color(0xFFDCAB22)),
+                            app.sunless.mobile.ui.theme.PaletteSpec("singularity", "Sunless", Color(0xFF0E0E0D), Color(0xFFDCAB22)),
                         ) + Palettes.all
                     }
                     chips.forEach { pal ->

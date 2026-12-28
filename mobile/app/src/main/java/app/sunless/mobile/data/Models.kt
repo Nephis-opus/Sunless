@@ -564,7 +564,7 @@ object CatalogDefaults {
         Pack(
             id = "build-page",
             name = "Interactive Page",
-            line = "Build & preview live HTML tools right inside Singularity",
+            line = "Build & preview live HTML tools right inside Sunless",
             brief = "Design a responsive, self-contained HTML+CSS+JS micro-app or dashboard, save it to workspace if attached, and include a runnable HTML block so the user can preview it immediately in WebView.",
             shape = "cookie9",
             accentHex = 0xFF6366F1,

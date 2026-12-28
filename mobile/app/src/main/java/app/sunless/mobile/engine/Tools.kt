@@ -248,7 +248,7 @@ object AndroidTools {
                         if (nativeRes != null) return@withContext nativeRes
                     } else if (workspaceUri.isNullOrBlank()) {
                         return@withContext ToolOutcome(
-                            "All files access is not enabled yet. Allow 'All files access' for HySails in Android Settings.",
+                            "All files access is not enabled yet. Allow 'All files access' for Sunless in Android Settings.",
                             Act.Tool("run_command", cmd.take(60), ok = false),
                         )
                     }
@@ -269,7 +269,7 @@ object AndroidTools {
                 if (access == Access.FULL && (workspaceUri.isNullOrBlank() || sub.trim().startsWith("/") || sub.trim().startsWith("~"))) {
                     if (!DeviceStorage.hasAllFilesAccess(context)) {
                         return@withContext ToolOutcome(
-                            "All files access is not enabled yet. Allow 'All files access' for HySails in Android Settings.",
+                            "All files access is not enabled yet. Allow 'All files access' for Sunless in Android Settings.",
                             Act.Tool("list_files", sub.ifBlank { "/" }, ok = false),
                         )
                     }
@@ -329,7 +329,7 @@ object AndroidTools {
                 if (access == Access.FULL && (workspaceUri.isNullOrBlank() || sub.trim().startsWith("/") || sub.trim().startsWith("~"))) {
                     if (!DeviceStorage.hasAllFilesAccess(context)) {
                         return@withContext ToolOutcome(
-                            "All files access is not enabled yet. Allow 'All files access' for HySails in Android Settings.",
+                            "All files access is not enabled yet. Allow 'All files access' for Sunless in Android Settings.",
                             Act.Tool("search_files", query, ok = false),
                         )
                     }
@@ -376,7 +376,7 @@ object AndroidTools {
                 if (access == Access.FULL && (workspaceUri.isNullOrBlank() || path.trim().startsWith("/") || path.trim().startsWith("~"))) {
                     if (!DeviceStorage.hasAllFilesAccess(context)) {
                         return@withContext ToolOutcome(
-                            "All files access is not enabled yet. Allow 'All files access' for HySails in Android Settings.",
+                            "All files access is not enabled yet. Allow 'All files access' for Sunless in Android Settings.",
                             Act.Tool("read_file", path, ok = false),
                         )
                     }
@@ -425,7 +425,7 @@ object AndroidTools {
                 if (access == Access.FULL && (workspaceUri.isNullOrBlank() || path.trim().startsWith("/") || path.trim().startsWith("~"))) {
                     if (!DeviceStorage.hasAllFilesAccess(context)) {
                         return@withContext ToolOutcome(
-                            "All files access is not enabled yet. Allow 'All files access' for HySails in Android Settings.",
+                            "All files access is not enabled yet. Allow 'All files access' for Sunless in Android Settings.",
                             Act.Tool("write_file", path, ok = false),
                         )
                     }
@@ -465,7 +465,7 @@ object AndroidTools {
                 if (access == Access.FULL && (workspaceUri.isNullOrBlank() || path.trim().startsWith("/") || path.trim().startsWith("~"))) {
                     if (!DeviceStorage.hasAllFilesAccess(context)) {
                         return@withContext ToolOutcome(
-                            "All files access is not enabled yet. Allow 'All files access' for HySails in Android Settings.",
+                            "All files access is not enabled yet. Allow 'All files access' for Sunless in Android Settings.",
                             Act.Tool("rename_file", path, ok = false),
                         )
                     }
@@ -502,7 +502,7 @@ object AndroidTools {
                 if (access == Access.FULL && (workspaceUri.isNullOrBlank() || path.trim().startsWith("/") || path.trim().startsWith("~"))) {
                     if (!DeviceStorage.hasAllFilesAccess(context)) {
                         return@withContext ToolOutcome(
-                            "All files access is not enabled yet. Allow 'All files access' for HySails in Android Settings.",
+                            "All files access is not enabled yet. Allow 'All files access' for Sunless in Android Settings.",
                             Act.Tool("delete_file", path, ok = false),
                         )
                     }

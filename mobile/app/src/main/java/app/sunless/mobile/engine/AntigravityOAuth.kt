@@ -80,7 +80,7 @@ sealed interface AntigravityAuthUiState {
     data class WaitingForBrowser(
         val authUrl: String,
         val redirectUri: String,
-        val detail: String = "Finish Google sign-in in the browser, then come back to Singularity.",
+        val detail: String = "Finish Google sign-in in the browser, then come back to Sunless.",
     ) : AntigravityAuthUiState
     data object Exchanging : AntigravityAuthUiState
     data class Failed(val message: String) : AntigravityAuthUiState
@@ -246,7 +246,7 @@ object AntigravityOAuth {
                     }
                     val parsed = parseCallbackQuery("http://localhost$path", expectedState = session.state)
                     val html = if (parsed.isSuccess) {
-                        "<html><body style='font-family:system-ui;padding:32px;background:#111;color:#f3f1ea'><h2>Signed in to HySails</h2><p>You can close this tab and return to HySails.</p></body></html>"
+                        "<html><body style='font-family:system-ui;padding:32px;background:#111;color:#f3f1ea'><h2>Signed in to Sunless</h2><p>You can close this tab and return to Sunless.</p></body></html>"
                     } else {
                         "<html><body style='font-family:system-ui;padding:32px;background:#111;color:#ff8a80'><h2>Sign-in issue</h2><p>${parsed.exceptionOrNull()?.message ?: "Error"}</p></body></html>"
                     }

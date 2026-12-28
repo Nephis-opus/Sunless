@@ -190,7 +190,7 @@ object LocalGatewayServer {
                 method == "GET" && (path == "/" || path == "/health") -> {
                     val body = buildJsonObject {
                         put("ok", true)
-                        put("app", "Singularity")
+                        put("app", "Sunless")
                         put("port", _state.value.port)
                     }.toString()
                     writeResponse(output, 200, "application/json", body)

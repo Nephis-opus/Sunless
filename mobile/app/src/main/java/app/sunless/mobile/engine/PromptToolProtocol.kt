@@ -91,7 +91,7 @@ object PromptToolProtocol {
         if (tools.isEmpty()) return ""
         val names = tools.mapNotNull { it["name"]?.jsonPrimitive?.contentOrNull }.joinToString(", ")
         return buildString {
-            append("[HySails Environment")
+            append("[Sunless Environment")
             if (hasWorkspace) {
                 append(" · Workspace attached: ${workspaceLabel ?: "Project folder"}")
             }

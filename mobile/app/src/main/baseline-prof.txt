@@ -1,2 +1,2 @@
-HSPLapp/hysails/mobile/**;->**(**)**
-Lapp/hysails/mobile/**;
+HSPLapp/sunless/mobile/**;->**(**)**
+Lapp/sunless/mobile/**;

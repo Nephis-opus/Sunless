@@ -98,7 +98,7 @@ import app.sunless.mobile.data.Ledger
 import app.sunless.mobile.data.RoomMeta
 import app.sunless.mobile.engine.RoomRuntime
 import app.sunless.mobile.ui.components.H
-import app.sunless.mobile.ui.components.HySailsLogo
+import app.sunless.mobile.ui.components.SunlessLogo
 import app.sunless.mobile.ui.components.LoaderSpin
 import app.sunless.mobile.ui.components.LocalCalm
 import app.sunless.mobile.ui.components.LocalHaptics
@@ -624,9 +624,9 @@ fun SidebarPanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                HySailsLogo(size = 19.dp, tint = ink)
+                SunlessLogo(size = 19.dp, tint = ink)
                 Text(
-                    text = "Singularity",
+                    text = "Sunless",
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = ink,

@@ -62,7 +62,7 @@ import app.sunless.mobile.data.CatalogDefaults
 import app.sunless.mobile.data.RoomMeta
 import app.sunless.mobile.ui.components.BrandMark
 import app.sunless.mobile.ui.components.H
-import app.sunless.mobile.ui.components.HySailsLogo
+import app.sunless.mobile.ui.components.SunlessLogo
 import app.sunless.mobile.ui.components.LocalCalm
 import app.sunless.mobile.ui.components.LocalHaptics
 import app.sunless.mobile.ui.components.LocalS
@@ -125,10 +125,10 @@ fun HomeScreen() {
                                 .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center,
                         ) {
-                            HySailsLogo(size = 26.dp, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                            SunlessLogo(size = 26.dp, tint = MaterialTheme.colorScheme.onPrimaryContainer)
                         }
                         Column {
-                            Text("HySails", style = MaterialTheme.typography.headlineSmallEmphasized)
+                            Text("Sunless", style = MaterialTheme.typography.headlineSmallEmphasized)
                             Text(
                                 text = if (settings.demoMode) "${readyIds.size} crew ready · Demo active"
                                 else "${readyIds.size} agents connected",

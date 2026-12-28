@@ -35,7 +35,7 @@ object ContextBuilder {
         val habits = CatalogDefaults.habits.filter { it.id in habitIds }.map { "- ${it.rule}" }
 
         return buildList {
-            add("You are ${me.short}, collaborating inside a HySails mobile room with the user and other AI agents.")
+            add("You are ${me.short}, collaborating inside a Sunless mobile room with the user and other AI agents.")
             val workspaceDesc = meta.workspaceLabel ?: if (meta.access == Access.FULL) "Phone storage (/storage/emulated/0)" else "In-app only (no folder attached)"
             add("Room: ${meta.name}. Workspace: $workspaceDesc. Access: $accessLine")
             if (mates.isNotEmpty()) {

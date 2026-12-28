@@ -259,7 +259,7 @@ fun CookieStackerScreen(
                     well = well,
                     line = line,
                     enabled = totalStackedExportable > 0,
-                    onClick = { exportLauncher.launch("singularity-credentials.json") },
+                    onClick = { exportLauncher.launch("sunless-credentials.json") },
                 )
             }
         }

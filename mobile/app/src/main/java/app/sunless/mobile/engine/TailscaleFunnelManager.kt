@@ -293,7 +293,7 @@ object TailscaleFunnelManager {
         }.toString()
     }.getOrDefault("{}")
 
-    fun start(context: Context, port: Int, hostname: String = "singularity-phone") {
+    fun start(context: Context, port: Int, hostname: String = "sunless-phone") {
         val cleanPort = port.coerceIn(1024, 65535)
         val bin = binaryFile(context)
         if (!bin.exists()) {
