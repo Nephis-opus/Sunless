@@ -29,6 +29,7 @@ credentials_export*.json
 !desktop/src/assets/*.png
 !.github/assets/*.png
 *.jpg
+!mobile/app/src/main/res/drawable/maker_avatar.jpg
 !desktop/src/assets/*.jpg
 
 # Media & test files

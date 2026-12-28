@@ -126,7 +126,6 @@ import app.sunless.mobile.ui.screens.chat.AttachToolsSheet
 import app.sunless.mobile.ui.screens.chat.ComposerBar
 import app.sunless.mobile.ui.screens.chat.CrewSheet
 import app.sunless.mobile.ui.screens.chat.HeroDialogues
-import app.sunless.mobile.ui.screens.chat.KoiPondCanvas
 import app.sunless.mobile.ui.screens.chat.ThinkSheet
 import app.sunless.mobile.ui.screens.chat.WorkspaceFolderChip
 import app.sunless.mobile.ui.screens.chat.cleanLiveStreamingText
@@ -998,13 +997,13 @@ private fun EmptyHeroCanvas(
     }
     val headline = HeroDialogues.LINES[heroIdx.coerceIn(0, HeroDialogues.LINES.lastIndex)]
 
-    Box(modifier = modifier) {
-        KoiPondCanvas(
-            isDark = isDark,
-            calm = calm,
-            onTapBackground = onDismissFocus,
-            modifier = Modifier.fillMaxSize(),
-        )
+    Box(
+        modifier = modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = onDismissFocus,
+        ),
+    ) {
 
         // Top-left folder dropdown matching PC NewRoom.tsx
         WorkspaceFolderChip(

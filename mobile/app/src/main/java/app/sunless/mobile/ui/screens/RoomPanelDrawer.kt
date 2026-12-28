@@ -234,30 +234,6 @@ fun RoomPanelDrawer(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            // 1. Workspace worktree file explorer at the very top
-            WorkspaceTreeSection(
-                roomId = room.id,
-                treeUri = effectiveTreeUri,
-                workspaceLabel = effectiveTreeLabel,
-                visible = visible,
-                refreshSignal = treeRefreshSignal,
-                onPickFolder = { treeLauncher.launch(null) },
-                onOpenFile = { entry -> openedFile = entry },
-                onRenameEntrySync = { oldPath, renamed ->
-                    openedFile = openedFile?.let { cur ->
-                        val nextRel = WorkspaceExplorer.replacePathPrefix(cur.relativePath, oldPath, renamed.relativePath)
-                        if (nextRel != cur.relativePath) {
-                            cur.copy(
-                                name = if (cur.relativePath == oldPath) renamed.name else cur.name,
-                                relativePath = nextRel,
-                            )
-                        } else cur
-                    }
-                },
-                onToast = onToast,
-            )
-
-            HorizontalDivider(color = line, thickness = 1.dp)
 
             // 2. Living ASCII Field
             RoomAsciiField(
@@ -731,22 +707,6 @@ fun RoomPanelDrawer(
                 }
             }
         }
-    }
-
-    val currentUri = effectiveTreeUri
-    val currentFile = openedFile
-    if (currentUri != null && currentFile != null) {
-        WorkspaceFileSheet(
-            treeUri = currentUri,
-            entry = currentFile,
-            onDismiss = { openedFile = null },
-            onSaved = { treeRefreshSignal += 1 },
-            onEntryRenamed = { updated ->
-                openedFile = updated
-                treeRefreshSignal += 1
-            },
-            onToast = onToast,
-        )
     }
 }
 
