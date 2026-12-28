@@ -1177,7 +1177,8 @@ private fun CodexAccountRow(
     onUse: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    val cooling = (acc.cooldownUntil ?: 0L) > nowMs
+    val drainedWindow = acc.windows.firstOrNull { it.pct == 0 && (it.resetAtMs ?: 0L) > nowMs }
+    val cooling = drainedWindow != null
     val badgeText = when {
         !acc.ready -> "Issue"
         cooling -> "Cooldown"
@@ -1190,10 +1191,8 @@ private fun CodexAccountRow(
         else -> ink
     }
     val emailLabel = acc.bundle.email.ifBlank { acc.bundle.accountId.ifBlank { "ChatGPT account" } }
-    val cooldownNote = if (cooling) {
-        "Cooldown · ${OAuthPools.formatWaitDuration((acc.cooldownUntil ?: nowMs) - nowMs)}"
-    } else {
-        null
+    val cooldownNote = drainedWindow?.resetAtMs?.let { resetAt ->
+        "Cooldown · ${OAuthPools.formatWaitDuration(resetAt - nowMs)}"
     }
 
     Column(
@@ -1229,7 +1228,7 @@ private fun CodexAccountRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    acc.tier?.takeIf { it.isNotBlank() }?.let { tier ->
+                    acc.planType.takeIf { it.isNotBlank() }?.let { tier ->
                         TagPill(tier, dim, well, line)
                     }
                     TagPill(badgeText, badgeColor, well, line)
@@ -1248,13 +1247,6 @@ private fun CodexAccountRow(
                             )
                         }
                     }
-                } else if (!acc.quotaDetail.isNullOrBlank()) {
-                    Text(
-                        text = acc.quotaDetail,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = dim,
-                    )
                 }
 
                 if (cooldownNote != null) {
