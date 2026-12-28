@@ -1,10 +1,57 @@
 [
   {
+    "id": "devlog-living-koi-pond",
+    "date": "2026-12-28",
+    "tag": "devlog",
+    "title": "Coming next: Living Koi Pond",
+    "body": "Someone in Discord suggested the koi should shrink and thin out if you stop feeding them — so that's coming in the next build as an optional toggle in Settings → Appearance (off by default).\n\nReal-time hunger & growth, persistent pond state, per-fish personalities (greedy, lazy, shy, bold), cursor curiosity, right-click food arcs, double-click splashes, lily pads, and weather modes (Auto, Calm, Rain ripples, and drifting Petals)."
+  },
+  {
+    "id": "v0-1-6-update",
+    "date": "2026-12-28",
+    "tag": "update",
+    "version": "0.1.6",
+    "title": "Orbit Exclusive Covers, Datacat Archive & Room Activity Hub",
+    "body": "Big Orbit & multiplayer drop.\n\n• Orbit Exclusive Covers (verified creators only) — custom static or animated WebP/PNG/JPEG/GIF covers up to 6 MB without touching JanitorAI. Flip any card on hover or toggle globally in Orbit → Settings.\n• New Create/Edit Character avatar dock: compact Strip Maker & WebP Converter squircles plus a sliding Janitor | Orbit toggle.\n• Datacat Archive tab in Orbit Discover — search & pull archived bots under isolated datacat: IDs using Discover's real card grid and detail view.\n• My Chats horizontal strip at the top of Discover (loads 8, auto-loads up to 16 on scroll).\n• Room chats auto-open with live peer activity events and click-to-jump buttons.\n• Bundled cloudflared directly in installers so users no longer get prompted to install it separately.\n• Fixed Orbit Settings vertical scrolling and re-added the Discord status toggle (on by default)."
+  },
+  {
+    "id": "v0-1-5-update",
+    "date": "2026-12-28",
+    "tag": "update",
+    "version": "0.1.5",
+    "title": "Collaborator Room Chat, Live Owner Jumps & Unboxed Settings",
+    "body": "Full Discord-style Room chats and cleaner Settings.\n\n• Floating, draggable, 8-way resizable Room chats window accessible from the sidebar across every section.\n• Real profile pictures, replies with curved spines, hover reaction bar, searchable emoji picker, reaction tooltips, :shortcode: autocomplete, jumbo emoji-only messages, typing indicators, pinned threads, and persistent local + E2EE relay history.\n• Live owner page presence pill with one-click jump to follow the host.\n• Redesigned Settings to match Orbit's unboxed editorial layout and fixed sidebar state when opening Settings."
+  },
+  {
+    "id": "v0-1-4-update",
+    "date": "2026-12-28",
+    "tag": "update",
+    "version": "0.1.4",
+    "title": "RP Studio Proxy Controls, Presets & ASCII Thinking Trace",
+    "body": "More control inside RP Studio.\n\n• Expanded sampling & proxy sliders with persistent multi-preset saving.\n• Redesigned thinking trace with ASCII framing, bottom gradient fade, and capped scroll height.\n• General Orbit cleanup and README refresh with real screenshots."
+  },
+  {
+    "id": "v0-1-3-update",
+    "date": "2026-12-28",
+    "tag": "update",
+    "version": "0.1.3",
+    "title": "Smoother Collab Sync, Discord RPC & Interactive App Tour",
+    "body": "Polish and multiplayer reliability.\n\n• Smoother shared editing sync with publish/update notifications so collaborators immediately see when a bot goes live.\n• Restored and stabilized Discord Rich Presence sharing.\n• Added an interactive animated walkthrough tour covering rooms, cookies, Access, Orbit, Creator Hub, and LoreGate.\n• Matched top headers across Sunless, Orbit, and Discover for seamless switching."
+  },
+  {
+    "id": "v0-1-2-update",
+    "date": "2026-12-28",
+    "tag": "update",
+    "version": "0.1.2",
+    "title": "Public Sunless Repo & Automated Releases",
+    "body": "Moved Sunless to a single public repository with automated GitHub Actions builds.\n\n• One installer per platform: Linux AppImage & deb, macOS arm64 dmg, and Windows x64 exe.\n• Live E2EE multiplayer collaboration relay, Bio Studio updates, HTML bio export/copy, and Orbit card fixes."
+  },
+  {
     "id": "v0-1-0-launch",
     "date": "2026-12-25",
     "tag": "update",
     "version": "0.1.0",
     "title": "Sunless initial build",
-    "body": "First clean Sunless build getting ready for public release.\n\nIncludes Kimi & Codex rooms, the local OpenAI-compatible gateway, Orbit (Discover, Chats, Following, Library, Personas), Creator Hub (My Characters, Scripts & Lorebooks, Bio Studio, Loregate Anime & Wiki), auto-updates via GitHub Releases, and a proper Profile section in Settings.\n\nFuture dev logs and update notes will show up right here — live from GitHub once the repo is public."
+    "body": "First clean Sunless build getting ready for public release.\n\nIncludes Kimi & Codex rooms, the local OpenAI-compatible gateway, Orbit (Discover, Chats, Following, Library, Personas), Creator Hub (My Characters, Scripts & Lorebooks, Bio Studio, Loregate Anime & Wiki), auto-updates via GitHub Releases, and a proper Profile section in Settings."
   }
 ]
