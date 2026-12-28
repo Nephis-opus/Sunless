@@ -5,14 +5,73 @@ export type CollabRole = 'owner' | 'guest'
 
 export type CollabConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error' | 'closed'
 
+export type CollabLocation = {
+  space: 'sunless' | 'orbit' | 'creator'
+  tab: string
+  sub?: string
+  label: string
+  targetId?: string
+  at: number
+}
+
 export type CollabPeer = {
   id: string
   name: string
   avatar: string
   role: CollabRole
   editingField: string
+  location?: CollabLocation
   lastSeen: number
 }
+
+export type CollabChatReaction = {
+  emoji: string
+  userIds: string[]
+}
+
+export type CollabChatReplyRef = {
+  id: string
+  senderId: string
+  senderName: string
+  senderAvatar: string
+  text: string
+}
+
+export type CollabChatMessage = {
+  id: string
+  roomKey: string
+  senderId: string
+  senderName: string
+  senderAvatar: string
+  senderRole: CollabRole
+  text: string
+  replyTo?: CollabChatReplyRef
+  reactions: CollabChatReaction[]
+  at: number
+  deleted?: boolean
+}
+
+export type CollabChatThreadSummary = {
+  roomKey: string
+  title: string
+  kind: CollabKind | null
+  code: string
+  pinned?: boolean
+  memberCount?: number
+  memberAvatars?: string[]
+  lastMessageAt: number
+  lastMessageText: string
+  lastSenderName: string
+  messageCount: number
+  updatedAt: number
+}
+
+export type CollabChatEvent =
+  | { type: 'message'; roomKey: string; message: CollabChatMessage; isRemote: boolean; thread: CollabChatThreadSummary }
+  | { type: 'reaction'; roomKey: string; messageId: string; reactions: CollabChatReaction[] }
+  | { type: 'delete'; roomKey: string; messageId: string }
+  | { type: 'history'; roomKey: string; messages: CollabChatMessage[]; thread: CollabChatThreadSummary }
+  | { type: 'typing'; roomKey: string; peerId: string; name: string; typing: boolean }
 
 export type CollabSafetySnapshot = {
   id: string
@@ -30,10 +89,13 @@ export type CollabSessionState = {
   targetName: string
   role: CollabRole | null
   code: string
+  roomKey: string
   link: string
   relayUrl: string
   relayConfigured: boolean
   selfId: string
+  selfName: string
+  selfAvatar: string
   peers: CollabPeer[]
   snapshot: CollabSafetySnapshot | null
   error: string
@@ -99,10 +161,15 @@ export type CollabRoomEvent = {
 
 export type CollabInnerMessage =
   | { t: 'hello'; peer: CollabPeer; kind: CollabKind; targetId: string; targetName: string }
-  | { t: 'presence'; peerId: string; name: string; avatar: string; role: CollabRole; editingField: string; at: number }
+  | { t: 'presence'; peerId: string; name: string; avatar: string; role: CollabRole; editingField: string; location?: CollabLocation; at: number }
   | { t: 'snapshot'; kind: CollabKind; targetId: string; targetName: string; role: CollabRole; payload: CollabPatchMessage; at: number }
   | { t: 'patch'; role: CollabRole; payload: CollabPatchMessage; at: number }
   | { t: 'event'; event: 'published' | 'updated'; kind: CollabKind; targetName: string; botId?: string; by: string; at: number }
+  | { t: 'chat_msg'; message: CollabChatMessage; roomTitle?: string; at: number }
+  | { t: 'chat_react'; messageId: string; emoji: string; userId: string; add: boolean; at: number }
+  | { t: 'chat_delete'; messageId: string; userId: string; at: number }
+  | { t: 'chat_typing'; peerId: string; name: string; typing: boolean; at: number }
+  | { t: 'chat_history'; messages: CollabChatMessage[]; roomTitle?: string; at: number }
   | { t: 'leave'; peerId: string; at: number }
   | { t: 'close'; reason: string; at: number }
 
@@ -417,6 +484,89 @@ export function enforceScriptOwnerLocks(
   }
 }
 
+export function sanitizeCollabLocation(raw: unknown): CollabLocation | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const o = raw as Record<string, unknown>
+  const space = o.space === 'orbit' ? 'orbit' : o.space === 'creator' ? 'creator' : o.space === 'sunless' ? 'sunless' : null
+  if (!space) return undefined
+  const tab = sanitizeString(o.tab, 48).trim()
+  const label = sanitizeString(o.label, 80).trim()
+  if (!tab || !label) return undefined
+  const sub = sanitizeString(o.sub, 48).trim() || undefined
+  const targetId = sanitizeString(o.targetId, 120).trim() || undefined
+  const at = typeof o.at === 'number' && Number.isFinite(o.at) ? o.at : Date.now()
+  return { space, tab, ...(sub ? { sub } : {}), label, ...(targetId ? { targetId } : {}), at }
+}
+
+function sanitizeChatAvatar(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim() : ''
+  if (!s) return ''
+  if (s.startsWith('https://') || s.startsWith('http://')) return s.slice(0, 1000)
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s) && s.length <= 350_000) return s
+  return ''
+}
+
+export function sanitizeChatEmoji(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim() : ''
+  if (!s || s.length > 24) return ''
+  return s
+}
+
+export function sanitizeChatReactions(raw: unknown): CollabChatReaction[] {
+  if (!Array.isArray(raw)) return []
+  const out: CollabChatReaction[] = []
+  for (const item of raw.slice(0, 32)) {
+    if (!item || typeof item !== 'object') continue
+    const o = item as Record<string, unknown>
+    const emoji = sanitizeChatEmoji(o.emoji)
+    if (!emoji) continue
+    const userIds = Array.isArray(o.userIds)
+      ? Array.from(new Set(o.userIds.map((u) => sanitizeString(u, 64)).filter(Boolean))).slice(0, 50)
+      : []
+    if (userIds.length > 0) out.push({ emoji, userIds })
+  }
+  return out
+}
+
+export function sanitizeChatMessage(raw: unknown, fallbackRoomKey: string): CollabChatMessage | null {
+  if (!raw || typeof raw !== 'object') return null
+  const o = raw as Record<string, unknown>
+  const id = sanitizeString(o.id, 80).trim()
+  const senderId = sanitizeString(o.senderId, 80).trim()
+  if (!id || !senderId) return null
+  const roomKey = sanitizeString(o.roomKey, 80).trim() || fallbackRoomKey
+  const deleted = Boolean(o.deleted)
+  const text = deleted ? '' : sanitizeString(o.text, 4000)
+  if (!deleted && !text.trim()) return null
+  let replyTo: CollabChatReplyRef | undefined
+  if (o.replyTo && typeof o.replyTo === 'object') {
+    const r = o.replyTo as Record<string, unknown>
+    const rid = sanitizeString(r.id, 80).trim()
+    if (rid) {
+      replyTo = {
+        id: rid,
+        senderId: sanitizeString(r.senderId, 80).trim(),
+        senderName: sanitizeString(r.senderName, 48).trim() || 'Friend',
+        senderAvatar: sanitizeChatAvatar(r.senderAvatar),
+        text: sanitizeString(r.text, 240),
+      }
+    }
+  }
+  return {
+    id,
+    roomKey,
+    senderId,
+    senderName: sanitizeString(o.senderName, 48).trim() || 'Friend',
+    senderAvatar: sanitizeChatAvatar(o.senderAvatar),
+    senderRole: o.senderRole === 'owner' ? 'owner' : 'guest',
+    text,
+    ...(replyTo ? { replyTo } : {}),
+    reactions: sanitizeChatReactions(o.reactions),
+    at: typeof o.at === 'number' && Number.isFinite(o.at) ? o.at : Date.now(),
+    ...(deleted ? { deleted: true } : {}),
+  }
+}
+
 export function emptyCollabState(relayUrl = '', discordConnected = false): CollabSessionState {
   const cleanRelay = normalizeRelayUrl(relayUrl || DEFAULT_COLLAB_RELAY_URL)
   return {
@@ -427,10 +577,13 @@ export function emptyCollabState(relayUrl = '', discordConnected = false): Colla
     targetName: '',
     role: null,
     code: '',
+    roomKey: '',
     link: '',
     relayUrl: cleanRelay,
     relayConfigured: Boolean(cleanRelay),
     selfId: '',
+    selfName: 'You',
+    selfAvatar: '',
     peers: [],
     snapshot: null,
     error: '',

@@ -860,6 +860,38 @@ function wire() {
     collabManager?.setEditingField(String(field ?? ''))
     return true
   })
+  h('collab:location', (loc: unknown) => {
+    collabManager?.setLocation(loc)
+    return true
+  })
+  h('collab:chat:threads', () => collabManager?.listChatThreads() ?? [])
+  h('collab:chat:messages', (roomKey?: string) => collabManager?.getChatMessages(typeof roomKey === 'string' ? roomKey : undefined) ?? [])
+  h('collab:chat:send', (input: { text: string; replyToId?: string; roomKey?: string }) =>
+    collabManager?.sendChatMessage({
+      text: String(input?.text ?? ''),
+      replyToId: typeof input?.replyToId === 'string' ? input.replyToId : undefined,
+      roomKey: typeof input?.roomKey === 'string' ? input.roomKey : undefined,
+    }) ?? { ok: false, error: 'Sharing is not ready yet.' },
+  )
+  h('collab:chat:react', (input: { messageId: string; emoji: string; roomKey?: string }) =>
+    collabManager?.toggleChatReaction({
+      messageId: String(input?.messageId ?? ''),
+      emoji: String(input?.emoji ?? ''),
+      roomKey: typeof input?.roomKey === 'string' ? input.roomKey : undefined,
+    }) ?? { ok: false },
+  )
+  h('collab:chat:delete', (input: { messageId: string; roomKey?: string }) =>
+    collabManager?.deleteChatMessage({
+      messageId: String(input?.messageId ?? ''),
+      roomKey: typeof input?.roomKey === 'string' ? input.roomKey : undefined,
+    }) ?? { ok: false },
+  )
+  h('collab:chat:typing', (typing: boolean) => {
+    collabManager?.sendTyping(Boolean(typing))
+    return true
+  })
+  h('collab:chat:deleteThread', (roomKey: string) => collabManager?.deleteChatThread(String(roomKey ?? '')) ?? false)
+  h('collab:chat:pinThread', (roomKey: string) => collabManager?.togglePinChatThread(String(roomKey ?? '')) ?? null)
   h('collab:pushCharacter', (draft: OrbitCharacterDraft, fields?: string[]) => {
     collabManager?.pushCharacterPatch(draft, Array.isArray(fields) ? fields.map(String) : undefined)
     return true
@@ -3091,6 +3123,7 @@ app.whenReady().then(async () => {
     onState: (s) => emit('collab', s),
     onRemoteJoinedTarget: (info) => emit('collab:open', info),
     onRoomEvent: (evt) => emit('collab:event', evt),
+    onChatEvent: (evt) => emit('collab:chat', evt),
     discord: discordPresence,
   })
   discordPresence.configure({

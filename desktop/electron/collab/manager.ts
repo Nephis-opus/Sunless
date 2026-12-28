@@ -14,11 +14,18 @@ import {
   makeInviteLink,
   normalizeRelayUrl,
   parseInviteCode,
+  sanitizeChatEmoji,
+  sanitizeChatMessage,
+  sanitizeCollabLocation,
   sanitizeSharedCharacterDraft,
   sanitizeSharedScript,
   sanitizeSharedWatchState,
+  type CollabChatEvent,
+  type CollabChatMessage,
+  type CollabChatThreadSummary,
   type CollabInnerMessage,
   type CollabKind,
+  type CollabLocation,
   type CollabPatchMessage,
   type CollabPeer,
   type CollabRole,
@@ -30,6 +37,7 @@ import {
   type CollabWireEnvelope,
 } from '../../shared/collab'
 import type { OrbitCharacterDraft } from '../../shared/orbit'
+import { CollabChatStore } from './chatStore'
 import { deriveRoomCredentials, openPayload, sealPayload } from './crypto'
 import type { DiscordPresence } from './discord'
 
@@ -50,6 +58,7 @@ type CollabManagerCallbacks = {
   onState: (state: CollabSessionState) => void
   onRemoteJoinedTarget: (info: { kind: CollabKind; targetId: string; targetName: string }) => void
   onRoomEvent?: (evt: CollabRoomEvent) => void
+  onChatEvent?: (evt: CollabChatEvent) => void
   discord?: DiscordPresence
 }
 
@@ -91,13 +100,15 @@ const MAX_RECONNECT_DELAY_MS = 15_000
 
 export class CollabManager {
   private snapshotFile: string
+  private chatStore: CollabChatStore
   private cb: CollabManagerCallbacks
   private state: CollabSessionState
-  private selfId = randomUUID()
+  private selfId: string
   private ws: WebSocket | null = null
   private roomId = ''
   private roomKey: Buffer | null = null
   private editingField = ''
+  private selfLocation: CollabLocation | undefined = undefined
   private reconnectTimer: NodeJS.Timeout | null = null
   private heartbeatTimer: NodeJS.Timeout | null = null
   private pruneTimer: NodeJS.Timeout | null = null
@@ -110,19 +121,29 @@ export class CollabManager {
 
   constructor(dataDir: string, cb: CollabManagerCallbacks) {
     this.snapshotFile = join(dataDir, 'orbit', 'collab-snapshots.json')
+    this.chatStore = new CollabChatStore(dataDir)
+    this.selfId = this.chatStore.getSelfId()
     this.cb = cb
+    const prof = cb.getProfile()
     this.state = {
       ...emptyCollabState(cb.getRelayUrl() || DEFAULT_COLLAB_RELAY_URL, false),
       selfId: this.selfId,
+      selfName: prof.name || 'You',
+      selfAvatar: prof.avatar || '',
     }
   }
 
   getState(): CollabSessionState {
     const relayUrl = normalizeRelayUrl(this.cb.getRelayUrl() || DEFAULT_COLLAB_RELAY_URL)
+    const prof = this.cb.getProfile()
     return {
       ...this.state,
       relayUrl,
       relayConfigured: Boolean(relayUrl),
+      roomKey: this.roomId,
+      selfId: this.selfId,
+      selfName: prof.name || 'You',
+      selfAvatar: prof.avatar || '',
       discordConnected: this.discordConnected,
       peers: [...this.state.peers],
     }
@@ -143,12 +164,16 @@ export class CollabManager {
 
   private emitState() {
     const relayUrl = normalizeRelayUrl(this.cb.getRelayUrl() || DEFAULT_COLLAB_RELAY_URL)
+    const prof = this.cb.getProfile()
     this.state = {
       ...this.state,
       relayUrl,
       relayConfigured: Boolean(relayUrl),
+      roomKey: this.roomId,
       discordConnected: this.discordConnected,
       selfId: this.selfId,
+      selfName: prof.name || 'You',
+      selfAvatar: prof.avatar || '',
       updatedAt: Date.now(),
     }
     this.cb.onState(this.getState())
@@ -274,6 +299,8 @@ export class CollabManager {
       this.lastAppliedScript = null
     }
 
+    const prof = this.cb.getProfile()
+    this.chatStore.ensureThread(roomId, input.targetName || 'Shared room', input.kind, code)
     this.state = {
       active: true,
       status: 'connecting',
@@ -282,10 +309,13 @@ export class CollabManager {
       targetName: input.targetName || (input.kind === 'script' ? 'Lorebook' : input.kind === 'watch' ? 'Watch party' : 'Character'),
       role: 'owner',
       code,
+      roomKey: roomId,
       link: makeInviteLink(code),
       relayUrl,
       relayConfigured: true,
       selfId: this.selfId,
+      selfName: prof.name || 'You',
+      selfAvatar: prof.avatar || '',
       peers: [],
       snapshot: snap,
       error: '',
@@ -321,6 +351,8 @@ export class CollabManager {
     this.lastAppliedChar = null
     this.lastAppliedScript = null
 
+    const prof = this.cb.getProfile()
+    this.chatStore.ensureThread(roomId, 'Joining…', null, code)
     this.state = {
       active: true,
       status: 'connecting',
@@ -329,10 +361,13 @@ export class CollabManager {
       targetName: 'Joining…',
       role: 'guest',
       code,
+      roomKey: roomId,
       link: makeInviteLink(code),
       relayUrl,
       relayConfigured: true,
       selfId: this.selfId,
+      selfName: prof.name || 'You',
+      selfAvatar: prof.avatar || '',
       peers: [],
       snapshot: null,
       error: '',
@@ -397,10 +432,7 @@ export class CollabManager {
     return { ok: false, error: 'Safety copy is empty.', state: this.getState() }
   }
 
-  setEditingField(field: string) {
-    const next = String(field || '').slice(0, 60)
-    if (next === this.editingField) return
-    this.editingField = next
+  private sendPresence() {
     if (!this.state.active || !this.roomKey || !this.ws || this.ws.readyState !== WebSocket.OPEN) return
     const prof = this.cb.getProfile()
     this.sendEncrypted('presence', {
@@ -410,6 +442,159 @@ export class CollabManager {
       avatar: prof.avatar,
       role: this.state.role || 'guest',
       editingField: this.editingField,
+      ...(this.selfLocation ? { location: this.selfLocation } : {}),
+      at: Date.now(),
+    })
+  }
+
+  setEditingField(field: string) {
+    const next = String(field || '').slice(0, 60)
+    if (next === this.editingField) return
+    this.editingField = next
+    this.sendPresence()
+  }
+
+  setLocation(raw: unknown) {
+    const loc = sanitizeCollabLocation(raw)
+    if (!loc) return
+    const prev = this.selfLocation
+    if (prev && prev.space === loc.space && prev.tab === loc.tab && prev.sub === loc.sub && prev.label === loc.label && prev.targetId === loc.targetId) {
+      return
+    }
+    this.selfLocation = loc
+    this.sendPresence()
+  }
+
+  // ---- Persistent Collaborator Chat ----
+
+  listChatThreads(): CollabChatThreadSummary[] {
+    return this.chatStore.listThreads()
+  }
+
+  getChatMessages(roomKey?: string): CollabChatMessage[] {
+    const key = (roomKey || this.roomId || '').trim()
+    if (!key) return []
+    return this.chatStore.getMessages(key)
+  }
+
+  deleteChatThread(roomKey: string): boolean {
+    return this.chatStore.deleteThread(String(roomKey || '').trim())
+  }
+
+  togglePinChatThread(roomKey: string): CollabChatThreadSummary | null {
+    return this.chatStore.togglePinThread(String(roomKey || '').trim())
+  }
+
+  sendChatMessage(input: { text: string; replyToId?: string; roomKey?: string }): { ok: boolean; error?: string; message?: CollabChatMessage; thread?: CollabChatThreadSummary } {
+    const targetRoom = (input.roomKey || this.roomId || '').trim()
+    if (!targetRoom) return { ok: false, error: 'Join or start a room to chat.' }
+    const text = String(input.text || '').trim().slice(0, 4000)
+    if (!text) return { ok: false, error: 'Message cannot be empty.' }
+    const prof = this.cb.getProfile()
+    let replyTo: CollabChatMessage['replyTo'] | undefined
+    if (input.replyToId) {
+      const ref = this.chatStore.getMessage(targetRoom, input.replyToId)
+      if (ref && !ref.deleted) {
+        replyTo = {
+          id: ref.id,
+          senderId: ref.senderId,
+          senderName: ref.senderName,
+          senderAvatar: ref.senderAvatar,
+          text: ref.text.replace(/\s+/g, ' ').trim().slice(0, 180),
+        }
+      }
+    }
+    const isLiveRoom = Boolean(this.state.active && this.roomId === targetRoom && this.roomKey)
+    const msg: CollabChatMessage = {
+      id: randomUUID(),
+      roomKey: targetRoom,
+      senderId: this.selfId,
+      senderName: (prof.name || 'You').slice(0, 48),
+      senderAvatar: prof.avatar || '',
+      senderRole: isLiveRoom ? (this.state.role || 'guest') : 'guest',
+      text,
+      ...(replyTo ? { replyTo } : {}),
+      reactions: [],
+      at: Date.now(),
+    }
+    const saved = this.chatStore.upsertMessage(targetRoom, msg, {
+      title: isLiveRoom ? this.state.targetName : undefined,
+      kind: isLiveRoom ? this.state.kind : undefined,
+      code: isLiveRoom ? this.state.code : undefined,
+    })
+    if (!saved) return { ok: false, error: 'Could not save message.' }
+    if (isLiveRoom) {
+      this.sendEncrypted('chat', {
+        t: 'chat_msg',
+        message: saved.message,
+        roomTitle: this.state.targetName,
+        at: saved.message.at,
+      })
+    }
+    this.cb.onChatEvent?.({
+      type: 'message',
+      roomKey: targetRoom,
+      message: saved.message,
+      isRemote: false,
+      thread: saved.thread,
+    })
+    return { ok: true, message: saved.message, thread: saved.thread }
+  }
+
+  toggleChatReaction(input: { messageId: string; emoji: string; roomKey?: string }): { ok: boolean } {
+    const targetRoom = (input.roomKey || this.roomId || '').trim()
+    const emoji = sanitizeChatEmoji(input.emoji)
+    if (!targetRoom || !input.messageId || !emoji) return { ok: false }
+    const res = this.chatStore.applyReaction(targetRoom, input.messageId, emoji, this.selfId)
+    if (!res) return { ok: false }
+    if (this.state.active && this.roomId === targetRoom && this.roomKey) {
+      this.sendEncrypted('chat', {
+        t: 'chat_react',
+        messageId: input.messageId,
+        emoji,
+        userId: this.selfId,
+        add: res.added,
+        at: Date.now(),
+      })
+    }
+    this.cb.onChatEvent?.({
+      type: 'reaction',
+      roomKey: targetRoom,
+      messageId: input.messageId,
+      reactions: res.reactions,
+    })
+    return { ok: true }
+  }
+
+  deleteChatMessage(input: { messageId: string; roomKey?: string }): { ok: boolean } {
+    const targetRoom = (input.roomKey || this.roomId || '').trim()
+    if (!targetRoom || !input.messageId) return { ok: false }
+    const ok = this.chatStore.markDeleted(targetRoom, input.messageId, this.selfId)
+    if (!ok) return { ok: false }
+    if (this.state.active && this.roomId === targetRoom && this.roomKey) {
+      this.sendEncrypted('chat', {
+        t: 'chat_delete',
+        messageId: input.messageId,
+        userId: this.selfId,
+        at: Date.now(),
+      })
+    }
+    this.cb.onChatEvent?.({
+      type: 'delete',
+      roomKey: targetRoom,
+      messageId: input.messageId,
+    })
+    return { ok: true }
+  }
+
+  sendTyping(typing: boolean) {
+    if (!this.state.active || !this.roomId || !this.roomKey) return
+    const prof = this.cb.getProfile()
+    this.sendEncrypted('typing', {
+      t: 'chat_typing',
+      peerId: this.selfId,
+      name: (prof.name || 'Friend').slice(0, 48),
+      typing: Boolean(typing),
       at: Date.now(),
     })
   }
@@ -585,6 +770,7 @@ export class CollabManager {
       avatar: prof.avatar,
       role: this.state.role || 'guest',
       editingField: this.editingField,
+      ...(this.selfLocation ? { location: this.selfLocation } : {}),
       lastSeen: Date.now(),
     }
     this.sendEncrypted('hello', {
@@ -612,7 +798,20 @@ export class CollabManager {
           this.pushWatchState(watch)
         }
       }
+      this.sendChatHistory()
     }
+  }
+
+  private sendChatHistory() {
+    if (!this.roomId || !this.roomKey) return
+    const msgs = this.chatStore.getMessages(this.roomId).slice(-150)
+    if (msgs.length === 0) return
+    this.sendEncrypted('history', {
+      t: 'chat_history',
+      messages: msgs,
+      roomTitle: this.state.targetName,
+      at: Date.now(),
+    })
   }
 
   private sendEncrypted(kind: string, msg: CollabInnerMessage, extra?: { close?: boolean }) {
@@ -659,15 +858,18 @@ export class CollabManager {
 
   private upsertPeer(peer: CollabPeer) {
     if (!peer.id || peer.id === this.selfId) return
+    const existing = this.state.peers.find((p) => p.id === peer.id)
+    const cleanLoc = sanitizeCollabLocation(peer.location) ?? existing?.location
     const next = this.state.peers.filter((p) => p.id !== peer.id)
     next.push({
       id: peer.id.slice(0, 64),
       name: (peer.name || 'Friend').slice(0, 48),
       avatar: typeof peer.avatar === 'string' && (peer.avatar.startsWith('http') || peer.avatar.startsWith('data:image/'))
         ? peer.avatar
-        : '',
+        : (existing?.avatar || ''),
       role: peer.role === 'owner' ? 'owner' : 'guest',
       editingField: String(peer.editingField || '').slice(0, 60),
+      ...(cleanLoc ? { location: cleanLoc } : {}),
       lastSeen: Date.now(),
     })
     this.state.peers = next
@@ -676,7 +878,7 @@ export class CollabManager {
   private handleInnerMessage(senderId: string, msg: CollabInnerMessage) {
     if (msg.t === 'hello') {
       this.upsertPeer({ ...msg.peer, id: msg.peer?.id || senderId })
-      // Owner replies with fresh snapshot so late-joining guests always stay in sync.
+      // Owner replies with fresh snapshot + saved chat history so late-joining guests stay in sync.
       if (this.state.role === 'owner' && this.state.kind) {
         if (this.state.kind === 'character') {
           const d = this.cb.getCharacterDraft(this.state.targetId)
@@ -688,6 +890,7 @@ export class CollabManager {
           const w = this.cb.getWatchState?.(this.state.targetId)
           if (w) this.pushWatchState(w)
         }
+        this.sendChatHistory()
       }
       this.emitState()
       return
@@ -700,9 +903,89 @@ export class CollabManager {
         avatar: msg.avatar,
         role: msg.role,
         editingField: msg.editingField,
+        location: msg.location,
         lastSeen: Date.now(),
       })
       this.emitState()
+      return
+    }
+
+    if (msg.t === 'chat_msg') {
+      if (!this.roomId) return
+      const clean = sanitizeChatMessage(msg.message, this.roomId)
+      if (!clean) return
+      clean.roomKey = this.roomId
+      const saved = this.chatStore.upsertMessage(this.roomId, clean, {
+        title: msg.roomTitle || this.state.targetName,
+        kind: this.state.kind,
+        code: this.state.code,
+      })
+      if (saved) {
+        this.cb.onChatEvent?.({
+          type: 'message',
+          roomKey: this.roomId,
+          message: saved.message,
+          isRemote: saved.inserted && saved.message.senderId !== this.selfId,
+          thread: saved.thread,
+        })
+      }
+      return
+    }
+
+    if (msg.t === 'chat_react') {
+      if (!this.roomId || !msg.messageId || !msg.userId) return
+      const res = this.chatStore.applyReaction(this.roomId, msg.messageId, msg.emoji, msg.userId, Boolean(msg.add))
+      if (res) {
+        this.cb.onChatEvent?.({
+          type: 'reaction',
+          roomKey: this.roomId,
+          messageId: msg.messageId,
+          reactions: res.reactions,
+        })
+      }
+      return
+    }
+
+    if (msg.t === 'chat_delete') {
+      if (!this.roomId || !msg.messageId || !msg.userId) return
+      if (this.chatStore.markDeleted(this.roomId, msg.messageId, msg.userId)) {
+        this.cb.onChatEvent?.({
+          type: 'delete',
+          roomKey: this.roomId,
+          messageId: msg.messageId,
+        })
+      }
+      return
+    }
+
+    if (msg.t === 'chat_history') {
+      if (!this.roomId || !Array.isArray(msg.messages)) return
+      const normalized = msg.messages.map((m) => ({ ...m, roomKey: this.roomId }))
+      const merged = this.chatStore.mergeHistory(this.roomId, normalized, {
+        title: msg.roomTitle || this.state.targetName,
+        kind: this.state.kind,
+        code: this.state.code,
+      })
+      this.cb.onChatEvent?.({
+        type: 'history',
+        roomKey: this.roomId,
+        messages: merged.messages,
+        thread: merged.thread,
+      })
+      return
+    }
+
+    if (msg.t === 'chat_typing') {
+      if (!this.roomId) return
+      const pid = String(msg.peerId || senderId).slice(0, 64)
+      if (!pid || pid === this.selfId) return
+      this.cb.onChatEvent?.({
+        type: 'typing',
+        roomKey: this.roomId,
+        peerId: pid,
+        name: String(msg.name || 'Friend').slice(0, 48),
+        typing: Boolean(msg.typing),
+      })
       return
     }
 
@@ -830,16 +1113,7 @@ export class CollabManager {
     this.heartbeatTimer = setInterval(() => {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         try { this.ws.send(JSON.stringify({ t: 'ping' })) } catch {}
-        const prof = this.cb.getProfile()
-        this.sendEncrypted('presence', {
-          t: 'presence',
-          peerId: this.selfId,
-          name: prof.name,
-          avatar: prof.avatar,
-          role: this.state.role || 'guest',
-          editingField: this.editingField,
-          at: Date.now(),
-        })
+        this.sendPresence()
       }
     }, HEARTBEAT_MS)
     this.pruneTimer = setInterval(() => {

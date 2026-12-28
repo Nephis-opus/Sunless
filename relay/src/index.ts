@@ -15,6 +15,7 @@ interface StoredEnvelope {
 
 const MAX_MESSAGE_BYTES = 512 * 1024 // 512 KiB per encrypted message
 const MAX_PATCH_HISTORY = 200
+const MAX_CHAT_HISTORY = 200
 const MAX_CLIENTS_PER_ROOM = 12
 const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000 // 30 days
 const ROOM_ID_RE = /^[a-f0-9]{24,64}$/
@@ -108,6 +109,7 @@ export class CollabRoom implements DurableObject {
   private seq = 0
   private latestSnapshot: StoredEnvelope | null = null
   private patches: StoredEnvelope[] = []
+  private chats: StoredEnvelope[] = []
   private closedByOwner = false
   private loaded = false
 
@@ -117,15 +119,17 @@ export class CollabRoom implements DurableObject {
 
   private async ensureLoaded(): Promise<void> {
     if (this.loaded) return
-    const [seq, snapshot, patches, closed] = await Promise.all([
+    const [seq, snapshot, patches, chats, closed] = await Promise.all([
       this.state.storage.get<number>('seq'),
       this.state.storage.get<StoredEnvelope>('snapshot'),
       this.state.storage.get<StoredEnvelope[]>('patches'),
+      this.state.storage.get<StoredEnvelope[]>('chats'),
       this.state.storage.get<boolean>('closed'),
     ])
     this.seq = typeof seq === 'number' ? seq : 0
     this.latestSnapshot = snapshot ?? null
     this.patches = Array.isArray(patches) ? patches : []
+    this.chats = Array.isArray(chats) ? chats : []
     this.closedByOwner = closed === true
     this.loaded = true
   }
@@ -139,6 +143,7 @@ export class CollabRoom implements DurableObject {
     this.seq = 0
     this.latestSnapshot = null
     this.patches = []
+    this.chats = []
     this.closedByOwner = false
   }
 
@@ -168,6 +173,11 @@ export class CollabRoom implements DurableObject {
     for (const p of this.patches) {
       try {
         server.send(JSON.stringify({ t: 'env', env: p }))
+      } catch {}
+    }
+    for (const c of this.chats) {
+      try {
+        server.send(JSON.stringify({ t: 'env', env: c }))
       } catch {}
     }
 
@@ -210,7 +220,7 @@ export class CollabRoom implements DurableObject {
       data: msg.data,
     }
 
-    const shouldPersist = envelope.kind === 'snapshot' || envelope.kind === 'patch'
+    const shouldPersist = envelope.kind === 'snapshot' || envelope.kind === 'patch' || envelope.kind === 'chat'
     if (envelope.kind === 'snapshot') {
       this.latestSnapshot = envelope
       this.patches = []
@@ -228,6 +238,16 @@ export class CollabRoom implements DurableObject {
       await Promise.all([
         this.state.storage.put('seq', this.seq),
         this.state.storage.put('patches', this.patches),
+        this.bumpTtl(),
+      ])
+    } else if (envelope.kind === 'chat') {
+      this.chats.push(envelope)
+      if (this.chats.length > MAX_CHAT_HISTORY) {
+        this.chats = this.chats.slice(this.chats.length - MAX_CHAT_HISTORY)
+      }
+      await Promise.all([
+        this.state.storage.put('seq', this.seq),
+        this.state.storage.put('chats', this.chats),
         this.bumpTtl(),
       ])
     } else if (envelope.kind === 'close' && msg.close === true) {

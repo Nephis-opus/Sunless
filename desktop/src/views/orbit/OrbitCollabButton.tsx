@@ -1,9 +1,36 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { makeHttpsInviteLink, parseInviteCode, type CollabKind, type CollabPeer, type CollabSessionState } from '../../../shared/collab'
+import { makeHttpsInviteLink, parseInviteCode, type CollabKind, type CollabLocation, type CollabPeer, type CollabSessionState } from '../../../shared/collab'
 import { desk } from '../../lib/desk'
 import { Loader } from '../../ui/bits'
-import { IconCheck, IconCopy, IconLink, IconRewind, IconStop, IconUsers } from '../../ui/icons'
+import { IconCheck, IconCopy, IconForward, IconLink, IconRewind, IconStop, IconUsers } from '../../ui/icons'
+
+// Lightweight cross-view bridge for the right-side Collab Chat dock & owner-page jump.
+let globalUnread = 0
+const unreadListeners = new Set<(n: number) => void>()
+
+export function setCollabChatUnread(n: number) {
+  globalUnread = Math.max(0, n)
+  unreadListeners.forEach((fn) => fn(globalUnread))
+}
+
+export function useCollabChatUnread(): number {
+  const [n, setN] = useState(globalUnread)
+  useEffect(() => {
+    setN(globalUnread)
+    unreadListeners.add(setN)
+    return () => { unreadListeners.delete(setN) }
+  }, [])
+  return n
+}
+
+export function openCollabChatPanel() {
+  window.dispatchEvent(new CustomEvent('collab:open-chat'))
+}
+
+export function gotoCollabLocation(loc: CollabLocation) {
+  window.dispatchEvent(new CustomEvent('collab:goto-location', { detail: loc }))
+}
 
 function statusLabel(state: CollabSessionState): string {
   if (!state.active) return 'Not sharing'
@@ -87,8 +114,11 @@ export function OrbitCollabButton({
   )
   const isOwner = isThisRoom && collab?.role === 'owner'
   const peers = isThisRoom ? (collab?.peers ?? []) : []
+  const ownerPeer = peers.find((p) => p.role === 'owner') ?? null
+  const ownerLoc = !isOwner ? (ownerPeer?.location ?? null) : null
   const activeKind: CollabKind = (isThisRoom && collab?.kind) ? collab.kind : kind
   const activeTargetId = (isThisRoom && collab?.targetId) ? collab.targetId : (targetId || 'draft')
+  const unread = useCollabChatUnread()
 
   const measure = useCallback(() => {
     const el = btnRef.current
@@ -228,6 +258,18 @@ export function OrbitCollabButton({
 
   return (
     <>
+      {isThisRoom && !isOwner && ownerLoc && (
+        <button
+          type="button"
+          className="btn small ghost orbit-collab-follow-pill"
+          title={`Room owner (${ownerPeer?.name || 'Host'}) is on ${ownerLoc.label}. Click to jump there.`}
+          onClick={() => gotoCollabLocation(ownerLoc)}
+        >
+          <span className="orbit-collab-dot" aria-hidden="true" />
+          <span className="orbit-collab-follow-lbl">{ownerLoc.label}</span>
+          <IconForward />
+        </button>
+      )}
       {variant === 'icon' ? (
         <button
           ref={btnRef}
@@ -240,9 +282,11 @@ export function OrbitCollabButton({
           onClick={() => setOpen((v) => !v)}
         >
           {busy ? <Loader size={12} /> : isThisRoom ? <IconUsers /> : <IconLink />}
-          {isThisRoom && (
+          {unread > 0 ? (
+            <span className="orbit-notif-badge">{unread > 9 ? '9+' : unread}</span>
+          ) : isThisRoom ? (
             <span className="orbit-notif-badge">{peers.length > 0 ? peers.length + 1 : '•'}</span>
-          )}
+          ) : null}
         </button>
       ) : (
         <button
@@ -272,6 +316,7 @@ export function OrbitCollabButton({
                   : 'Invite a friend'
                 : 'Share'}
           </span>
+          {unread > 0 && <span className="orbit-collab-inline-badge">{unread > 9 ? '9+' : unread}</span>}
         </button>
       )}
 
@@ -327,9 +372,15 @@ export function OrbitCollabButton({
           {isThisRoom && (
             <div className="orbit-collab-peers">
               <div className="orbit-collab-peer">
-                <div className="orbit-collab-avatar">{isOwner ? 'Y' : 'F'}</div>
+                {collab?.selfAvatar ? (
+                  <img src={collab.selfAvatar} alt="" className="orbit-collab-avatar-img" />
+                ) : (
+                  <div className="orbit-collab-avatar">
+                    {(collab?.selfName || 'Y').slice(0, 1).toUpperCase()}
+                  </div>
+                )}
                 <div className="orbit-collab-peer-meta">
-                  <b>You {isOwner ? '(owner)' : '(guest)'}</b>
+                  <b>{collab?.selfName || 'You'} {isOwner ? '(owner)' : '(guest)'}</b>
                   <span>
                     {activeKind === 'watch'
                       ? 'Playback stays synced'
@@ -339,19 +390,39 @@ export function OrbitCollabButton({
                   </span>
                 </div>
               </div>
-              {peers.map((p) => (
-                <div key={p.id} className="orbit-collab-peer">
-                  {p.avatar ? (
-                    <img src={p.avatar} alt="" className="orbit-collab-avatar-img" />
-                  ) : (
-                    <div className="orbit-collab-avatar">{(p.name || 'F').slice(0, 1).toUpperCase()}</div>
-                  )}
-                  <div className="orbit-collab-peer-meta">
-                    <b>{p.name || 'Friend'} {p.role === 'owner' ? '(owner)' : ''}</b>
-                    <span>{p.editingField ? `Editing ${p.editingField}` : 'Viewing'}</span>
+              {peers.map((p) => {
+                const subText = p.editingField
+                  ? `Editing ${p.editingField}`
+                  : p.location?.label
+                    ? `On ${p.location.label}`
+                    : 'Viewing'
+                return (
+                  <div key={p.id} className="orbit-collab-peer">
+                    {p.avatar ? (
+                      <img src={p.avatar} alt="" className="orbit-collab-avatar-img" />
+                    ) : (
+                      <div className="orbit-collab-avatar">{(p.name || 'F').slice(0, 1).toUpperCase()}</div>
+                    )}
+                    <div className="orbit-collab-peer-meta" style={{ flex: 1 }}>
+                      <b>{p.name || 'Friend'} {p.role === 'owner' ? '(owner)' : ''}</b>
+                      <span>{subText}</span>
+                    </div>
+                    {p.location && (
+                      <button
+                        type="button"
+                        className="btn ghost small orbit-collab-go-btn"
+                        onClick={() => {
+                          gotoCollabLocation(p.location!)
+                          setOpen(false)
+                        }}
+                        title={`Go to ${p.name || 'peer'}'s page (${p.location.label})`}
+                      >
+                        Go
+                      </button>
+                    )}
                   </div>
-                </div>
-              ))}
+                )
+              })}
             </div>
           )}
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from 'react'
 import { flushSync } from 'react-dom'
+import type { CollabChatEvent, CollabLocation } from '../shared/collab'
 import type { OrbitScriptEditorSection, OrbitSidebarCounts, OrbitTab } from '../shared/orbit'
 import type { AccessStatus, Hit, RoomSummary, Skill } from '../shared/types'
 import { Loader, Sure } from './ui/bits'
@@ -21,6 +22,8 @@ import { Guard } from './ui/Guard'
 import { openReport, type ReportOpen } from './lib/report'
 import { OrbitView } from './views/Orbit'
 import { CreatorWorkersSidebar } from './views/CreatorWorkersSidebar'
+import { CollabChatPanel } from './views/CollabChatPanel'
+import { setCollabChatUnread, useCollabChatUnread, useCollabState } from './views/orbit/OrbitCollabButton'
 import { Browser, useBrowserDriver } from './views/Browser'
 import { ModelsView } from './views/Models'
 import { CookieStacker } from './views/CookieStacker'
@@ -129,6 +132,14 @@ export function App() {
   const [scriptEditorOpen, setScriptEditorOpen] = useState(false)
   const [creatorSidebarMode, setCreatorSidebarMode] = useState<'nav' | 'workers'>('nav')
   const [workerRoomId, setWorkerRoomId] = useState<string | null>(null)
+  const [collabChatOpen, setCollabChatOpen] = useState(false)
+  const collabUnreadRef = useRef(0)
+  const collabUnread = useCollabChatUnread()
+  const collab = useCollabState()
+  const clearCollabUnread = useCallback(() => {
+    collabUnreadRef.current = 0
+    setCollabChatUnread(0)
+  }, [])
   const [orbitResetSeq, setOrbitResetSeq] = useState(0)
   const [orbitCounts, setOrbitCounts] = useState<OrbitSidebarCounts>({ chats: 0, following: 0, library: 0, characters: 0, scripts: 0, personas: 0 })
   type NavEntry = { view: View; orbitTab: OrbitTab; creatorTab: typeof creatorTab }
@@ -374,6 +385,113 @@ export function App() {
     return () => offs.forEach((f) => f?.())
   }, [])
 
+  // Collaborator chat dock open/unread + live page presence broadcast & Jump-to-Owner navigation.
+  useEffect(() => {
+    const onOpenChat = () => {
+      setCollabChatOpen(true)
+      clearCollabUnread()
+    }
+    const onGotoLoc = (e: Event) => {
+      const loc = (e as CustomEvent<CollabLocation>).detail
+      if (!loc?.space || !loc.tab) return
+      if (loc.space === 'orbit') {
+        const t = loc.tab as OrbitTab
+        setOrbitTabState(t)
+        try { sessionStorage.setItem('hs.orbit.tab', t) } catch {}
+        setOrbitResetSeq((n) => n + 1)
+        go({ name: 'orbit' })
+      } else if (loc.space === 'creator') {
+        const t = loc.tab as 'characters' | 'scripts' | 'loregate' | 'leaderboard' | 'bio-editor' | 'create' | 'edit'
+        setCreatorTabState(t)
+        try { sessionStorage.setItem('hs.creator.tab', t) } catch {}
+        if (t === 'create' && (loc.sub === 'overview' || loc.sub === 'bio' || loc.sub === 'definition')) {
+          setCreateSection(loc.sub)
+        } else if (t === 'edit' && (loc.sub === 'overview' || loc.sub === 'bio' || loc.sub === 'definition')) {
+          setEditSection(loc.sub)
+        } else if (t === 'scripts' && loc.sub && ['entries', 'json', 'characters', 'test', 'configure', 'history'].includes(loc.sub)) {
+          setScriptSection(loc.sub as OrbitScriptEditorSection)
+        } else if (t === 'loregate' && (loc.sub === 'home' || loc.sub === 'wiki')) {
+          setLoregateSection(loc.sub)
+          window.dispatchEvent(new CustomEvent('loregate:section', { detail: loc.sub === 'wiki' ? 'exports' : 'workspace' }))
+        }
+        setOrbitResetSeq((n) => n + 1)
+        go({ name: 'creator' })
+      } else {
+        const valid = ['new', 'settings', 'support', 'models', 'cookies', 'access', 'browser', 'waiting']
+        if (valid.includes(loc.tab)) go({ name: loc.tab as Exclude<View['name'], 'room' | 'orbit' | 'creator'> })
+      }
+      say(`Jumped to ${loc.label}`)
+    }
+    window.addEventListener('collab:open-chat', onOpenChat)
+    window.addEventListener('collab:goto-location', onGotoLoc)
+    return () => {
+      window.removeEventListener('collab:open-chat', onOpenChat)
+      window.removeEventListener('collab:goto-location', onGotoLoc)
+    }
+  }, [clearCollabUnread])
+
+  useEffect(() => {
+    const off = desk.on('collab:chat', (raw) => {
+      const evt = raw as CollabChatEvent | null
+      if (!evt || evt.type !== 'message' || !evt.isRemote) return
+      if (collabChatOpen) {
+        clearCollabUnread()
+      } else {
+        collabUnreadRef.current += 1
+        setCollabChatUnread(collabUnreadRef.current)
+      }
+    })
+    return off
+  }, [collabChatOpen, clearCollabUnread])
+
+  useEffect(() => {
+    if (!ready) return
+    const cap = (s: string) => s ? s.slice(0, 1).toUpperCase() + s.slice(1) : s
+    let loc: CollabLocation
+    if (view.name === 'orbit') {
+      const names: Record<string, string> = {
+        discover: 'Discover',
+        chats: 'Chats',
+        following: 'Following',
+        library: 'Library',
+        personas: 'Personas',
+        options: 'Orbit Settings',
+      }
+      loc = { space: 'orbit', tab: orbitTab, label: names[orbitTab] || cap(orbitTab), at: Date.now() }
+    } else if (view.name === 'creator') {
+      if (creatorTab === 'create') {
+        loc = { space: 'creator', tab: 'create', sub: createSection, label: `Create · ${cap(createSection)}`, at: Date.now() }
+      } else if (creatorTab === 'edit') {
+        const prefix = editingBot?.name ? editingBot.name.slice(0, 18) : 'Updating Bot'
+        loc = { space: 'creator', tab: 'edit', sub: editSection, label: `${prefix} · ${cap(editSection)}`, at: Date.now() }
+      } else if (creatorTab === 'scripts') {
+        loc = { space: 'creator', tab: 'scripts', sub: scriptEditorOpen ? scriptSection : undefined, label: scriptEditorOpen ? `Scripts · ${cap(scriptSection)}` : 'Scripts & Lorebooks', at: Date.now() }
+      } else if (creatorTab === 'loregate') {
+        loc = { space: 'creator', tab: 'loregate', sub: loregateSection, label: loregateSection === 'wiki' ? 'Loregate · Wiki' : 'Loregate', at: Date.now() }
+      } else if (creatorTab === 'bio-editor') {
+        loc = { space: 'creator', tab: 'bio-editor', label: 'Bio Studio', at: Date.now() }
+      } else if (creatorTab === 'leaderboard') {
+        loc = { space: 'creator', tab: 'leaderboard', label: 'Leaderboard', at: Date.now() }
+      } else {
+        loc = { space: 'creator', tab: 'characters', label: 'My Characters', at: Date.now() }
+      }
+    } else {
+      const names: Record<string, string> = {
+        new: 'New room',
+        room: 'Sunless room',
+        models: 'Models',
+        cookies: 'Cookies',
+        access: 'Access',
+        browser: 'Browser',
+        waiting: 'Needs you',
+        support: 'Support',
+        settings: 'Settings',
+      }
+      loc = { space: 'sunless', tab: view.name, label: names[view.name] || cap(view.name), at: Date.now() }
+    }
+    void desk.call('collab:location', loc).catch(() => {})
+  }, [ready, view.name, orbitTab, creatorTab, createSection, editSection, scriptSection, scriptEditorOpen, loregateSection, editingBot?.name, collab?.active])
+
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (!ready) return
@@ -435,6 +553,7 @@ export function App() {
     else if (target === 'models') setView({ name: 'models' })
     else if (target === 'access') setView({ name: 'access' })
   }, [])
+  const lastSpaceRef = useRef<'sunless' | 'orbit' | 'creator'>('sunless')
 
   if (!loaded) return <div className="booting"><Loader size={14} /></div>
   if (!ready) return <Onboarding onDone={finish} workspace={workspace} setTheme={(t, e) => setTheme(t, e)} theme={theme} />
@@ -478,11 +597,20 @@ export function App() {
   const inOrbit = view.name === 'orbit'
   const inCreatorHub = view.name === 'creator'
   const inSpace = inOrbit || inCreatorHub
-  const inWorkers = inCreatorHub && creatorSidebarMode === 'workers'
+  if (inOrbit) lastSpaceRef.current = 'orbit'
+  else if (inCreatorHub) lastSpaceRef.current = 'creator'
+  else if (view.name !== 'settings' && view.name !== 'support') lastSpaceRef.current = 'sunless'
+  const sidebarSpace = (view.name === 'settings' || view.name === 'support')
+    ? lastSpaceRef.current
+    : (inOrbit ? 'orbit' : inCreatorHub ? 'creator' : 'sunless')
+  const showOrbitSidebar = sidebarSpace === 'orbit'
+  const showCreatorSidebar = sidebarSpace === 'creator'
+  const showSpaceSidebar = showOrbitSidebar || showCreatorSidebar
+  const inWorkers = showCreatorSidebar && creatorSidebarMode === 'workers'
   const sel = <i className="sbsel" />
 
   return (
-    <div className={`app${arriving ? ' arriving' : ''}${inCreatorHub ? ' creator-hub' : ''}${inWorkers ? ' creator-workers' : ''}`}>
+    <div className={`app${arriving ? ' arriving' : ''}${showCreatorSidebar ? ' creator-hub' : ''}${inWorkers ? ' creator-workers' : ''}`}>
       <aside className="sidebar">
         {inWorkers ? (
           <CreatorWorkersSidebar
@@ -498,17 +626,17 @@ export function App() {
           <>
             <div className="sbtop" />
             <div className="sbbrand">
-              {inCreatorHub ? (
+              {showCreatorSidebar ? (
                 <button className="sbhome orbit" onClick={() => goCreatorTab('characters')} title="Creator Hub"><IconCharacters size={20} /><b>Creator Hub</b></button>
-              ) : inOrbit ? (
+              ) : showOrbitSidebar ? (
                 <button className="sbhome orbit" onClick={() => goOrbitTab('discover')} title="Orbit"><IconOrbit size={22} /><b>Orbit</b></button>
               ) : (
                 <button className="sbhome" onClick={() => go({ name: 'new' })} title="Sunless"><Logo size={16} /><b>Sunless</b></button>
               )}
             </div>
-            {inSpace && (
+            {showSpaceSidebar && (
               <div className="sb-nav-top">
-                {inCreatorHub ? (
+                {showCreatorSidebar ? (
                   <>
                     <button className="sbitem" onClick={() => goOrbitTab(orbitTab)} title="Return to Orbit"><IconBack />Back to Orbit</button>
                     <button className="sbitem" onClick={() => go({ name: 'new' })} title="Return to Sunless new room"><IconBack />Back to Sunless</button>
@@ -518,14 +646,14 @@ export function App() {
                 )}
               </div>
             )}
-            {!inSpace && (
+            {!showSpaceSidebar && (
               <button data-tour="nav-new" className={`sbitem${on('new') ? ' on' : ''}`} onClick={() => go({ name: 'new' })} title={`Start a new room (${mod}N)`}>{on('new') && sel}<IconPlus />New room<kbd>{mod}N</kbd></button>
             )}
-            {!inSpace && (
+            {!showSpaceSidebar && (
               <button ref={searchButton} className={`sbitem${palette ? ' on' : ''}`} onClick={() => openPalette(true)} title={`Search (${mod}K)`}><IconSearch />Search<kbd>{mod}K</kbd></button>
             )}
             <div className="sbgap" />
-            {!inSpace ? (
+            {!showSpaceSidebar ? (
               <>
                 <div className="sblabel">Orbit &amp; Creator</div>
                 <button data-tour="nav-orbit" className={`sbitem${on('orbit') ? ' on' : ''}`} onClick={() => goOrbitTab('discover')} title={`Browse Orbit character cards, SillyTavern exports, and RP studio (${alt}2)`}>{on('orbit') && sel}<IconOrbit />Orbit<kbd>{alt}2</kbd></button>
@@ -557,10 +685,10 @@ export function App() {
                   ))}
                 </div>
               </>
-            ) : inCreatorHub ? (
+            ) : showCreatorSidebar ? (
               <>
-                <button className={`sbitem${creatorTab === 'characters' ? ' on' : ''}`} onClick={() => goCreatorTab('characters')} title="Characters you created on JanitorAI (public and private)">{creatorTab === 'characters' && sel}<IconCharacters />My Characters<small>{orbitCounts.characters}</small></button>
-                <button className={`sbitem${creatorTab === 'scripts' ? ' on' : ''}`} onClick={() => goCreatorTab('scripts')} title="Scripts and Lorebooks synced end-to-end with JanitorAI">{creatorTab === 'scripts' && sel}<IconLibrary />Scripts &amp; Lorebooks<small>{orbitCounts.scripts}</small></button>
+                <button className={`sbitem${inCreatorHub && creatorTab === 'characters' ? ' on' : ''}`} onClick={() => goCreatorTab('characters')} title="Characters you created on JanitorAI (public and private)">{inCreatorHub && creatorTab === 'characters' && sel}<IconCharacters />My Characters<small>{orbitCounts.characters}</small></button>
+                <button className={`sbitem${inCreatorHub && creatorTab === 'scripts' ? ' on' : ''}`} onClick={() => goCreatorTab('scripts')} title="Scripts and Lorebooks synced end-to-end with JanitorAI">{inCreatorHub && creatorTab === 'scripts' && sel}<IconLibrary />Scripts &amp; Lorebooks<small>{orbitCounts.scripts}</small></button>
                 {creatorTab === 'scripts' && scriptEditorOpen && (
                   <div className="sbsub-tree" role="group" aria-label="Script Editor sections">
                     {(
@@ -584,7 +712,7 @@ export function App() {
                     ))}
                   </div>
                 )}
-                <button className={`sbitem${creatorTab === 'loregate' ? ' on' : ''}`} onClick={() => goCreatorTab('loregate')} title="Loregate — canon & non-OC character workspace">{creatorTab === 'loregate' && sel}<IconGlobe />Loregate</button>
+                <button className={`sbitem${inCreatorHub && creatorTab === 'loregate' ? ' on' : ''}`} onClick={() => goCreatorTab('loregate')} title="Loregate — canon & non-OC character workspace">{inCreatorHub && creatorTab === 'loregate' && sel}<IconGlobe />Loregate</button>
                 {creatorTab === 'loregate' && (
                   <div className="sbsub-tree" role="group" aria-label="Loregate sections">
                     <button
@@ -609,24 +737,24 @@ export function App() {
                     </button>
                   </div>
                 )}
-                <button className={`sbitem${creatorTab === 'leaderboard' ? ' on' : ''}`} onClick={() => goCreatorTab('leaderboard')} title="Leaderboard">{creatorTab === 'leaderboard' && sel}<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" /><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" /><path d="M4 22h16" /><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" /><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" /><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" /></svg>Leaderboard</button>
-                <button className={`sbitem${creatorTab === 'bio-editor' ? ' on' : ''}`} onClick={() => goCreatorTab('bio-editor')} title="Bio Studio — visual canvas studio for JanitorAI bios & banners">{creatorTab === 'bio-editor' && sel}<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" /><path d="M9 3v18" /><path d="M9 12h12" /></svg>Bio Studio</button>
-                <button className={`sbitem${creatorTab === 'create' ? ' on' : ''}`} onClick={() => goCreatorTab('create')} title="Create a new JanitorAI character synced end-to-end">{creatorTab === 'create' && sel}<IconPlus />Create Character</button>
+                <button className={`sbitem${inCreatorHub && creatorTab === 'leaderboard' ? ' on' : ''}`} onClick={() => goCreatorTab('leaderboard')} title="Leaderboard">{inCreatorHub && creatorTab === 'leaderboard' && sel}<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" /><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" /><path d="M4 22h16" /><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" /><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" /><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" /></svg>Leaderboard</button>
+                <button className={`sbitem${inCreatorHub && creatorTab === 'bio-editor' ? ' on' : ''}`} onClick={() => goCreatorTab('bio-editor')} title="Bio Studio — visual canvas studio for JanitorAI bios & banners">{inCreatorHub && creatorTab === 'bio-editor' && sel}<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" /><path d="M9 3v18" /><path d="M9 12h12" /></svg>Bio Studio</button>
+                <button className={`sbitem${inCreatorHub && creatorTab === 'create' ? ' on' : ''}`} onClick={() => goCreatorTab('create')} title="Create a new JanitorAI character synced end-to-end">{inCreatorHub && creatorTab === 'create' && sel}<IconPlus />Create Character</button>
                 {creatorTab === 'create' && (
                   <div className="sbsub-tree" role="group" aria-label="Create Character sections">
-                    <button type="button" className={`sbitem sbsub${createSection === 'overview' ? ' on' : ''}`} onClick={() => setCreateSection('overview')}>Overview</button>
-                    <button type="button" className={`sbitem sbsub${createSection === 'bio' ? ' on' : ''}`} onClick={() => setCreateSection('bio')}>Bio</button>
-                    <button type="button" className={`sbitem sbsub${createSection === 'definition' ? ' on' : ''}`} onClick={() => setCreateSection('definition')}>Definition</button>
+                    <button type="button" className={`sbitem sbsub${inCreatorHub && createSection === 'overview' ? ' on' : ''}`} onClick={() => { setCreateSection('overview'); goCreatorTab('create') }}>Overview</button>
+                    <button type="button" className={`sbitem sbsub${inCreatorHub && createSection === 'bio' ? ' on' : ''}`} onClick={() => { setCreateSection('bio'); goCreatorTab('create') }}>Bio</button>
+                    <button type="button" className={`sbitem sbsub${inCreatorHub && createSection === 'definition' ? ' on' : ''}`} onClick={() => { setCreateSection('definition'); goCreatorTab('create') }}>Definition</button>
                   </div>
                 )}
                 {editingBot && (
                   <>
                     <button
-                      className={`sbitem${creatorTab === 'edit' ? ' on' : ''}`}
+                      className={`sbitem${inCreatorHub && creatorTab === 'edit' ? ' on' : ''}`}
                       onClick={() => goCreatorTab('edit')}
                       title={`Updating ${editingBot.name} — stays open until saved on JanitorAI`}
                     >
-                      {creatorTab === 'edit' && sel}
+                      {inCreatorHub && creatorTab === 'edit' && sel}
                       <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                         <path d="M12 20h9" />
                         <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
@@ -646,17 +774,17 @@ export function App() {
               </>
             ) : (
               <>
-                <button className={`sbitem${orbitTab === 'discover' ? ' on' : ''}`} onClick={() => goOrbitTab('discover')} title="Discover character cards and trending bots">{orbitTab === 'discover' && sel}<IconGlobe />Discover</button>
-                <button className={`sbitem${orbitTab === 'chats' ? ' on' : ''}`} onClick={() => goOrbitTab('chats')} title="Your active and recent Orbit RP chats">{orbitTab === 'chats' && sel}<IconChat />Chats<small>{orbitCounts.chats}</small></button>
-                <button className={`sbitem${orbitTab === 'following' ? ' on' : ''}`} onClick={() => goOrbitTab('following')} title="Creators you follow and their latest releases">{orbitTab === 'following' && sel}<IconUsers />Following<small>{orbitCounts.following}</small></button>
-                <button className={`sbitem${orbitTab === 'library' ? ' on' : ''}`} onClick={() => goOrbitTab('library')} title="Saved character cards in your local vault">{orbitTab === 'library' && sel}<IconLibrary />Library<small>{orbitCounts.library}</small></button>
-                <button className={`sbitem${orbitTab === 'personas' ? ' on' : ''}`} onClick={() => goOrbitTab('personas')} title="Manage your roleplay personas">{orbitTab === 'personas' && sel}<IconUser />Personas<small>{orbitCounts.personas}</small></button>
-                <button className={`sbitem${orbitTab === 'options' ? ' on' : ''}`} onClick={() => goOrbitTab('options')} title="Orbit account session and preferences">{orbitTab === 'options' && sel}<IconSettings />Settings</button>
+                <button className={`sbitem${inOrbit && orbitTab === 'discover' ? ' on' : ''}`} onClick={() => goOrbitTab('discover')} title="Discover character cards and trending bots">{inOrbit && orbitTab === 'discover' && sel}<IconGlobe />Discover</button>
+                <button className={`sbitem${inOrbit && orbitTab === 'chats' ? ' on' : ''}`} onClick={() => goOrbitTab('chats')} title="Your active and recent Orbit RP chats">{inOrbit && orbitTab === 'chats' && sel}<IconChat />Chats<small>{orbitCounts.chats}</small></button>
+                <button className={`sbitem${inOrbit && orbitTab === 'following' ? ' on' : ''}`} onClick={() => goOrbitTab('following')} title="Creators you follow and their latest releases">{inOrbit && orbitTab === 'following' && sel}<IconUsers />Following<small>{orbitCounts.following}</small></button>
+                <button className={`sbitem${inOrbit && orbitTab === 'library' ? ' on' : ''}`} onClick={() => goOrbitTab('library')} title="Saved character cards in your local vault">{inOrbit && orbitTab === 'library' && sel}<IconLibrary />Library<small>{orbitCounts.library}</small></button>
+                <button className={`sbitem${inOrbit && orbitTab === 'personas' ? ' on' : ''}`} onClick={() => goOrbitTab('personas')} title="Manage your roleplay personas">{inOrbit && orbitTab === 'personas' && sel}<IconUser />Personas<small>{orbitCounts.personas}</small></button>
+                <button className={`sbitem${inOrbit && orbitTab === 'options' ? ' on' : ''}`} onClick={() => goOrbitTab('options')} title="Orbit account session and preferences">{inOrbit && orbitTab === 'options' && sel}<IconSettings />Settings</button>
                 <div className="sbrooms" />
               </>
             )}
             <div className="sbfoot">
-              {inCreatorHub && (
+              {showCreatorSidebar && (
                 <>
                   <button className="sbitem" onClick={() => setCreatorSidebarMode('workers')} title="Open Creator Hub Workers assistant"><IconAgents /><span style={{ flex: 1, textAlign: 'left' }}>Workers</span><IconForward /></button>
                   <div className="sb-nav-bottom">
@@ -665,7 +793,7 @@ export function App() {
                   </div>
                 </>
               )}
-              {inOrbit && (
+              {showOrbitSidebar && (
                 <>
                   <button className="sbitem" onClick={() => goCreatorTab('characters')} title="Open Creator Hub (My Characters & Create Character)"><IconCharacters /><span style={{ flex: 1, textAlign: 'left' }}>Creator Hub</span><IconForward /></button>
                   <div className="sb-nav-bottom">
@@ -673,6 +801,26 @@ export function App() {
                   </div>
                 </>
               )}
+              <button
+                type="button"
+                className={`sbitem sb-chats-toggle${collabChatOpen ? ' on' : ''}`}
+                onClick={() => {
+                  setCollabChatOpen((v) => {
+                    const next = !v
+                    if (next) clearCollabUnread()
+                    return next
+                  })
+                }}
+                title="Open collaborator room chats"
+              >
+                <IconChat />
+                <span style={{ flex: 1, textAlign: 'left' }}>Room chats</span>
+                {collabUnread > 0 ? (
+                  <small className="sb-chat-badge">{collabUnread > 9 ? '9+' : collabUnread}</small>
+                ) : collab?.active ? (
+                  <i className="livedot" title="Active room" />
+                ) : null}
+              </button>
               <div className="sbfoot-row" data-tour="sbfoot-row">
                 <button className={`sbitem grow${on('support') ? ' on' : ''}`} onClick={() => go({ name: 'support' })} title="Dev logs, updates, and Ko-fi">{on('support') && sel}<IconCoffee />Support</button>
                 <button className={`sbfoot-icon${on('settings') ? ' on' : ''}`} onClick={() => go({ name: 'settings' })} title="Appearance and app settings" aria-label="Settings"><IconSettings /></button>
@@ -711,9 +859,17 @@ export function App() {
           {view.name === 'cookies' && <CookieStacker say={say} />}
           {view.name === 'access' && <AccessView say={say} />}
           {view.name === 'support' && <SupportView say={say} />}
-          {view.name === 'settings' && <Settings theme={theme} setTheme={setTheme} zoom={zoom.level} defaultZoom={zoom.defaultLevel} onZoomStep={zoomStep} onZoomReset={zoomReset} say={say} takeTour={() => { setView({ name: 'new' }); setTourOpen(true) }} restart={() => flow(() => { keep('ready', false); setReady(false) })} />}
+          {view.name === 'settings' && <Settings theme={theme} setTheme={setTheme} say={say} takeTour={() => { setView({ name: 'new' }); setTourOpen(true) }} restart={() => flow(() => { keep('ready', false); setReady(false) })} />}
         </Guard>
       </main>
+
+      <CollabChatPanel
+        open={collabChatOpen}
+        collab={collab}
+        onClose={() => setCollabChatOpen(false)}
+        onClearUnread={clearCollabUnread}
+        onToast={say}
+      />
 
       <Notices />
       <Tooltips />
