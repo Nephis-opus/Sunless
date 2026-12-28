@@ -328,6 +328,40 @@ export function App() {
     setOrbitResetSeq((n) => n + 1)
     go({ name: 'creator' })
   }
+
+  useEffect(() => {
+    const win = window as unknown as { __hsNavigate?: (target: string) => void }
+    win.__hsNavigate = (target: string) => {
+      const t = String(target || '').trim()
+      if (!t) return
+      setPalette(false)
+      if (t === 'collab:chat') {
+        setCollabChatOpen(true)
+        clearCollabUnread()
+        return
+      }
+      if (t === 'loregate') {
+        setCreatorTabState('loregate')
+        try { sessionStorage.setItem('hs.creator.tab', 'loregate') } catch {}
+        setOrbitResetSeq((n) => n + 1)
+        setView({ name: 'creator' })
+        window.dispatchEvent(new CustomEvent('loregate:home'))
+        return
+      }
+      if (t.startsWith('orbit:')) {
+        const sub = t.slice('orbit:'.length) as OrbitTab
+        setOrbitTabState(sub || 'discover')
+        try { sessionStorage.setItem('hs.orbit.tab', sub || 'discover') } catch {}
+        setOrbitResetSeq((n) => n + 1)
+        setView({ name: 'orbit' })
+        return
+      }
+      if (t === 'settings' || t === 'models' || t === 'cookies' || t === 'access' || t === 'new' || t === 'browser') {
+        setView({ name: t } as View)
+      }
+    }
+    return () => { delete win.__hsNavigate }
+  }, [clearCollabUnread])
   const lastSel = useRef<DOMRect | null>(null)
   const selRoomPos = view.name === 'room' ? `${rooms.findIndex((r) => r.id === view.id)}:${showArchived ? archived.findIndex((r) => r.id === view.id) : -1}` : ''
   const selKey = loaded && ready ? `${view.name}:${view.name === 'orbit' ? orbitTab : view.name === 'creator' ? creatorTab : view.name === 'room' ? view.id : ''}:${selRoomPos}:${needs > 0}:${showArchived}:${look}` : ''

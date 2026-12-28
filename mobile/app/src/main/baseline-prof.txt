@@ -1,0 +1,2 @@
+HSPLapp/hysails/mobile/**;->**(**)**
+Lapp/hysails/mobile/**;

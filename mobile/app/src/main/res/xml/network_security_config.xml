@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Permits LAN / localhost HTTP endpoints such as Ollama on port 11434 -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

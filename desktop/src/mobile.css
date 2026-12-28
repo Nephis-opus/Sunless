@@ -572,11 +572,32 @@ html[data-platform="android"] .loregate-video-wrap {
   border-radius: 10px !important;
 }
 
-/* Keep return-to-previous-page buttons at bottom-left on mobile for thumb reach; hide desktop edge tabs */
-html[data-platform="android"] .sb-nav-top,
+/* Mobile workspace slider: hide Creator Hub segment (Android is Sunless + Orbit + Anime only) */
+html[data-platform="android"] .sb-space-slider {
+  grid-template-columns: repeat(2, 1fr) !important;
+}
 
-html[data-platform="android"] .sb-nav-bottom {
-  display: flex !important;
-  flex-direction: column;
-  gap: 1px;
+html[data-platform="android"] .sb-space-slider > button[data-tour="nav-creator"] {
+  display: none !important;
+}
+
+html[data-platform="android"] .sb-space-slider .sb-space-thumb {
+  width: calc(100% / 2) !important;
+}
+
+/* Disable Koi Pond canvas on mobile for smoothness and battery */
+html[data-platform="android"] .koi-pond,
+html[data-platform="android"] .orbit-chat-koi,
+html[data-platform="android"] canvas[data-koi] {
+  display: none !important;
+}
+
+/* Full-screen Orbit / LoreGate shell inside native Android WebView */
+html[data-platform="android"] .app > .sidebar {
+  display: none !important;
+}
+
+html[data-platform="android"] .app > .sheet {
+  margin: 0 !important;
+  border-radius: 0 !important;
 }
