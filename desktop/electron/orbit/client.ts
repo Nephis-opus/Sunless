@@ -1337,7 +1337,7 @@ export class OrbitClient {
     filename: string
     mimeType: string
     folderId?: string | null
-  }): Promise<{ ok: boolean; mediaId?: string; mediaUrl?: string; step?: string; status?: number; error?: string }> {
+  }): Promise<{ ok: boolean; mediaId?: string; mediaUrl?: string; queued?: boolean; step?: string; status?: number; error?: string }> {
     const status = await this.getFreshAccountStatus()
     if (!status.connected || status.expired) {
       return { ok: false, step: 'auth', error: 'Sign in to JanitorAI to upload images to Media Library.' }
@@ -1409,16 +1409,23 @@ export class OrbitClient {
       }
     }
 
+    const isQueued = doneRes.data?.queued === true
     let mediaUrl = this.extractMediaLibraryUrl(doneRes.data) || this.extractMediaLibraryUrl(createRes.data, true)
 
-    // Some JanitorAI builds return 200/204 {} from upload-complete and expose the CDN URL on GET /media/files.
+    // JanitorAI now returns {"queued": true} (or {}) from upload-complete and processes the CDN URL asynchronously.
     if (!mediaUrl) {
-      for (let attempt = 0; attempt < 2 && !mediaUrl; attempt++) {
-        if (attempt > 0) await new Promise((r) => setTimeout(r, 700))
-        const singleRes = await this.requestMirrorsDetailed<any>(`/media/files/${encodeURIComponent(mediaId)}`, 8_000).catch(() => null)
-        if (singleRes?.ok && singleRes.data) {
-          mediaUrl = this.extractMediaLibraryUrl(singleRes.data)
-          if (mediaUrl) break
+      const delays = isQueued ? [500, 800, 1000, 1200, 1500, 1500, 1500, 1500] : [0, 700, 1000]
+      let singleEndpointMissing = false
+      for (let attempt = 0; attempt < delays.length && !mediaUrl; attempt++) {
+        if (delays[attempt] > 0) await new Promise((r) => setTimeout(r, delays[attempt]))
+        if (!singleEndpointMissing) {
+          const singleRes = await this.requestMirrorsDetailed<any>(`/media/files/${encodeURIComponent(mediaId)}`, 8_000).catch(() => null)
+          if (singleRes?.ok && singleRes.data) {
+            mediaUrl = this.extractMediaLibraryUrl(singleRes.data)
+            if (mediaUrl) break
+          } else if (singleRes && (singleRes.status === 404 || singleRes.status === 405)) {
+            singleEndpointMissing = true
+          }
         }
         const filesPath = folderId ? `/media/files?folder_id=${encodeURIComponent(folderId)}` : '/media/files'
         const listRes = await this.requestMirrorsDetailed<any>(filesPath, 8_000).catch(() => null)
@@ -1437,6 +1444,9 @@ export class OrbitClient {
     }
 
     if (!mediaUrl) {
+      if (isQueued) {
+        return { ok: true, mediaId, queued: true }
+      }
       const donePreview = JSON.stringify(doneRes.data).slice(0, 220)
       const createKeys = Object.keys(createRes.data ?? {}).join(',')
       return {
@@ -1448,10 +1458,14 @@ export class OrbitClient {
     return { ok: true, mediaId, mediaUrl }
   }
 
-  async listJanitorMedia(folderId?: string | null): Promise<{
+  async listJanitorMedia(folderId?: string | null, page = 1): Promise<{
     ok: boolean
     folders: { id: string; name: string; parentId: string | null }[]
     files: { id: string; name: string; url: string; folderId: string | null; createdAt?: string }[]
+    page?: number
+    total?: number
+    totalPages?: number
+    hasMore?: boolean
     error?: string
   }> {
     const status = await this.getFreshAccountStatus()
@@ -1459,7 +1473,11 @@ export class OrbitClient {
       return { ok: false, folders: [], files: [], error: 'Sign in to JanitorAI to browse Media Library.' }
     }
     const fid = typeof folderId === 'string' && folderId.trim() ? folderId.trim() : null
-    const filesPath = fid ? `/media/files?folder_id=${encodeURIComponent(fid)}` : '/media/files'
+    const safePage = Number.isFinite(page) && page >= 1 ? Math.floor(page) : 1
+    const qs = new URLSearchParams()
+    if (safePage > 1) qs.set('page', String(safePage))
+    if (fid) qs.set('folder_id', fid)
+    const filesPath = qs.toString() ? `/media/files?${qs.toString()}` : '/media/files'
     const [foldersRes, filesRes] = await Promise.all([
       this.requestMirrorsDetailed<any>('/media/folders', 8_000),
       this.requestMirrorsDetailed<any>(filesPath, 10_000),
@@ -1479,12 +1497,13 @@ export class OrbitClient {
         : Array.isArray(foldersRes?.data?.data)
           ? foldersRes.data.data
           : []
-    const rawFiles: any[] = Array.isArray(filesRes?.data)
-      ? filesRes.data
-      : Array.isArray(filesRes?.data?.files)
-        ? filesRes.data.files
-        : Array.isArray(filesRes?.data?.data)
-          ? filesRes.data.data
+    const filesPayload = filesRes?.data
+    const rawFiles: any[] = Array.isArray(filesPayload)
+      ? filesPayload
+      : Array.isArray(filesPayload?.files)
+        ? filesPayload.files
+        : Array.isArray(filesPayload?.data)
+          ? filesPayload.data
           : []
 
     const folders = rawFolders
@@ -1503,7 +1522,122 @@ export class OrbitClient {
         folderId: f.folder_id ? String(f.folder_id) : null,
         ...(f.created_at ? { createdAt: String(f.created_at) } : {}),
       }))
-    return { ok: true, folders, files }
+    const metaObj = filesPayload && typeof filesPayload === 'object' ? filesPayload : {}
+    const totalRaw = Number(metaObj.total ?? metaObj.totalCount ?? metaObj.total_count ?? metaObj.pagination?.total ?? 0)
+    const totalPagesRaw = Number(metaObj.totalPages ?? metaObj.total_pages ?? metaObj.pagination?.totalPages ?? 0)
+    const hasMore = typeof metaObj.hasMore === 'boolean'
+      ? metaObj.hasMore
+      : typeof metaObj.has_more === 'boolean'
+        ? metaObj.has_more
+        : totalPagesRaw > 0
+          ? safePage < totalPagesRaw
+          : files.length >= 24
+    return {
+      ok: true,
+      folders,
+      files,
+      page: safePage,
+      ...(totalRaw > 0 ? { total: totalRaw } : {}),
+      ...(totalPagesRaw > 0 ? { totalPages: totalPagesRaw } : {}),
+      hasMore,
+    }
+  }
+
+  async renameJanitorMediaFolder(
+    folderId: string,
+    name: string,
+  ): Promise<{ ok: boolean; folder?: { id: string; name: string; parentId: string | null }; error?: string }> {
+    const status = await this.getFreshAccountStatus()
+    if (!status.connected || status.expired) {
+      return { ok: false, error: 'Sign in to JanitorAI to rename a folder.' }
+    }
+    const id = String(folderId ?? '').trim()
+    const clean = String(name ?? '').trim()
+    if (!id || !clean) return { ok: false, error: 'Folder ID and name are required.' }
+    const res = await this.requestMirrorsDetailed<any>(`/media/folders/${encodeURIComponent(id)}`, 10_000, {
+      method: 'PATCH',
+      body: { name: clean },
+    })
+    if (!res?.ok) {
+      return { ok: false, error: res?.errorMessage || `Failed to rename folder (HTTP ${res?.status ?? 0})` }
+    }
+    const f = res.data?.folder ?? res.data?.data ?? res.data
+    return {
+      ok: true,
+      folder: {
+        id: String(f?.id ?? id),
+        name: String(f?.name ?? clean),
+        parentId: f?.parent_id ? String(f.parent_id) : null,
+      },
+    }
+  }
+
+  async deleteJanitorMediaFolders(folderIds: string[]): Promise<{ ok: boolean; error?: string }> {
+    const status = await this.getFreshAccountStatus()
+    if (!status.connected || status.expired) {
+      return { ok: false, error: 'Sign in to JanitorAI to delete folders.' }
+    }
+    const ids = Array.from(new Set((folderIds || []).map((x) => String(x ?? '').trim()).filter(Boolean)))
+    if (ids.length === 0) return { ok: false, error: 'No folder IDs provided.' }
+    // JanitorAI expects the exact body key `folders_ids` (verified from DevTools).
+    const res = await this.requestMirrorsDetailed<any>('/media/folders', 10_000, {
+      method: 'DELETE',
+      body: { folders_ids: ids },
+    })
+    if (!res?.ok) {
+      return { ok: false, error: res?.errorMessage || `Failed to delete folder (HTTP ${res?.status ?? 0})` }
+    }
+    return { ok: true }
+  }
+
+  async updateJanitorMediaFile(
+    fileId: string,
+    patch: { name?: string; folderId?: string | null },
+  ): Promise<{ ok: boolean; file?: { id: string; name: string; url: string; folderId: string | null; createdAt?: string }; error?: string }> {
+    const status = await this.getFreshAccountStatus()
+    if (!status.connected || status.expired) {
+      return { ok: false, error: 'Sign in to JanitorAI to update a file.' }
+    }
+    const id = String(fileId ?? '').trim()
+    if (!id) return { ok: false, error: 'File ID is required.' }
+    const body: Record<string, unknown> = {}
+    if (typeof patch?.name === 'string' && patch.name.trim()) body.name = patch.name.trim()
+    if (patch && 'folderId' in patch) body.folder_id = patch.folderId ? String(patch.folderId).trim() : null
+    if (Object.keys(body).length === 0) return { ok: false, error: 'Nothing to update.' }
+    const res = await this.requestMirrorsDetailed<any>(`/media/files/${encodeURIComponent(id)}`, 10_000, {
+      method: 'PATCH',
+      body,
+    })
+    if (!res?.ok) {
+      return { ok: false, error: res?.errorMessage || `Failed to update file (HTTP ${res?.status ?? 0})` }
+    }
+    const f = res.data?.file ?? res.data?.data ?? res.data
+    return {
+      ok: true,
+      file: {
+        id: String(f?.id ?? id),
+        name: String(f?.name ?? body.name ?? 'file'),
+        url: this.extractMediaLibraryUrl(f),
+        folderId: f?.folder_id ? String(f.folder_id) : null,
+        ...(f?.created_at ? { createdAt: String(f.created_at) } : {}),
+      },
+    }
+  }
+
+  async deleteJanitorMediaFile(fileId: string): Promise<{ ok: boolean; error?: string }> {
+    const status = await this.getFreshAccountStatus()
+    if (!status.connected || status.expired) {
+      return { ok: false, error: 'Sign in to JanitorAI to delete a file.' }
+    }
+    const id = String(fileId ?? '').trim()
+    if (!id) return { ok: false, error: 'File ID is required.' }
+    const res = await this.requestMirrorsDetailed<any>(`/media/files/${encodeURIComponent(id)}`, 10_000, {
+      method: 'DELETE',
+    })
+    if (!res?.ok) {
+      return { ok: false, error: res?.errorMessage || `Failed to delete file (HTTP ${res?.status ?? 0})` }
+    }
+    return { ok: true }
   }
 
   async createJanitorMediaFolder(
@@ -2490,6 +2624,34 @@ export class OrbitClient {
       blocked: saved.creators.some((id) => id.toLowerCase() === lower),
       creators: saved.creators,
     }
+  }
+
+  async updateBlockList(
+    patch: Partial<{ bots: string[]; creators: string[]; keywords: string[]; tags: (string | number)[] }>,
+  ): Promise<{ ok: boolean; blockList?: { bots: string[]; creators: string[]; keywords: string[]; tags: (string | number)[] }; error?: string }> {
+    // Always fetch current block_list first so patching one tab never wipes the others.
+    const current = await this.getBlockList()
+    if (!current) {
+      return { ok: false, error: 'Could not read current block list from JanitorAI.' }
+    }
+    const nextBlockList = this.normalizeBlockList({
+      bots: patch.bots !== undefined ? patch.bots : current.bots,
+      creators: patch.creators !== undefined ? patch.creators : current.creators,
+      keywords: patch.keywords !== undefined ? patch.keywords : current.keywords,
+      tags: patch.tags !== undefined ? patch.tags : current.tags,
+    })
+    const res = await this.requestMirrorsDetailed<Record<string, any>>('/profiles/mine', 8_000, {
+      method: 'PATCH',
+      body: { block_list: nextBlockList },
+    })
+    if (!res?.ok) {
+      return {
+        ok: false,
+        error: res?.errorMessage || `JanitorAI rejected block list update${res?.status ? ` (HTTP ${res.status})` : ''}.`,
+      }
+    }
+    const saved = res.data?.block_list ? this.normalizeBlockList(res.data.block_list) : nextBlockList
+    return { ok: true, blockList: saved }
   }
 
   private async fetchPaginatedCards(buildPath: (page: number) => string): Promise<{ cards: OrbitCard[]; complete: boolean } | null> {

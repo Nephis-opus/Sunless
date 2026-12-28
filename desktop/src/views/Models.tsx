@@ -198,7 +198,7 @@ export function ModelsView({ go, say }: { go: (v: View) => void; say: (text: str
   ]
 
   return (
-    <div className="page">
+    <div className="page models-page">
       <div className="pagebody wide">
         <header className="pagehead row rise">
           <div className="grow"><h1>Models</h1></div>
@@ -326,7 +326,16 @@ function ModelGroupCard({
             <Mark seed={group.provider} size={13} />
             <b>{group.title}</b>
           </div>
-          <span className="modelid">{active.id}</span>
+          <button
+            type="button"
+            className={`modelid-btn${copiedId === active.id ? ' is-copied' : ''}`}
+            onClick={() => void onCopy(active.id)}
+            title={copiedId === active.id ? 'Copied model ID' : `Copy ${active.id}`}
+            aria-label={`Copy model ID ${active.id}`}
+          >
+            <span className="modelid">{active.id}</span>
+            {copiedId === active.id ? <IconCheck /> : <IconCopy />}
+          </button>
         </div>
         {variants.length > 1 && (
           <div className="modelvariant">
@@ -386,16 +395,10 @@ function ModelGroupCard({
             </button>
           </>
         ) : (
-          <>
-            <button type="button" className="btn small quiet" onClick={() => onCopy(active.id)}>
-              {copiedId === active.id ? <IconCheck /> : <IconCopy />}
-              {copiedId === active.id ? 'Copied ID' : 'Copy ID'}
-            </button>
-            <button type="button" className="btn small quiet" onClick={() => go({ name: 'cookies' })}>
-              Connect account
-              <IconForward />
-            </button>
-          </>
+          <button type="button" className="btn small quiet" onClick={() => go({ name: 'cookies' })}>
+            Connect account
+            <IconForward />
+          </button>
         )}
       </div>
     </article>

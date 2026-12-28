@@ -3,6 +3,18 @@ import { AsciiHeadline } from '../ui/AsciiHeadline'
 import { Mark, Toggle } from '../ui/bits'
 import { Maker } from '../ui/Maker'
 import { readAvatar } from '../lib/avatar'
+import {
+  boostFeedPond,
+  formatFedAgo,
+  getLivingEnabled,
+  getPondStats,
+  POND_EVENT,
+  resetPond,
+  setLivingEnabled,
+  setPondWeather,
+  type PondStats,
+  type PondWeather,
+} from '../lib/koi/living'
 import { desk, reason, reload, short, unavailable, useApp } from '../lib/desk'
 
 export function Settings({ theme, setTheme, takeTour, restart, say }: {
@@ -24,9 +36,17 @@ export function Settings({ theme, setTheme, takeTour, restart, say }: {
   const [savingProfile, setSavingProfile] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
+  const [livingPond, setLivingPond] = useState<boolean>(() => getLivingEnabled())
+  const [pondStats, setPondStats] = useState<PondStats>(() => getPondStats())
 
   useEffect(() => {
     desk.call('keys:secure').then((v: boolean | null) => setSecure(v !== false)).catch(() => {})
+    const onPond = () => {
+      setLivingPond(getLivingEnabled())
+      setPondStats(getPondStats())
+    }
+    window.addEventListener(POND_EVENT, onPond)
+    return () => window.removeEventListener(POND_EVENT, onPond)
   }, [])
   useEffect(() => { setName(savedName) }, [savedName])
   useEffect(() => { setAvatar(savedAvatar) }, [savedAvatar])
@@ -181,6 +201,81 @@ export function Settings({ theme, setTheme, takeTour, restart, say }: {
               <div className="grow"><b>Theme</b><span>Dark is ink on black. Light is ink on paper.</span></div>
               <div className="seg">{(['dark', 'light'] as const).map((t) => <button key={t} className={t === theme ? 'on' : ''} onClick={(e) => setTheme(t, e)} title={`Switch to ${t} theme`}>{t === 'dark' ? 'Dark' : 'Light'}</button>)}</div>
             </div>
+            <div className="settings-row">
+              <div className="grow">
+                <b>Living koi pond</b>
+                <span>Optional. Koi shrink and thin out if unfed, react to your cursor, and get lily pads & weather.</span>
+              </div>
+              <Toggle
+                on={livingPond}
+                set={(on) => {
+                  setLivingEnabled(on)
+                  setLivingPond(on)
+                  setPondStats(getPondStats())
+                  say?.(on ? 'Living koi pond enabled' : 'Living koi pond turned off')
+                }}
+                label="Living koi pond"
+              />
+            </div>
+            {livingPond && (
+              <>
+                <div className="settings-row">
+                  <div className="grow">
+                    <b>Pond weather</b>
+                    <span>Auto shifts gently between calm, rain ripples, and petals.</span>
+                  </div>
+                  <div className="seg">
+                    {([
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'calm', label: 'Calm' },
+                      { id: 'rain', label: 'Rain' },
+                      { id: 'petals', label: 'Petals' },
+                    ] as const satisfies ReadonlyArray<{ id: PondWeather; label: string }>).map((opt) => (
+                      <button
+                        key={opt.id}
+                        className={pondStats.weather === opt.id ? 'on' : ''}
+                        onClick={() => {
+                          setPondWeather(opt.id)
+                          setPondStats(getPondStats())
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="settings-row">
+                  <div className="grow">
+                    <b>{pondStats.moodLabel} · {Math.round(pondStats.vitality * 100)}% fed</b>
+                    <span>
+                      Last fed {formatFedAgo(pondStats.lastFedAt)} · click pond to feed · right-click for arc · double-click to splash.
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className="btn small quiet"
+                      onClick={() => {
+                        setPondStats(boostFeedPond())
+                        say?.('Fed the koi')
+                      }}
+                    >
+                      Feed
+                    </button>
+                    <button
+                      type="button"
+                      className="btn small quiet"
+                      onClick={() => {
+                        setPondStats(resetPond())
+                        say?.('Pond reset')
+                      }}
+                    >
+                      Reset
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         </section>
 

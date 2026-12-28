@@ -20,7 +20,7 @@ npm run build
 npm test
 ```
 
-Also check CSS brace balance across `src/*.css` and `src/ui/a2ui/a2ui.css` when editing stylesheets. Note: `scripts/test-policy.mjs` passes (`104/104`), while `test/unit.ts` and `test/engine.ts` still have stale assertions/timeouts from removed providers.
+Also check CSS brace balance across `src/*.css` and `src/ui/a2ui/a2ui.css` when editing stylesheets. All policy checks (`104/104`) and unit tests (`83/83`) pass on `npm test`.
 
 ## Guidelines
 

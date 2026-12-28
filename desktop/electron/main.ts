@@ -2253,6 +2253,40 @@ function wire() {
   h('orbit:follow', (creatorId: string, creator?: OrbitCreator) => orbitClient.followCreatorUpstream(String(creatorId ?? ''), creator))
   h('orbit:unfollow', (creatorId: string) => orbitClient.unfollowCreatorUpstream(String(creatorId ?? '')))
   h('orbit:block:status', (creatorId: string) => orbitClient.getCreatorBlockStatus(String(creatorId ?? '')))
+  h('orbit:block:get', async () => {
+    const list = await orbitClient.getBlockList()
+    if (!list) return { ok: false, error: 'Could not read block list from JanitorAI.' }
+    return { ok: true, blockList: list }
+  })
+  h('orbit:block:update', (patch: Partial<{ bots: string[]; creators: string[]; keywords: string[]; tags: (string | number)[] }>) =>
+    orbitClient.updateBlockList(patch ?? {}),
+  )
+  h('orbit:media:list', (folderId?: string | null, page?: number) =>
+    orbitClient.listJanitorMedia(folderId ?? null, Number(page) || 1),
+  )
+  h('orbit:media:folder:create', (name: string, parentId?: string | null) =>
+    orbitClient.createJanitorMediaFolder(String(name ?? ''), parentId ?? null),
+  )
+  h('orbit:media:folder:rename', (folderId: string, name: string) =>
+    orbitClient.renameJanitorMediaFolder(String(folderId ?? ''), String(name ?? '')),
+  )
+  h('orbit:media:folder:delete', (folderIds: string[]) =>
+    orbitClient.deleteJanitorMediaFolders(Array.isArray(folderIds) ? folderIds : []),
+  )
+  h('orbit:media:file:update', (fileId: string, patch: { name?: string; folderId?: string | null }) =>
+    orbitClient.updateJanitorMediaFile(String(fileId ?? ''), patch ?? {}),
+  )
+  h('orbit:media:file:delete', (fileId: string) =>
+    orbitClient.deleteJanitorMediaFile(String(fileId ?? '')),
+  )
+  h('orbit:media:upload', (params: { base64: string; filename: string; mimeType: string; folderId?: string | null }) =>
+    orbitClient.uploadBioMediaFile({
+      base64: String(params?.base64 ?? ''),
+      filename: String(params?.filename ?? 'image.webp'),
+      mimeType: String(params?.mimeType ?? 'image/webp'),
+      folderId: params?.folderId ?? null,
+    }),
+  )
   h('orbit:block:set', (creatorId: string, blocked: boolean) =>
     orbitClient.setCreatorBlocked(String(creatorId ?? ''), Boolean(blocked)),
   )

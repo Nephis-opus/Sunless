@@ -195,24 +195,55 @@ export class AccessTunnel {
   private watchdogBusy = false
   private consecutiveProbeFailures = 0
   private restarting = false
+  private lastTailscaleBins: TailscaleBins | null = null
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private retryAttempt = 0
+  private wantOnline = false
 
-  private async probePublicHealth(url: string, timeoutMs = 5000): Promise<boolean> {
+  private async probePublicHealth(url: string, timeoutMs = 8000): Promise<boolean> {
     if (!url) return false
-    try {
-      const res = await fetch(`${url.replace(/\/+$/, '')}/health`, {
-        method: 'GET',
-        redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
-      })
-      return res.ok
-    } catch {
-      return false
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(`${url.replace(/\/+$/, '')}/health`, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+        if (res.ok) return true
+      } catch {
+        // Retry once after a brief pause for transient wake/Wi-Fi hiccups
+      }
+      if (attempt === 0) await new Promise((r) => setTimeout(r, 1500))
     }
+    return false
+  }
+
+  private clearRetryTimer() {
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+  }
+
+  private scheduleReconnect(expectedGen: number) {
+    this.clearRetryTimer()
+    if (!this.wantOnline || this.shuttingDown) return
+    const delays = [10_000, 30_000, 60_000]
+    const delay = delays[Math.min(this.retryAttempt, delays.length - 1)]
+    this.retryAttempt++
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      if (!this.wantOnline || this.shuttingDown || this.generation !== expectedGen) return
+      if (this.proc && !this.proc.killed && this.publicUrl) return
+      void this.start(this.port).catch(() => {})
+    }, delay)
   }
 
   private startHealthWatchdog(gen: number) {
     this.stopHealthWatchdog()
     this.consecutiveProbeFailures = 0
+    this.retryAttempt = 0
+    this.clearRetryTimer()
     this.watchdogTimer = setInterval(() => {
       if (this.generation !== gen || this.watchdogBusy || this.restarting) return
       if (!this.proc || this.proc.killed || !this.publicUrl) {
@@ -227,10 +258,11 @@ export class AccessTunnel {
           if (this.generation !== gen || !this.proc || this.proc.killed) return
           if (healthy) {
             this.consecutiveProbeFailures = 0
+            this.retryAttempt = 0
             return
           }
           this.consecutiveProbeFailures++
-          if (this.consecutiveProbeFailures >= 2) {
+          if (this.consecutiveProbeFailures >= 3) {
             this.consecutiveProbeFailures = 0
             await this.restartInternal(gen)
           }
@@ -251,26 +283,32 @@ export class AccessTunnel {
 
   private async checkLiveReachable(url: string): Promise<boolean> {
     if (!url || !this.proc || this.proc.killed) return false
+    // Prefer the real end-to-end HTTPS probe first — never kill a working tunnel because a local CLI probe timed out.
+    if (await this.probePublicHealth(url)) return true
     if (this.provider === 'tailscale') {
       const bins = await this.resolveTailscaleBinaries()
       if (!bins) return false
-      const routeOk = await this.hasActiveTailscaleFunnel(bins)
-      if (!routeOk) return false
+      return this.hasActiveTailscaleFunnel(bins)
     }
-    return this.probePublicHealth(url)
+    return false
   }
 
   private async restartInternal(expectedGen: number): Promise<AccessStatus> {
     if (this.restarting) return this.status()
     this.restarting = true
     const targetPort = this.port
+    const wasWanted = this.wantOnline
     try {
-      await this.stop()
+      await this.stopInternal({ turnOffFunnel: false, keepWantOnline: wasWanted })
       if (this.generation !== expectedGen + 1) {
         // A manual stop/start/provider switch superseded this restart.
         return this.status()
       }
-      return await this.start(targetPort)
+      const next = await this.start(targetPort)
+      if (next.state !== 'online' && this.wantOnline) {
+        this.scheduleReconnect(this.generation)
+      }
+      return next
     } finally {
       this.restarting = false
     }
@@ -363,7 +401,7 @@ export class AccessTunnel {
   private async isRunnable(binPath: string, flag = '--version'): Promise<boolean> {
     if (!binPath) return false
     try {
-      await execFileAsync(binPath, [flag], { timeout: 3000, windowsHide: true })
+      await execFileAsync(binPath, [flag], { timeout: 6000, windowsHide: true })
       return true
     } catch {
       return false
@@ -380,7 +418,7 @@ export class AccessTunnel {
     const found: string[] = []
     try {
       const locator = process.platform === 'win32' ? 'where.exe' : 'which'
-      const { stdout } = await execFileAsync(locator, [name], { timeout: 2000, windowsHide: true })
+      const { stdout } = await execFileAsync(locator, [name], { timeout: 4000, windowsHide: true })
       for (const line of stdout.split(/\r?\n/)) {
         const p = line.trim()
         if (p) found.push(p)
@@ -431,27 +469,51 @@ export class AccessTunnel {
     const localCli = resolve(join(this.binDir, binName))
     const localDaemon = resolve(join(this.binDir, process.platform === 'win32' ? 'tailscaled.exe' : 'tailscaled'))
 
+    // Fast path: if we already resolved a valid binary and it still exists on disk, trust it
+    // instead of risking a transient timeout falsely reporting "Tailscale is not installed".
+    if (this.lastTailscaleBins && existsSync(this.lastTailscaleBins.cli)) {
+      if (!this.lastTailscaleBins.daemon || existsSync(this.lastTailscaleBins.daemon)) {
+        return this.lastTailscaleBins
+      }
+    }
+
     const sysCandidates: string[] = [...(await this.locateOnPath('tailscale'))]
     if (process.platform === 'darwin') {
       sysCandidates.push('/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/opt/homebrew/bin/tailscale')
     } else if (process.platform === 'win32') {
       const pf = process.env.ProgramFiles || 'C:\\Program Files'
+      const pf64 = process.env.ProgramW6432 || ''
       const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
-      sysCandidates.push(join(pf, 'Tailscale', 'tailscale.exe'), join(pf86, 'Tailscale', 'tailscale.exe'))
+      const localApp = process.env.LOCALAPPDATA || ''
+      sysCandidates.push(
+        join(pf, 'Tailscale', 'tailscale.exe'),
+        ...(pf64 ? [join(pf64, 'Tailscale', 'tailscale.exe')] : []),
+        join(pf86, 'Tailscale', 'tailscale.exe'),
+        ...(localApp ? [join(localApp, 'Tailscale', 'tailscale.exe')] : []),
+      )
     } else {
       sysCandidates.push('/usr/bin/tailscale', '/usr/local/bin/tailscale', join(homedir(), '.local', 'bin', 'tailscale'))
     }
 
+    let firstExistingSystem: string | null = null
     const seen = new Set<string>()
     for (const c of sysCandidates) {
       if (!c || resolve(c) === localCli || seen.has(c)) continue
       seen.add(c)
-      if (!existsSync(c) || !(await this.isRunnable(c, 'version'))) continue
-      if (process.platform !== 'linux') return { cli: c, daemon: '', socket: '' }
+      if (!existsSync(c)) continue
+      if (!firstExistingSystem) firstExistingSystem = c
+      if (!(await this.isRunnable(c, 'version'))) continue
+      if (process.platform !== 'linux') {
+        this.lastTailscaleBins = { cli: c, daemon: '', socket: '' }
+        return this.lastTailscaleBins
+      }
       // On Linux only prefer system tailscale if its system tailscaled daemon is actually running
       try {
-        const out = await this.execTailscale(c, '', ['status', '--json'], 1500)
-        if (parseJsonObject(out)) return { cli: c, daemon: '', socket: '' }
+        const out = await this.execTailscale(c, '', ['status', '--json'], 4000)
+        if (parseJsonObject(out)) {
+          this.lastTailscaleBins = { cli: c, daemon: '', socket: '' }
+          return this.lastTailscaleBins
+        }
       } catch {
         // Fall through to check app-isolated rootless tailscaled
       }
@@ -459,15 +521,23 @@ export class AccessTunnel {
 
     if (process.platform === 'linux' && existsSync(localCli) && existsSync(localDaemon)) {
       if (await this.isRunnable(localCli, 'version')) {
-        return { cli: localCli, daemon: localDaemon, socket: this.tsSockPath }
+        this.lastTailscaleBins = { cli: localCli, daemon: localDaemon, socket: this.tsSockPath }
+        return this.lastTailscaleBins
       }
     }
+    // If a system binary clearly exists on disk but the version probe momentarily timed out
+    // (e.g., busy CPU / antivirus scan / waking from sleep), don't falsely report not_installed.
+    if (firstExistingSystem && process.platform !== 'linux') {
+      this.lastTailscaleBins = { cli: firstExistingSystem, daemon: '', socket: '' }
+      return this.lastTailscaleBins
+    }
+    this.lastTailscaleBins = null
     return null
   }
 
   private async queryTailscaleStatus(bins: TailscaleBins): Promise<TailscaleStatusSnapshot> {
     try {
-      const out = await this.execTailscale(bins.cli, bins.socket, ['status', '--json'], 2500)
+      const out = await this.execTailscale(bins.cli, bins.socket, ['status', '--json'], 5000)
       const data = parseJsonObject(out)
       if (!data) return { reachable: false, loggedIn: false, backendState: '', authUrl: '', publicUrl: '' }
       const backendState = typeof data.BackendState === 'string' ? data.BackendState : ''
@@ -593,6 +663,9 @@ export class AccessTunnel {
 
     const bins = await this.resolveTailscaleBinaries()
     if (!bins) {
+      if (this.proc && !this.proc.killed && this.publicUrl) {
+        return this.snapshot(true, true, this.publicUrl)
+      }
       this.publicUrl = ''
       return this.snapshot(false, false, '')
     }
@@ -781,8 +854,10 @@ export class AccessTunnel {
     if (!Number.isInteger(nextPort) || nextPort < 1 || nextPort > 65535) {
       throw new Error('Port must be between 1 and 65535')
     }
+    this.wantOnline = true
+    this.clearRetryTimer()
     if (nextPort !== this.port) {
-      if (this.proc && !this.proc.killed) await this.stop()
+      if (this.proc && !this.proc.killed) await this.stopInternal({ turnOffFunnel: true, keepWantOnline: true })
       this.port = nextPort
       this.savePrefs()
     }
@@ -797,7 +872,7 @@ export class AccessTunnel {
       return this.emitStatus()
     }
     if (this.proc && !this.proc.killed && this.publicUrl) return this.emitStatus()
-    if (this.proc && !this.proc.killed) await this.stop()
+    if (this.proc && !this.proc.killed) await this.stopInternal({ turnOffFunnel: false, keepWantOnline: true })
 
     this.lastError = ''
     this.publicUrl = ''
@@ -865,13 +940,16 @@ export class AccessTunnel {
         this.lastError = summarizeCliOutput(output) || `cloudflared disconnected (exit ${code})`
       }
       void this.emitStatus()
+      if (this.wantOnline && !this.shuttingDown && !this.restarting) {
+        this.scheduleReconnect(this.generation)
+      }
     })
     return this.emitStatus()
   }
 
   private async hasActiveTailscaleFunnel(bins: TailscaleBins): Promise<boolean> {
     try {
-      const out = await this.execTailscale(bins.cli, bins.socket, ['funnel', 'status', '--json'], 2000)
+      const out = await this.execTailscale(bins.cli, bins.socket, ['funnel', 'status', '--json'], 5000)
       return hasAllowFunnelEntry(parseJsonObject(out), TAILSCALE_HTTPS_PORT)
     } catch {
       return false
@@ -907,7 +985,7 @@ export class AccessTunnel {
       return this.login()
     }
 
-    if (this.proc && !this.proc.killed) await this.stop()
+    if (this.proc && !this.proc.killed) await this.stopInternal({ turnOffFunnel: false, keepWantOnline: true })
 
     this.pendingStartPort = null
     this.lastError = ''
@@ -985,7 +1063,12 @@ export class AccessTunnel {
       if (!starting && code && code !== 0) {
         this.lastError = summarizeCliOutput(output) || `Tailscale Funnel disconnected (exit ${code})`
       }
-      if (!starting) void this.emitStatus()
+      if (!starting) {
+        void this.emitStatus()
+        if (this.wantOnline && !this.shuttingDown && !this.restarting) {
+          this.scheduleReconnect(this.generation)
+        }
+      }
     })
 
     const deadline = Date.now() + 25000
@@ -1039,9 +1122,14 @@ export class AccessTunnel {
     return this.status()
   }
 
-  async stop(): Promise<AccessStatus> {
+  private async stopInternal(opts: { turnOffFunnel: boolean; keepWantOnline: boolean }): Promise<AccessStatus> {
     this.generation++
     this.stopHealthWatchdog()
+    this.clearRetryTimer()
+    if (!opts.keepWantOnline) {
+      this.wantOnline = false
+      this.retryAttempt = 0
+    }
     this.pendingStartPort = null
     this.authUrl = ''
     this.lastError = ''
@@ -1053,13 +1141,17 @@ export class AccessTunnel {
     this.authProc = null
     await Promise.all([terminateChild(funnelChild), terminateChild(authChild)])
 
-    if (this.provider === 'tailscale') {
+    if (opts.turnOffFunnel && this.provider === 'tailscale') {
       const bins = await this.resolveTailscaleBinaries()
       if (bins) {
         await this.execTailscale(bins.cli, bins.socket, ['funnel', `--https=${TAILSCALE_HTTPS_PORT}`, 'off'], 2500).catch(() => '')
       }
     }
     return this.emitStatus()
+  }
+
+  async stop(): Promise<AccessStatus> {
+    return this.stopInternal({ turnOffFunnel: true, keepWantOnline: false })
   }
 
   /** Stops the active tunnel and any app-owned userspace tailscaled daemon on app exit. */

@@ -36,7 +36,7 @@ export interface CreatorWorkerBioHost {
     filename: string
     mimeType: string
     folderId?: string | null
-  }): Promise<{ ok: boolean; mediaId?: string; mediaUrl?: string; step?: string; status?: number; error?: string }>
+  }): Promise<{ ok: boolean; mediaId?: string; mediaUrl?: string; queued?: boolean; step?: string; status?: number; error?: string }>
   listJanitorMedia(folderId?: string | null): Promise<{
     ok: boolean
     folders: { id: string; name: string; parentId: string | null }[]
@@ -1303,7 +1303,9 @@ export function buildBioWorkerTools(h: CreatorWorkerHost, bio: CreatorWorkerBioH
             filePath: outPath,
             step: mediaUpload.step || 'media_upload',
             status: mediaUpload.status,
-            error: mediaUpload.error || 'JanitorAI Media Library upload failed.',
+            error: mediaUpload.error || (mediaUpload.queued
+              ? `Image uploaded (id=${mediaUpload.mediaId}) and is still queued on JanitorAI. Retry reading Media Library shortly.`
+              : 'JanitorAI Media Library upload failed.'),
           })
         }
 

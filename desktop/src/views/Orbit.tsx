@@ -47,6 +47,7 @@ import { OrbitCreateCharacterView } from './orbit/OrbitCreateCharacterView'
 import { OrbitCreatorView } from './orbit/OrbitCreatorView'
 import { OrbitLeaderboardView } from './orbit/OrbitLeaderboardView'
 import { OrbitLibraryView } from './orbit/OrbitLibraryView'
+import { OrbitMediaLibraryView } from './orbit/OrbitMediaLibraryView'
 import { OrbitOptionsView } from './orbit/OrbitOptionsView'
 import { GRID_PAGE_SIZE, OrbitPagination, scrollOrbitToTop } from './orbit/OrbitPagination'
 import { OrbitBioEditorView } from './orbit/OrbitBioEditorView'
@@ -109,6 +110,10 @@ const SECTION_META: Record<OrbitTab, { title: string; subtitle: string }> = {
   leaderboard: {
     title: 'Leaderboard',
     subtitle: '',
+  },
+  media: {
+    title: 'Media Library',
+    subtitle: 'Manage your JanitorAI image folders and uploads.',
   },
   'bio-editor': {
     title: 'Bio Studio',
@@ -1674,6 +1679,7 @@ export function OrbitView({
     t === 'options' ||
     t === 'characters' ||
     t === 'leaderboard' ||
+    t === 'media' ||
     (t === 'scripts' && !scriptEditorOpenLocal) ||
     t === 'create' ||
     t === 'edit'
@@ -2473,6 +2479,8 @@ export function OrbitView({
             say={say}
             onCountChange={setScriptsCount}
           />
+        ) : tab === 'media' ? (
+          <OrbitMediaLibraryView say={say} />
         ) : tab === 'bio-editor' ? (
           <OrbitBioEditorView say={say} />
         ) : tab === 'options' ? (
@@ -2483,6 +2491,8 @@ export function OrbitView({
             onReconnect={() => handleBrowserLogin({ freshAccount: false })}
             onConnectSession={handleConnectSession}
             onAccountsUpdated={(list) => setSavedAccounts(list)}
+            onOpenBotId={openBotId}
+            onOpenCreator={openCreator}
             showExclusiveCovers={showExclusiveCovers}
             onToggleExclusiveCovers={handleToggleExclusiveCovers}
             coverCreator={coverCreator}

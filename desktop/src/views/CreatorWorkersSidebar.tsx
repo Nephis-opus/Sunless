@@ -117,7 +117,7 @@ export function CreatorWorkersSidebar({
   say,
 }: {
   workspace: string
-  creatorTab?: 'characters' | 'scripts' | 'loregate' | 'leaderboard' | 'bio-editor' | 'create' | 'edit'
+  creatorTab?: 'characters' | 'scripts' | 'loregate' | 'leaderboard' | 'media' | 'bio-editor' | 'create' | 'edit'
   activeRoomId: string | null
   setActiveRoomId: (id: string | null) => void
   onBack: () => void

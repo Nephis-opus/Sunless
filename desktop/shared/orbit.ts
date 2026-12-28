@@ -1,4 +1,25 @@
-export type OrbitTab = 'discover' | 'chats' | 'following' | 'library' | 'characters' | 'scripts' | 'loregate' | 'leaderboard' | 'bio-editor' | 'create' | 'edit' | 'personas' | 'options'
+export type OrbitTab = 'discover' | 'chats' | 'following' | 'library' | 'characters' | 'scripts' | 'loregate' | 'leaderboard' | 'media' | 'bio-editor' | 'create' | 'edit' | 'personas' | 'options'
+
+export interface OrbitMediaFolder {
+  id: string
+  name: string
+  parentId: string | null
+}
+
+export interface OrbitMediaFile {
+  id: string
+  name: string
+  url: string
+  folderId: string | null
+  createdAt?: string
+}
+
+export interface OrbitBlockList {
+  bots: string[]
+  creators: string[]
+  keywords: string[]
+  tags: (string | number)[]
+}
 
 export type DatacatSortBy =
   | 'total_chats'

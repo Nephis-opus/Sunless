@@ -1,16 +1,22 @@
 /* Based on ascii-animals (MIT License, Copyright (c) 2026 drewdi). Expanded color varieties for Singularity. */
 import { SHARED_TUNING, type Animal, type Creature, type Flock } from "./flock";
 import { INK_DARK, INK_GLASS, INK_SHIMMER, ink, type RGB } from "./ink";
+import { getPondStats, recordPelletEaten, type PondStats } from "./living";
 import { angleDiff, clamp, hash3, lerp, rand, smoothstep, TAU } from "./math";
 import type { Pen } from "./renderer";
 
 const NODES = 14;
 
+export type KoiPersonality = "greedy" | "lazy" | "shy" | "bold";
+
 export interface Koi extends Creature {
   nodes: Float32Array;
   phase: number;
   variety: number;
+  personality: KoiPersonality;
 }
+
+const PERSONALITIES: readonly KoiPersonality[] = ["greedy", "lazy", "shy", "bold"];
 
 const DEFAULTS = {
   ...SHARED_TUNING,
@@ -31,6 +37,7 @@ const DEFAULTS = {
   meander: 0.44,
   foodRange: 220,
   tailBeat: 1,
+  living: false,
 };
 
 const WHITE: RGB = [244, 240, 232];
@@ -95,6 +102,162 @@ const pantry = (flock: Flock<Koi>) => {
   return food;
 };
 
+interface LilyPad {
+  rx: number; // normalized 0..1 position
+  ry: number;
+  r: number;  // radius px
+  phase: number;
+  notch: number;
+}
+
+interface RainDrop {
+  x: number;
+  y: number;
+  age: number;
+  life: number;
+  maxR: number;
+}
+
+interface Petal {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  age: number;
+  life: number;
+  glyph: string;
+  phase: number;
+}
+
+interface LivingRuntime {
+  stats: PondStats;
+  statsAt: number;
+  cursorX: number;
+  cursorY: number;
+  cursorInside: boolean;
+  cursorIdle: number;
+  pads: LilyPad[];
+  drops: RainDrop[];
+  petals: Petal[];
+  weatherTimer: number;
+}
+
+const livingMap = new WeakMap<Flock<Koi>, LivingRuntime>();
+
+function getLiving(flock: Flock<Koi>): LivingRuntime {
+  let rt = livingMap.get(flock);
+  if (!rt) {
+    rt = {
+      stats: getPondStats(),
+      statsAt: flock.time,
+      cursorX: 0,
+      cursorY: 0,
+      cursorInside: false,
+      cursorIdle: 0,
+      pads: [
+        { rx: 0.12, ry: 0.22, r: 52, phase: rand(0, TAU), notch: 0.65 },
+        { rx: 0.86, ry: 0.21, r: 62, phase: rand(0, TAU), notch: 2.4 },
+        { rx: 0.15, ry: 0.80, r: 46, phase: rand(0, TAU), notch: 4.15 },
+        { rx: 0.84, ry: 0.79, r: 56, phase: rand(0, TAU), notch: 5.3 },
+      ],
+      drops: [],
+      petals: [],
+      weatherTimer: 0,
+    };
+    livingMap.set(flock, rt);
+  }
+  return rt;
+}
+
+function isLiving(flock: Flock<Koi>): boolean {
+  return Boolean((flock.tuning as typeof DEFAULTS).living);
+}
+
+export function setKoiCursor(flock: Flock<Koi>, x: number, y: number, inside: boolean): void {
+  if (!isLiving(flock)) return;
+  const rt = getLiving(flock);
+  if (inside) {
+    const moved = Math.hypot(x - rt.cursorX, y - rt.cursorY);
+    if (moved > 8) rt.cursorIdle = 0;
+    rt.cursorX = x;
+    rt.cursorY = y;
+  }
+  rt.cursorInside = inside;
+}
+
+export function splashKoiPond(flock: Flock<Koi>, x: number, y: number): void {
+  flock.events.push({ x, y, radius: 10, amount: 1.6 });
+  const radius = 240;
+  for (const f of flock.creatures) {
+    const dx = f.x - x;
+    const dy = f.y - y;
+    const d = Math.hypot(dx, dy) || 1;
+    if (d > radius) continue;
+    const strength = 1 - d / radius;
+    const shyMult = f.personality === "shy" ? 1.45 : f.personality === "bold" ? 0.65 : 1;
+    const kick = strength * 190 * shyMult;
+    f.vx += (dx / d) * kick;
+    f.vy += (dy / d) * kick;
+    f.heading = Math.atan2(f.vy, f.vx);
+    f.startledUntil = flock.time + rand(0.7, 1.35);
+  }
+}
+
+export function tossFoodArc(flock: Flock<Koi>, x: number, y: number, amount = 14): void {
+  const food = pantry(flock);
+  for (let i = 0; i < amount; i++) {
+    const a = rand(0, TAU);
+    const r = 95 * Math.sqrt(Math.random());
+    const p: Pellet = {
+      x: x + Math.cos(a) * r,
+      y: y + Math.sin(a) * r,
+      vx: Math.cos(a) * rand(8, 22),
+      vy: Math.sin(a) * rand(8, 22),
+      born: flock.time,
+    };
+    food.push(p);
+    flock.events.push({ x: p.x, y: p.y, radius: 1, amount: 0.65 });
+  }
+  if (food.length > 72) food.splice(0, food.length - 72);
+}
+
+export function syncLivingStats(flock: Flock<Koi>): void {
+  if (!isLiving(flock)) return;
+  const rt = getLiving(flock);
+  const stats = getPondStats();
+  rt.stats = stats;
+  rt.statsAt = flock.time;
+  const k = flock.tuning as typeof DEFAULTS;
+  k.density = DEFAULTS.density * stats.densityMult;
+  k.size = DEFAULTS.size * stats.sizeMult;
+  k.speed = DEFAULTS.speed * stats.speedMult;
+}
+
+const PAD_DEEP_DARK: RGB = [26, 98, 52];
+const PAD_DEEP_LIGHT: RGB = [82, 148, 92];
+const PAD_DARK: RGB = [46, 152, 76];
+const PAD_LIGHT: RGB = [108, 174, 114];
+const PAD_RIM_DARK: RGB = [108, 214, 124];
+const PAD_RIM_LIGHT: RGB = [56, 118, 68];
+const LOTUS_DARK: RGB = [248, 138, 182];
+const LOTUS_LIGHT: RGB = [228, 86, 138];
+const LOTUS_CORE: RGB = [252, 224, 118];
+const RAIN_DARK: RGB = [148, 222, 255];
+const RAIN_LIGHT: RGB = [64, 128, 196];
+const RAIN_CORE_DARK: RGB = [235, 248, 255];
+const PETAL_DARK: RGB = [255, 168, 206];
+const PETAL_LIGHT: RGB = [224, 98, 146];
+
+function fadeTowardGray(rgb: RGB, amount: number): RGB {
+  if (amount <= 0.01) return rgb;
+  const lum = rgb[0] * 0.299 + rgb[1] * 0.587 + rgb[2] * 0.114;
+  return [
+    rgb[0] + (lum - rgb[0]) * amount,
+    rgb[1] + (lum - rgb[1]) * amount,
+    rgb[2] + (lum - rgb[2]) * amount,
+  ];
+}
+
 let pull = 0;
 
 function nearestFood(f: Koi, flock: Flock<Koi>, range: number) {
@@ -126,6 +289,7 @@ export const koi: Animal<Koi> = {
     nodes: new Float32Array(NODES * 2),
     phase: rand(0, TAU),
     variety: (c.id - 1 + Math.floor(hash3(c.id, 13, 5) * 3)) % VARIETIES.length,
+    personality: PERSONALITIES[Math.floor(hash3(c.id, 29, 7) * PERSONALITIES.length) % PERSONALITIES.length],
   }),
 
   enter(f) {
@@ -146,6 +310,45 @@ export const koi: Animal<Koi> = {
     }
     const t = flock.time;
     for (let i = food.length - 1; i >= 0; i--) if (t - food[i].born > PELLET_LIFE) food.splice(i, 1);
+
+    if (!isLiving(flock)) return;
+    const rt = getLiving(flock);
+    if (rt.cursorInside) rt.cursorIdle = Math.min(rt.cursorIdle + dt, 60);
+    if (t - rt.statsAt > 0.6) syncLivingStats(flock);
+
+    const w = rt.stats.effectiveWeather;
+    rt.weatherTimer += dt;
+    if (w === "rain" && rt.weatherTimer > 0.14 && rt.drops.length < 30) {
+      rt.weatherTimer = 0;
+      const dx = rand(0, flock.width);
+      const dy = rand(0, flock.height);
+      rt.drops.push({ x: dx, y: dy, age: 0, life: rand(1.15, 1.85), maxR: rand(26, 48) });
+      if (Math.random() < 0.55) flock.events.push({ x: dx, y: dy, radius: 2, amount: 0.48 });
+    } else if (w === "petals" && rt.weatherTimer > 0.3 && rt.petals.length < 28) {
+      rt.weatherTimer = 0;
+      rt.petals.push({
+        x: rand(-20, flock.width * 0.9),
+        y: rand(-10, flock.height * 0.75),
+        vx: rand(10, 22),
+        vy: rand(4, 11),
+        age: 0,
+        life: rand(9, 15),
+        glyph: Math.random() < 0.35 ? "*" : Math.random() < 0.5 ? "·" : "✿",
+        phase: rand(0, TAU),
+      });
+    }
+
+    for (let i = rt.drops.length - 1; i >= 0; i--) {
+      rt.drops[i].age += dt;
+      if (rt.drops[i].age >= rt.drops[i].life) rt.drops.splice(i, 1);
+    }
+    for (let i = rt.petals.length - 1; i >= 0; i--) {
+      const p = rt.petals[i];
+      p.age += dt;
+      p.x += (p.vx + Math.sin(t * 0.9 + p.phase) * 7) * dt;
+      p.y += (p.vy + Math.cos(t * 0.7 + p.phase) * 3) * dt;
+      if (p.age >= p.life || p.x > flock.width + 24 || p.y > flock.height + 24) rt.petals.splice(i, 1);
+    }
   },
 
   tap(x, y, flock) {
@@ -164,18 +367,46 @@ export const koi: Animal<Koi> = {
   update(f, flock, dt) {
     const k = flock.tuning as typeof DEFAULTS;
     const t = flock.time;
-    const meal = nearestFood(f, flock, k.foodRange);
+    const livingOn = isLiving(flock);
+    const rt = livingOn ? getLiving(flock) : null;
+    const foodReach = livingOn && f.personality === "greedy" ? k.foodRange * 1.45 : k.foodRange;
+    const meal = nearestFood(f, flock, foodReach);
     const hunger = meal ? 0.25 + 0.75 * pull : 0;
-    let want = meal ? Math.atan2(meal.y - f.y, meal.x - f.x) : flock.heading + f.bias * k.spread + k.meander * 0.6 * Math.sin(t * 0.35 + f.id * 1.7);
+    const startled = livingOn && t < f.startledUntil;
+
+    let want = meal
+      ? Math.atan2(meal.y - f.y, meal.x - f.x)
+      : flock.heading + f.bias * k.spread + k.meander * 0.6 * Math.sin(t * 0.35 + f.id * 1.7);
+
+    // Living mode: curious koi gently gather around a still cursor
+    if (livingOn && rt && !meal && !startled && rt.cursorInside && rt.cursorIdle > 1.0) {
+      const cd = Math.hypot(rt.cursorX - f.x, rt.cursorY - f.y);
+      const curiosRange = f.personality === "bold" ? 280 : f.personality === "shy" ? 0 : 185;
+      if (cd > 36 && cd < curiosRange) {
+        const toCursor = Math.atan2(rt.cursorY - f.y, rt.cursorX - f.x);
+        const w = (1 - cd / curiosRange) * (f.personality === "bold" ? 0.85 : 0.45);
+        want = want + angleDiff(want, toCursor) * w;
+      }
+    }
+
     const acc = flock.begin();
     flock.separate(f, k.separation, 0.5);
     if (acc.x || acc.y) {
       const cruise = flock.cruise(f);
       want = Math.atan2(Math.sin(want) * cruise + acc.y * 0.3, Math.cos(want) * cruise + acc.x * 0.3);
     }
-    const turn = lerp(0.9 * k.grip, 2.6, hunger) * dt;
+    const turn = lerp(0.9 * k.grip, 2.6, hunger) * (startled ? 1.5 : 1) * dt;
     f.heading += clamp(angleDiff(f.heading, want), -turn, turn);
-    const speed = flock.cruise(f) * lerp(0.85 + 0.25 * Math.sin(t * 0.5 + f.id), 1.8, hunger);
+    const pMult = !livingOn
+      ? 1
+      : f.personality === "greedy" && meal
+        ? 1.25
+        : f.personality === "lazy"
+          ? 0.78
+          : f.personality === "bold"
+            ? 1.08
+            : 1;
+    const speed = flock.cruise(f) * pMult * lerp(0.85 + 0.25 * Math.sin(t * 0.5 + f.id), startled ? 2.1 : 1.8, startled ? 1 : hunger);
     f.vx = Math.cos(f.heading) * speed;
     f.vy = Math.sin(f.heading) * speed;
     f.x += f.vx * dt;
@@ -197,16 +428,119 @@ export const koi: Animal<Koi> = {
     if (meal && Math.hypot(meal.x - f.x, meal.y - f.y) < f.span * 0.1 + 6) {
       const food = pantry(flock);
       food.splice(food.indexOf(meal), 1);
-      flock.events.push({ x: meal.x, y: meal.y, radius: 1, amount: 0.7 });
+      flock.events.push({ x: meal.x, y: meal.y, radius: 1, amount: livingOn ? 0.9 : 0.7 });
+      if (livingOn && rt) {
+        rt.stats = recordPelletEaten(f.personality === "greedy" ? 1.2 : 1);
+      }
     }
     if (flock.passed(f, f.span * 1.3)) flock.reenter(f);
   },
 
   drawAll(flock, pen) {
+    if (isLiving(flock)) drawLilyPads(flock, pen);
     drawFood(flock, pen);
-    for (const f of flock.creatures) drawKoi(f, pen, flock);
+    const desat = isLiving(flock) ? getLiving(flock).stats.desat : 0;
+    for (const f of flock.creatures) drawKoi(f, pen, flock, desat);
+    if (isLiving(flock)) drawWeather(flock, pen);
   },
 };
+
+function drawLilyPads(flock: Flock<Koi>, pen: Pen) {
+  const rt = getLiving(flock);
+  const t = flock.time;
+  const out = pen.ink;
+  const isLight = pen.theme === "light";
+  const deep = isLight ? PAD_DEEP_LIGHT : PAD_DEEP_DARK;
+  const mid = isLight ? PAD_LIGHT : PAD_DARK;
+  const rim = isLight ? PAD_RIM_LIGHT : PAD_RIM_DARK;
+  const lotus = isLight ? LOTUS_LIGHT : LOTUS_DARK;
+
+  for (let pi = 0; pi < rt.pads.length; pi++) {
+    const pad = rt.pads[pi];
+    const cx = pad.rx * flock.width + Math.sin(t * 0.32 + pad.phase) * 5;
+    const cy = pad.ry * flock.height + Math.cos(t * 0.26 + pad.phase) * 4;
+    const pose = {
+      x: cx,
+      y: cy,
+      heading: pad.notch + Math.sin(t * 0.18 + pad.phase) * 0.08,
+      span: pad.r * 2.15,
+      depth: isLight ? 0.85 : 0.72,
+      id: 900 + pi,
+    };
+    const hasLotus = pi === 1 || pi === 2;
+
+    // Render using the same subsampled pen.shape() engine as the koi for smooth organic curves.
+    pen.shape(pose, 0.56, (u, v) => {
+      const r = Math.hypot(u, v);
+      if (r > 0.5) return false;
+      const ang = Math.atan2(v, u);
+      const edge = 0.44 + 0.012 * Math.sin(ang * 5 + pad.phase);
+      // Soft rounded V-notch cutout
+      const notchHalf = 0.26 * Math.max(0.2, Math.min(1, r / 0.18));
+      if (r > 0.04 && Math.abs(ang) < notchHalf) return false;
+      if (r > edge) return false;
+
+      out.au = 0.5 + u;
+      out.av = 0.5 + v;
+
+      if (hasLotus && r < 0.19) {
+        const petalR = 0.1 + 0.08 * Math.abs(Math.cos(ang * 3 + pad.phase * 0.5));
+        if (r < 0.055) return ink(out, ...LOTUS_CORE, INK_SHIMMER);
+        if (r < petalR) return ink(out, ...lotus, INK_SHIMMER);
+      }
+
+      const normR = r / edge;
+      // Subtle radial veins
+      const vein = normR > 0.15 && normR < 0.9 && Math.abs(Math.sin(ang * 6.5)) < 0.055;
+      if (normR > 0.84) return ink(out, ...rim, INK_SHIMMER);
+      if (vein) {
+        return ink(out, lerp(mid[0], rim[0], 0.55), lerp(mid[1], rim[1], 0.55), lerp(mid[2], rim[2], 0.55));
+      }
+      const mix = smoothstep(0.05, 0.82, normR);
+      return ink(out, lerp(deep[0], mid[0], mix), lerp(deep[1], mid[1], mix), lerp(deep[2], mid[2], mix));
+    });
+  }
+}
+
+function drawWeather(flock: Flock<Koi>, pen: Pen) {
+  const rt = getLiving(flock);
+  const rainColor = pen.theme === "light" ? RAIN_LIGHT : RAIN_DARK;
+  const rainCore = pen.theme === "light" ? RAIN_LIGHT : RAIN_CORE_DARK;
+  const petalColor = pen.theme === "light" ? PETAL_LIGHT : PETAL_DARK;
+
+  for (const d of rt.drops) {
+    const p = d.age / d.life;
+    const r = d.maxR * p;
+    const fog = clamp(0.06 + p * 0.78, 0, 0.92);
+    if (p < 0.16) {
+      // Crisp incoming raindrop splash point
+      pen.dot(d.x, d.y - (1 - p / 0.16) * 26, "|", rainColor, 0.95, clamp(0.18 + p * 1.4, 0, 0.8));
+      pen.dot(d.x, d.y, "◉", rainCore, 0.98, 0.04);
+      pen.shed(d.x, d.y, 0.12);
+    } else {
+      const outerCount = 12;
+      for (let i = 0; i < outerCount; i++) {
+        const a = (i / outerCount) * TAU;
+        const g = p < 0.45 ? "O" : p < 0.72 ? "o" : ".";
+        pen.dot(d.x + Math.cos(a) * r, d.y + Math.sin(a) * r, g, rainColor, 0.94, fog);
+      }
+      if (p > 0.28 && p < 0.82) {
+        const r2 = r * 0.54;
+        const fog2 = clamp(0.18 + p * 0.72, 0, 0.92);
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * TAU + 0.2;
+          pen.dot(d.x + Math.cos(a) * r2, d.y + Math.sin(a) * r2, ".", rainCore, 0.94, fog2);
+        }
+      }
+    }
+  }
+
+  for (const pt of rt.petals) {
+    const p = pt.age / pt.life;
+    const fade = p < 0.1 ? 1 - p / 0.1 : p > 0.82 ? (p - 0.82) / 0.18 : 0;
+    pen.dot(pt.x, pt.y, pt.glyph, petalColor, 0.96, clamp(0.06 + fade * 0.84, 0, 0.95));
+  }
+}
 
 function drawFood(flock: Flock<Koi>, pen: Pen) {
   const t = flock.time;
@@ -216,22 +550,30 @@ function drawFood(flock: Flock<Koi>, pen: Pen) {
   }
 }
 
-function drawKoi(f: Koi, pen: Pen, flock: Flock<Koi>) {
+function drawKoi(f: Koi, pen: Pen, flock: Flock<Koi>, desat = 0) {
   const k = flock.tuning as typeof DEFAULTS;
   const L = f.span;
   const n = f.nodes;
   const out = pen.ink;
   const variety = VARIETIES[f.variety % VARIETIES.length];
   const seed = f.id * 1.37;
-  const white: RGB = pen.theme === "light" ? [212, 206, 196] : WHITE;
-  const silver: RGB = pen.theme === "light" ? [178, 188, 200] : SILVER;
-  const fin: RGB = pen.theme === "light"
+  const mute = (c: RGB): RGB => (desat > 0.01 ? fadeTowardGray(c, desat) : c);
+  const white: RGB = mute(pen.theme === "light" ? [212, 206, 196] : WHITE);
+  const silver: RGB = mute(pen.theme === "light" ? [178, 188, 200] : SILVER);
+  const red = mute(RED);
+  const scarlet = mute(SCARLET);
+  const gold = mute(GOLD);
+  const yellow = mute(YELLOW);
+  const orange = mute(ORANGE);
+  const slateBlue = mute(SLATE_BLUE);
+  const copper = mute(COPPER);
+  const fin: RGB = mute(pen.theme === "light"
     ? [194, 184, 170]
     : variety === "ogon" || variety === "hariwake"
       ? GOLD_FIN
       : variety === "asagi"
         ? BLUE_FIN
-        : FIN;
+        : FIN);
 
   const spine = new Float32Array(NODES * 2);
   const arc = new Float32Array(NODES);
@@ -305,30 +647,30 @@ function drawKoi(f: Koi, pen: Pen, flock: Flock<Koi>) {
     const across = aa / w;
     switch (variety) {
       case "kohaku":
-        return patch && s < 0.8 ? ink(out, ...RED) : ink(out, ...white);
+        return patch && s < 0.8 ? ink(out, ...red) : ink(out, ...white);
       case "sanke":
         if (hash3(Math.round(s * 30), Math.round(a * 60), f.id) > 0.9 && s > 0.15) return ink(out, ...BLACK, INK_DARK);
-        return patch && s < 0.8 ? ink(out, ...RED) : ink(out, ...white);
+        return patch && s < 0.8 ? ink(out, ...red) : ink(out, ...white);
       case "showa":
         if (blotch(s, a, seed + 4) > 0.55) return ink(out, ...white);
-        return patch ? ink(out, ...RED) : ink(out, ...BLACK, INK_DARK, "%#");
+        return patch ? ink(out, ...red) : ink(out, ...BLACK, INK_DARK, "%#");
       case "ogon":
-        return ink(out, ...GOLD, INK_SHIMMER);
+        return ink(out, ...gold, INK_SHIMMER);
       case "asagi":
-        if (across > 0.65 || s < 0.12) return ink(out, ...SCARLET);
-        return ink(out, ...SLATE_BLUE, INK_SHIMMER);
+        if (across > 0.65 || s < 0.12) return ink(out, ...scarlet);
+        return ink(out, ...slateBlue, INK_SHIMMER);
       case "hariwake":
-        return patch && s < 0.82 ? ink(out, ...YELLOW, INK_SHIMMER) : ink(out, ...white);
+        return patch && s < 0.82 ? ink(out, ...yellow, INK_SHIMMER) : ink(out, ...white);
       case "tancho":
-        if (s > 0.05 && s < 0.2 && across < 0.62) return ink(out, ...RED);
+        if (s > 0.05 && s < 0.2 && across < 0.62) return ink(out, ...red);
         return ink(out, ...white);
       case "kujaku":
-        if (hash3(Math.round(s * 28), Math.round(a * 54), f.id + 11) > 0.84 && s > 0.2) return ink(out, ...COPPER, INK_DARK);
-        return patch && s < 0.82 ? ink(out, ...SCARLET, INK_SHIMMER) : ink(out, ...silver, INK_SHIMMER);
+        if (hash3(Math.round(s * 28), Math.round(a * 54), f.id + 11) > 0.84 && s > 0.2) return ink(out, ...copper, INK_DARK);
+        return patch && s < 0.82 ? ink(out, ...scarlet, INK_SHIMMER) : ink(out, ...silver, INK_SHIMMER);
       case "platinum":
         return ink(out, ...silver, INK_SHIMMER);
       default:
-        return ink(out, ORANGE[0] * (1 - 0.15 * across), ORANGE[1] * (1 - 0.15 * across), ORANGE[2], INK_SHIMMER);
+        return ink(out, orange[0] * (1 - 0.15 * across), orange[1] * (1 - 0.15 * across), orange[2], INK_SHIMMER);
     }
   });
 

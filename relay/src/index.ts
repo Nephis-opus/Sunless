@@ -21,6 +21,39 @@ const ROOM_TTL_MS = 30 * 24 * 60 * 60 * 1000 // 30 days
 const ROOM_ID_RE = /^[a-f0-9]{24,64}$/
 const JOIN_CODE_RE = /^[A-Z0-9]{4}(?:-?[A-Z0-9]{4}){3}$/
 
+// Lightweight per-isolate sliding-window rate limiter to curb room/socket spam.
+const RATE_WINDOW_MS = 60_000
+const rateBuckets = new Map<string, number[]>()
+let lastRatePrune = 0
+
+function clientIp(req: Request): string {
+  return req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'anon'
+}
+
+function checkRateLimit(bucket: string, ip: string, max: number): { ok: boolean; retryAfter: number } {
+  const now = Date.now()
+  if (now - lastRatePrune > RATE_WINDOW_MS) {
+    lastRatePrune = now
+    const cutoff = now - RATE_WINDOW_MS
+    for (const [k, list] of rateBuckets) {
+      const kept = list.filter((t) => t > cutoff)
+      if (kept.length === 0) rateBuckets.delete(k)
+      else rateBuckets.set(k, kept)
+    }
+  }
+  const key = `${bucket}:${ip}`
+  const cutoff = now - RATE_WINDOW_MS
+  const hits = (rateBuckets.get(key) || []).filter((t) => t > cutoff)
+  if (hits.length >= max) {
+    const retryAfter = Math.max(1, Math.ceil((hits[0] + RATE_WINDOW_MS - now) / 1000))
+    rateBuckets.set(key, hits)
+    return { ok: false, retryAfter }
+  }
+  hits.push(now)
+  rateBuckets.set(key, hits)
+  return { ok: true, retryAfter: 0 }
+}
+
 function formatJoinCode(raw: string): string | null {
   const clean = decodeURIComponent(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
   if (clean.length !== 16 || !JOIN_CODE_RE.test(clean)) return null
@@ -73,6 +106,10 @@ export default {
     }
 
     if (url.pathname.startsWith('/join/')) {
+      const rl = checkRateLimit('join', clientIp(request), 60)
+      if (!rl.ok) {
+        return new Response('Too many requests', { status: 429, headers: { 'retry-after': String(rl.retryAfter) } })
+      }
       const code = formatJoinCode(url.pathname.slice('/join/'.length))
       if (!code) {
         return new Response('Invalid invite code', { status: 400 })
@@ -87,6 +124,10 @@ export default {
     }
 
     if (url.pathname === '/ws') {
+      const rl = checkRateLimit('ws', clientIp(request), 30)
+      if (!rl.ok) {
+        return new Response('Too many requests', { status: 429, headers: { 'retry-after': String(rl.retryAfter) } })
+      }
       const upgrade = request.headers.get('Upgrade') || ''
       if (upgrade.toLowerCase() !== 'websocket') {
         return new Response('Expected WebSocket upgrade', { status: 426 })

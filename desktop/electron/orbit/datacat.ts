@@ -662,6 +662,7 @@ export async function openDatacatDownloadPopup(
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       partition: DATACAT_PARTITION,
     },
   })

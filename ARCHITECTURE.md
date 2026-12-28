@@ -1,6 +1,6 @@
 # Sunless Architecture Guide
 
-> **Last updated:** 2026-12-23 — reflects the **Sunless Desktop** codebase (`sunless` `0.1.0`, `app.sunless.desktop`) after removing LoreGate Music/Spotify, legacy providers, Templates, and `phone/`.
+> **Last updated:** 2026-12-29 — reflects **Sunless** `0.1.7` (`app.sunless.desktop`) plus companion Cloudflare Workers (`covers/`, `relay/`).
 
 ## Table of Contents
 1. [System Overview](#1-system-overview)
@@ -21,7 +21,10 @@
 Sunless is a local-first desktop app combining:
 - **Multi-agent Rooms** (CLI agents + Kimi/Codex/API providers + shared memory + proof checks + rewind checkpoints + packs).
 - **OpenAI-compatible proxy gateway** (`127.0.0.1:6969`, `sunless-gateway`) with optional **Tailscale Funnel** / **Cloudflare Tunnel** exposure (`electron/access.ts`).
-- **Orbit & Creator Hub** for browsing, chatting with, creating, editing, importing/exporting, and scripting JanitorAI / SillyTavern V2 characters.
+- **Orbit & Creator Hub** for browsing, chatting with, creating, editing, importing/exporting, and scripting JanitorAI / SillyTavern V2 characters — including **Orbit Exclusive Covers**, **Datacat Archive**, **Blocks**, and **Media Library** (with async `{"queued": true}` upload polling).
+- **Multiplayer Collab & Room chats** (`relay/` + `desktop/electron/collab/`) using client-side `AES-256-GCM` encryption over opaque WebSocket relays, live owner page jumps, and persistent chat history.
+- **Orbit Exclusive Covers service** (`covers/`) — verified-creator custom cover Worker backed by Cloudflare KV (`COVERS_KV`), token rotation/revocation, JanitorAI ownership checks, and per-IP rate limiting.
+- **Security & polish** — `DOMPurify` HTML sanitization for rendered bios/greetings, explicit `sandbox: true` on all Electron windows/views, optional **Living Koi Pond**, and a borderless `Sunless | Orbit | Creator` workspace slider.
 - **Bio Editor** canvas studio for rich character bios and media assets (`bio-asset://`).
 - **Datacat Leaderboard** (`electron/orbit/datacat.ts`) for creator rankings and rank lookup.
 - **LoreGate** for anime streaming, subtitle/frame grounding, and Wiki & Canon Vault extraction/AI normalization. (LoreGate Music / Spotify / hidden YouTube player have been removed.)
@@ -62,16 +65,19 @@ flowchart LR
 
 ## 3. Repository Anatomy
 
-Verified counts inside `Sunless/desktop/` as of 2026-12-23:
+Verified counts inside `Sunless/` as of `v0.1.7` (2026-12-29):
 
 | Path | Contents |
 | :--- | :--- |
-| `desktop/electron/` | **45** `.ts` files |
-| `desktop/shared/` | **16** `.ts` modules (`a2ui`, `bioTextMetrics`, `browser`, `catalog`, `cookies`, `habits`, `logos`, `markdown`, `models`, `orbit`, `plan`, `prices`, `route`, `skills`, `steps`, `types`) |
-| `desktop/src/` | **85** `.ts`/`.tsx` files + **6** `.css` files (`look-neyra.css`, `mobile.css`, `orbit.css`, `pages.css`, `styles.css`, `ui/a2ui/a2ui.css`) |
-| `desktop/scripts/` | **5** scripts (`build.mjs`, `dev.mjs`, `live.mjs`, `test-policy.mjs`, `test.mjs`) |
+| `desktop/electron/` | **51** `.ts` files (core, rooms, agents, auth, collab, orbit, loregate) |
+| `desktop/shared/` | **17** `.ts` modules |
+| `desktop/src/` | **100** `.ts`/`.tsx` files + **6** `.css` files (`look-neyra.css`, `mobile.css`, `orbit.css`, `pages.css`, `styles.css`, `ui/a2ui/a2ui.css`) |
+| `desktop/scripts/` | **5** scripts (`build.mjs`, `dev.mjs`, `live.mjs`, `test-policy.mjs`, `test.mjs`) + bundled `cloudflared` fetch step |
 | `desktop/test/` | **8** files (`engine.ts`, `fake-agent.mjs`, `live.ts`, `pages.mjs`, `perf.mjs`, `showcase.mjs`, `tour.mjs`, `unit.ts`) |
-| `desktop/docs/` | **6** docs (`README.md`, `getting-started.md`, `features.md`, `architecture.md`, `development.md`, `packs.md`) |
+| `desktop/docs/` | **6** guides (`README.md`, `getting-started.md`, `features.md`, `architecture.md`, `development.md`, `packs.md`) |
+| `covers/` | Cloudflare Worker (`sunless-covers`) serving verified-creator Orbit Exclusive Covers via KV |
+| `relay/` | Cloudflare Worker (`sunless-relay`) forwarding opaque `AES-256-GCM` multiplayer collab & watch-party packets |
+| Root docs | `README.md`, `CHANGELOG.md`, `ARCHITECTURE.md`, `SECURITY.md`, `CONTRIBUTING.md`, `AGENTS.md`, `devlog.json`, `LICENSE` |
 
 ---
 
@@ -167,4 +173,4 @@ Defined across `desktop/shared/models.ts`, `desktop/shared/cookies.ts`, and `des
 
 - **Build (`scripts/build.mjs`):** `esbuild` bundles `electron/main.ts` → `out/main.cjs` and `electron/preload.ts` → `out/preload.cjs`; `vite build` outputs `out/renderer/`.
 - **Typecheck:** `cd desktop && npm run typecheck` (`tsc --noEmit && tsc --noEmit -p electron`).
-- **Tests (`scripts/test.mjs`):** runs `scripts/test-policy.mjs` plus bundled `test/unit.ts` and `test/engine.ts` via Node's test runner (note: tests that import `electron` transitively require a mock in plain Node).
+- **Tests (`scripts/test.mjs`):** runs `scripts/test-policy.mjs` (`104/104` policy checks) plus bundled `test/unit.ts` (`83/83` unit tests) via Node's test runner.

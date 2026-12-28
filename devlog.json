@@ -1,10 +1,11 @@
 [
   {
-    "id": "devlog-living-koi-pond",
-    "date": "2026-12-28",
-    "tag": "devlog",
-    "title": "Coming next: Living Koi Pond",
-    "body": "Someone in Discord suggested the koi should shrink and thin out if you stop feeding them — so that's coming in the next build as an optional toggle in Settings → Appearance (off by default).\n\nReal-time hunger & growth, persistent pond state, per-fish personalities (greedy, lazy, shy, bold), cursor curiosity, right-click food arcs, double-click splashes, lily pads, and weather modes (Auto, Calm, Rain ripples, and drifting Petals)."
+    "id": "v0-1-7-update",
+    "date": "2026-12-29",
+    "tag": "update",
+    "version": "0.1.7",
+    "title": "Media Library, Blocks, Workspace Slider & Security Hardening",
+    "body": "Major polish, safety, and Creator Hub upgrade.\n\n• Media Library in Creator Hub — JanitorAI folders, multi-file & drag-and-drop uploads with live in-grid upload/processing cards (handles async {\"queued\": true} responses cleanly), rename, move, delete, URL copy, and pagination.\n• Blocks in Orbit → Settings — manage blocked Creators, Characters, and Tags & Keywords directly with partial-safe PATCH updates.\n• New borderless Sunless | Orbit | Creator sliding workspace switcher in the sidebar with logos, removing duplicate back/jump buttons.\n• Living Koi Pond (optional, off by default in Settings → Appearance) — hunger & growth, persistent pond state, personalities, cursor curiosity, right-click feeding, double-click splashes, lily pads & lotus blooms, rain ripples, and petals.\n• Models page — inline Copy ID button on every model card (connected or not) and tightened default-zoom spacing with no unnecessary scrollbar.\n• Fixed Kimi icon contrast on active white tab pills.\n• Security & reliability: DOMPurify HTML sanitization for rendered bios/greetings, explicit Electron sandbox on Datacat downloads, rate-limited & hardened covers/relay Workers, and Tailscale AccessTunnel stability fixes (longer probe timeouts, bounded reconnects, no false drops)."
   },
   {
     "id": "v0-1-6-update",

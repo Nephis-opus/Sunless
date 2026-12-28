@@ -1,4 +1,82 @@
+import DOMPurify from 'dompurify'
 import { isAnimatedWebpBytes, isGifBytes, JANITOR_CDN_URL } from '../../../shared/orbit'
+
+const SAFE_BIO_TAGS = [
+  'div', 'span', 'p', 'br', 'hr',
+  'strong', 'b', 'em', 'i', 'u', 's', 'del', 'mark', 'small', 'sub', 'sup',
+  'code', 'pre', 'blockquote', 'q', 'cite', 'abbr',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'ul', 'ol', 'li', 'dl', 'dt', 'dd',
+  'a', 'img', 'figure', 'figcaption',
+  'details', 'summary',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
+  'center', 'font',
+]
+
+const SAFE_BIO_ATTRS = [
+  'style', 'class', 'id', 'title', 'align', 'dir', 'lang',
+  'href', 'target', 'rel',
+  'src', 'alt', 'width', 'height', 'loading',
+  'open', 'colspan', 'rowspan', 'color', 'face', 'size',
+]
+
+const DANGEROUS_STYLE_RE = /(?:expression\s*\(|javascript\s*:|vbscript\s*:|-moz-binding\s*:|behavior\s*:)/i
+let purifyHookInstalled = false
+
+function sanitizeRenderedBioHtml(html: string): string {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return html
+  }
+  if (!purifyHookInstalled) {
+    DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+      if (node.tagName === 'A') {
+        const href = (node.getAttribute('href') || '').trim()
+        if (!/^https?:\/\//i.test(href)) {
+          node.removeAttribute('href')
+        } else {
+          node.setAttribute('target', '_blank')
+          node.setAttribute('rel', 'noopener noreferrer')
+        }
+      }
+      if (node.tagName === 'IMG') {
+        const src = (node.getAttribute('src') || '').trim()
+        const okSrc =
+          /^https?:\/\//i.test(src) ||
+          /^bio-asset:\/\//i.test(src) ||
+          /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,/i.test(src)
+        if (!okSrc) node.removeAttribute('src')
+        node.setAttribute('loading', 'lazy')
+      }
+      if (node.hasAttribute('style')) {
+        const raw = node.getAttribute('style') || ''
+        if (DANGEROUS_STYLE_RE.test(raw)) {
+          node.setAttribute(
+            'style',
+            raw
+              .replace(/expression\s*\(/gi, 'invalid(')
+              .replace(/javascript\s*:/gi, 'invalid:')
+              .replace(/vbscript\s*:/gi, 'invalid:')
+              .replace(/-moz-binding\s*:/gi, 'invalid:')
+              .replace(/behavior\s*:/gi, 'invalid:'),
+          )
+        }
+      }
+    })
+    purifyHookInstalled = true
+  }
+  return DOMPurify.sanitize(html, {
+    ALLOWED_TAGS: SAFE_BIO_TAGS,
+    ALLOWED_ATTR: SAFE_BIO_ATTRS,
+    FORBID_TAGS: [
+      'script', 'style', 'iframe', 'object', 'embed', 'form', 'input',
+      'button', 'textarea', 'select', 'option', 'link', 'meta', 'base',
+      'svg', 'math', 'noscript', 'template', 'video', 'audio', 'source',
+    ],
+    FORBID_ATTR: ['srcdoc', 'formaction', 'xlink:href', 'action'],
+    ALLOW_DATA_ATTR: false,
+    ALLOW_UNKNOWN_PROTOCOLS: false,
+  })
+}
 
 export const ORBIT_TAGS = [
   'All',
@@ -146,19 +224,25 @@ export function renderOrbitRichHtml(raw?: string | null): string {
     return key
   }
 
-  // Strip unsafe tags, scripts, styles, iframes, and inline event handlers
-  text = text
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
-    .replace(/<object[\s\S]*?<\/object>/gi, '')
-    .replace(/<embed[\s\S]*?<\/embed>/gi, '')
-    .replace(/<form[\s\S]*?<\/form>/gi, '')
-    .replace(/<link[^>]*>/gi, '')
-    .replace(/<meta[^>]*>/gi, '')
-    .replace(/\son\w+\s*=\s*["'][^"']*["']/gi, '')
-    .replace(/\son\w+\s*=\s*[^>\s]+/gi, '')
-    .replace(/javascript:/gi, '')
+  // Strip unsafe tags, scripts, styles, iframes, SVG/MathML, and inline event handlers iteratively
+  let prevText = ''
+  for (let pass = 0; pass < 4 && prevText !== text; pass++) {
+    prevText = text
+    text = text
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<style[\s\S]*?<\/style>/gi, '')
+      .replace(/<iframe[\s\S]*?<\/iframe>/gi, '')
+      .replace(/<object[\s\S]*?<\/object>/gi, '')
+      .replace(/<embed[\s\S]*?<\/embed>/gi, '')
+      .replace(/<form[\s\S]*?<\/form>/gi, '')
+      .replace(/<svg[\s\S]*?<\/svg>/gi, '')
+      .replace(/<math[\s\S]*?<\/math>/gi, '')
+      .replace(/<link[^>]*>/gi, '')
+      .replace(/<meta[^>]*>/gi, '')
+      .replace(/\son\w+\s*=\s*["'][^"']*["']/gi, '')
+      .replace(/\son\w+\s*=\s*[^>\s]+/gi, '')
+      .replace(/javascript:/gi, '')
+  }
 
   // Drop full-area SVG feTurbulence procedural noise layers that kill scroll framerate in Chromium
   text = stripHeavyNoiseSvgLayers(text)
@@ -256,7 +340,8 @@ export function renderOrbitRichHtml(raw?: string | null): string {
     }
   }
 
-  return text.replace(/\uE000OTOK\d+E\uE001/g, '').trim()
+  const assembled = text.replace(/\uE000OTOK\d+E\uE001/g, '').trim()
+  return sanitizeRenderedBioHtml(assembled)
 }
 
 export function buildStandaloneBioHtml(title: string, richHtml: string): string {

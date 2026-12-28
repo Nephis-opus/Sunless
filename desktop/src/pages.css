@@ -549,9 +549,12 @@ input[type=number].select{width:64px}
 @media (max-width:640px){.accessguide{grid-template-columns:1fr}.accessdeckstage{margin:6px auto}.accessdeckcontent{align-items:center;text-align:center}}
 
 /* Models catalog */
-.modelsect{position:relative;display:flex;flex-direction:column;gap:14px;padding-top:4px;z-index:1}
+.page.models-page{padding:36px 24px 24px}
+.page.models-page>.pagebody{gap:20px}
+.page.models-page .libbody{gap:18px}
+.modelsect{position:relative;display:flex;flex-direction:column;gap:12px;padding-top:2px;z-index:1}
 .modelsect:has(.modelvariant.open){z-index:30}
-.modelsect+.modelsect{padding-top:20px;border-top:1px solid var(--line)}
+.modelsect+.modelsect{padding-top:16px;border-top:1px solid var(--line)}
 .modelsecthead{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .modelsecttitle{display:flex;align-items:center;gap:11px;min-width:0;flex:1}
 .modelsecttitle .mark{flex:none}
@@ -568,6 +571,12 @@ input[type=number].select{width:64px}
 .modelcardtitle{display:flex;align-items:center;gap:7px;min-width:0}
 .modelcardtitle .mark{flex:none}
 .modelcardtitle b{font-size:14px;font-weight:500;letter-spacing:-.01em;color:var(--ink);line-height:1.3}
+.modelid-btn{display:inline-flex;align-items:center;gap:5px;max-width:100%;margin-top:3px;padding:1px 0;border:0;background:transparent;color:var(--dim);cursor:pointer;text-align:left;transition:color 140ms var(--out)}
+.modelid-btn .modelid{margin-top:0;color:inherit}
+.modelid-btn svg{width:12px;height:12px;flex:none;opacity:.62;transition:opacity 140ms var(--out),color 140ms var(--out)}
+.modelid-btn:hover{color:var(--ink)}
+.modelid-btn:hover svg,.modelid-btn.is-copied svg{opacity:1}
+.modelid-btn.is-copied{color:var(--ink)}
 .modelid{display:block;max-width:100%;margin-top:3px;font:11.5px var(--mono);color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 .modelvariant{position:relative;flex:none}

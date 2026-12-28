@@ -5,6 +5,7 @@
 interface Env {
   COVERS_KV: KVNamespace
   COVERS_ADMIN_KEY?: string
+  REQUIRE_OWNERSHIP_CHECK?: string
 }
 
 interface CreatorRecord {
@@ -23,12 +24,82 @@ interface CoverMeta {
   size: number
   updatedAt: number
   url: string
+  ownershipVerified?: boolean
 }
 
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024 // 6 MiB (supports animated WebP / GIF)
 const ALLOWED_MIME = new Set(['image/webp', 'image/png', 'image/jpeg', 'image/gif'])
 const BOT_ID_RE = /^[a-z0-9:_-]{8,96}$/i
 const MAX_BATCH = 64
+
+// Lightweight per-isolate sliding-window rate limiter (zero extra KV cost).
+const RATE_WINDOW_MS = 60_000
+const rateBuckets = new Map<string, number[]>()
+let lastRatePrune = 0
+
+function clientIp(req: Request): string {
+  return req.headers.get('cf-connecting-ip') || req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'anon'
+}
+
+function checkRateLimit(bucket: string, ip: string, max: number): { ok: boolean; retryAfter: number } {
+  const now = Date.now()
+  if (now - lastRatePrune > RATE_WINDOW_MS) {
+    lastRatePrune = now
+    const cutoff = now - RATE_WINDOW_MS
+    for (const [k, list] of rateBuckets) {
+      const kept = list.filter((t) => t > cutoff)
+      if (kept.length === 0) rateBuckets.delete(k)
+      else rateBuckets.set(k, kept)
+    }
+  }
+  const key = `${bucket}:${ip}`
+  const cutoff = now - RATE_WINDOW_MS
+  const hits = (rateBuckets.get(key) || []).filter((t) => t > cutoff)
+  if (hits.length >= max) {
+    const retryAfter = Math.max(1, Math.ceil((hits[0] + RATE_WINDOW_MS - now) / 1000))
+    rateBuckets.set(key, hits)
+    return { ok: false, retryAfter }
+  }
+  hits.push(now)
+  rateBuckets.set(key, hits)
+  return { ok: true, retryAfter: 0 }
+}
+
+async function checkJanitorOwnership(
+  botId: string,
+  creatorId: string,
+): Promise<'match' | 'mismatch' | 'unknown'> {
+  if (botId.startsWith('datacat:')) return 'mismatch'
+  const ac = new AbortController()
+  const timer = setTimeout(() => ac.abort(), 4_000)
+  try {
+    const res = await fetch(`https://janitorai.com/hampter/characters/${encodeURIComponent(botId)}`, {
+      method: 'GET',
+      headers: {
+        accept: 'application/json',
+        'user-agent': 'Sunless-Covers/1.0',
+      },
+      signal: ac.signal,
+    })
+    if (!res.ok) return 'unknown'
+    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    if (!data || typeof data !== 'object') return 'unknown'
+    const nested = data.data && typeof data.data === 'object' ? (data.data as Record<string, unknown>) : null
+    const rawOwner =
+      data.creator_id ??
+      data.creatorId ??
+      nested?.creator_id ??
+      nested?.creatorId ??
+      ''
+    const owner = String(rawOwner || '').trim().toLowerCase()
+    if (!owner) return 'unknown'
+    return owner === creatorId.trim().toLowerCase() ? 'match' : 'mismatch'
+  } catch {
+    return 'unknown'
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 function json(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
@@ -108,6 +179,8 @@ export default {
 
     // ---- Public batch lookup for Orbit Discover / Library / Chats ----
     if (path === '/covers/batch' && request.method === 'POST') {
+      const rl = checkRateLimit('batch', clientIp(request), 60)
+      if (!rl.ok) return json({ ok: false, error: 'Rate limit exceeded' }, 429, { 'retry-after': String(rl.retryAfter) })
       let body: { ids?: unknown }
       try {
         body = (await request.json()) as { ids?: unknown }
@@ -137,6 +210,8 @@ export default {
 
     // ---- Public immutable image serving (cached aggressively at Cloudflare edge) ----
     if (path.startsWith('/img/') && request.method === 'GET') {
+      const rl = checkRateLimit('img', clientIp(request), 240)
+      if (!rl.ok) return new Response('Too many requests', { status: 429, headers: { 'retry-after': String(rl.retryAfter) } })
       const rest = path.slice('/img/'.length).split('/')
       const botId = normalizeBotId(rest[0] || '')
       const hash = (rest[1] || '').replace(/[^a-f0-9]/gi, '').toLowerCase()
@@ -162,6 +237,9 @@ export default {
 
     // ---- Upload / replace an Orbit Exclusive Cover (verified creators only) ----
     if (path.startsWith('/covers/') && request.method === 'PUT') {
+      const rl = checkRateLimit('upload', clientIp(request), 15)
+      if (!rl.ok) return json({ ok: false, error: 'Too many uploads, slow down' }, 429, { 'retry-after': String(rl.retryAfter) })
+      const admin = isAdmin(request, env)
       const creator = await resolveCreator(request, env)
       if (!creator) return json({ ok: false, error: 'Verified creator key required' }, 401)
       const botId = normalizeBotId(path.slice('/covers/'.length))
@@ -179,8 +257,22 @@ export default {
       }
 
       const existing = await env.COVERS_KV.get<CoverMeta>(`meta:${botId}`, 'json')
-      if (existing && existing.creatorId !== creator.creatorId && !isAdmin(request, env)) {
+      if (existing && existing.creatorId !== creator.creatorId && !admin) {
         return json({ ok: false, error: 'This bot already has a cover set by another verified creator' }, 403)
+      }
+
+      let ownershipVerified = false
+      if (!admin) {
+        const ownership = await checkJanitorOwnership(botId, creator.creatorId)
+        if (ownership === 'mismatch') {
+          return json({ ok: false, error: 'This bot does not belong to your verified JanitorAI account' }, 403)
+        }
+        if (ownership === 'unknown' && env.REQUIRE_OWNERSHIP_CHECK === 'true') {
+          return json({ ok: false, error: 'Could not verify bot ownership with JanitorAI right now' }, 503)
+        }
+        ownershipVerified = ownership === 'match'
+      } else {
+        ownershipVerified = true
       }
 
       const hash = (await sha256Hex(new Uint8Array(buf))).slice(0, 16)
@@ -194,6 +286,7 @@ export default {
         size: buf.byteLength,
         updatedAt: Date.now(),
         url: imgUrl,
+        ownershipVerified,
       }
 
       await Promise.all([
@@ -208,6 +301,8 @@ export default {
 
     // ---- Delete an Orbit Exclusive Cover (owner creator or admin) ----
     if (path.startsWith('/covers/') && request.method === 'DELETE') {
+      const rl = checkRateLimit('delete', clientIp(request), 20)
+      if (!rl.ok) return json({ ok: false, error: 'Rate limit exceeded' }, 429, { 'retry-after': String(rl.retryAfter) })
       const botId = normalizeBotId(path.slice('/covers/'.length))
       if (!botId) return json({ ok: false, error: 'Invalid bot ID' }, 400)
       const admin = isAdmin(request, env)
@@ -227,6 +322,8 @@ export default {
 
     // ---- Admin: add/list/revoke verified creators ----
     if (path === '/admin/creators' && request.method === 'POST') {
+      const rl = checkRateLimit('admin', clientIp(request), 20)
+      if (!rl.ok) return json({ ok: false, error: 'Rate limit exceeded' }, 429, { 'retry-after': String(rl.retryAfter) })
       if (!isAdmin(request, env)) return json({ ok: false, error: 'Forbidden' }, 403)
       let body: { creatorId?: string; handle?: string }
       try {
@@ -237,6 +334,11 @@ export default {
       const creatorId = String(body.creatorId || '').trim().toLowerCase()
       const handle = String(body.handle || creatorId).trim().slice(0, 48)
       if (!creatorId || creatorId.length < 3) return json({ ok: false, error: 'Missing creatorId' }, 400)
+      // Revoke the creator's previous token hash before issuing a replacement.
+      const prevRec = await env.COVERS_KV.get<CreatorRecord>(`creator:${creatorId}`, 'json')
+      if (prevRec?.tokenHash) {
+        await env.COVERS_KV.delete(`tok:${prevRec.tokenHash}`).catch(() => {})
+      }
       const rawBytes = new Uint8Array(24)
       crypto.getRandomValues(rawBytes)
       const rawToken = 'slc_' + Array.from(rawBytes).map((b) => b.toString(16).padStart(2, '0')).join('')
@@ -246,7 +348,7 @@ export default {
         env.COVERS_KV.put(`tok:${tokenHash}`, JSON.stringify(rec)),
         env.COVERS_KV.put(`creator:${creatorId}`, JSON.stringify(rec)),
       ])
-      return json({ ok: true, creatorId, handle, token: rawToken })
+      return json({ ok: true, creatorId, handle, token: rawToken, rotatedPrevious: Boolean(prevRec?.tokenHash) })
     }
 
     if (path.startsWith('/admin/creators/') && request.method === 'DELETE') {

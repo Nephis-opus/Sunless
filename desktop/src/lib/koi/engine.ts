@@ -1,6 +1,6 @@
 /* Based on ascii-animals (MIT License, Copyright (c) 2026 drewdi). */
 import { Flock, type Animal, type Creature, type Tuning } from "./flock";
-import { koi } from "./koi";
+import { koi, setKoiCursor, splashKoiPond, syncLivingStats, tossFoodArc, type Koi } from "./koi";
 import { AsciiRenderer, type Theme } from "./renderer";
 
 const STEP = 1 / 60;
@@ -39,6 +39,13 @@ export class KoiEngine<C extends Creature = Creature> {
     this.intersectionObserver.observe(canvas);
 
     window.addEventListener("pointerdown", this.onPointerDown, { passive: true });
+    if (animal.key === "koi") {
+      window.addEventListener("pointermove", this.onPointerMove, { passive: true });
+      canvas.addEventListener("pointerleave", this.onPointerLeave, { passive: true });
+      canvas.addEventListener("dblclick", this.onDoubleClick);
+      canvas.addEventListener("contextmenu", this.onContextMenu);
+      if (this.tuning.living) syncLivingStats(this.flock as unknown as Flock<Koi>);
+    }
 
     this.resize();
     document.fonts?.load(`600 16px ${getComputedStyle(canvas).fontFamily}`);
@@ -51,10 +58,39 @@ export class KoiEngine<C extends Creature = Creature> {
     this.resizeObserver.disconnect();
     this.intersectionObserver.disconnect();
     window.removeEventListener("pointerdown", this.onPointerDown);
+    window.removeEventListener("pointermove", this.onPointerMove);
+    this.canvas.removeEventListener("pointerleave", this.onPointerLeave);
+    this.canvas.removeEventListener("dblclick", this.onDoubleClick);
+    this.canvas.removeEventListener("contextmenu", this.onContextMenu);
   }
 
   setTheme(theme: Theme) {
     this.renderer.setTheme(theme);
+  }
+
+  setLiving(enabled: boolean) {
+    if (this.flock.animal.key !== "koi") return;
+    this.tuning.living = enabled;
+    if (enabled) {
+      syncLivingStats(this.flock as unknown as Flock<Koi>);
+    } else {
+      this.tuning.density = koi.defaults.density;
+      this.tuning.size = koi.defaults.size;
+      this.tuning.speed = koi.defaults.speed;
+      setKoiCursor(this.flock as unknown as Flock<Koi>, 0, 0, false);
+    }
+  }
+
+  syncLiving() {
+    if (this.flock.animal.key !== "koi" || !this.tuning.living) return;
+    syncLivingStats(this.flock as unknown as Flock<Koi>);
+  }
+
+  feedNow() {
+    if (this.flock.animal.key !== "koi") return;
+    const f = this.flock as unknown as Flock<Koi>;
+    if (f.width < 10 || f.height < 10) return;
+    tossFoodArc(f, f.width * 0.5, f.height * 0.42, 16);
   }
 
   private resize() {
@@ -91,5 +127,32 @@ export class KoiEngine<C extends Creature = Creature> {
     if (e.target !== this.canvas) return;
     const rect = this.canvas.getBoundingClientRect();
     this.flock.startle(e.clientX - rect.left, e.clientY - rect.top);
+  };
+
+  private onPointerMove = (e: PointerEvent) => {
+    if (!this.tuning.living || this.flock.animal.key !== "koi") return;
+    const rect = this.canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const inside = x >= 0 && y >= 0 && x <= rect.width && y <= rect.height;
+    setKoiCursor(this.flock as unknown as Flock<Koi>, x, y, inside);
+  };
+
+  private onPointerLeave = () => {
+    if (!this.tuning.living || this.flock.animal.key !== "koi") return;
+    setKoiCursor(this.flock as unknown as Flock<Koi>, 0, 0, false);
+  };
+
+  private onDoubleClick = (e: MouseEvent) => {
+    if (!this.tuning.living || this.flock.animal.key !== "koi") return;
+    const rect = this.canvas.getBoundingClientRect();
+    splashKoiPond(this.flock as unknown as Flock<Koi>, e.clientX - rect.left, e.clientY - rect.top);
+  };
+
+  private onContextMenu = (e: MouseEvent) => {
+    if (!this.tuning.living || this.flock.animal.key !== "koi") return;
+    e.preventDefault();
+    const rect = this.canvas.getBoundingClientRect();
+    tossFoodArc(this.flock as unknown as Flock<Koi>, e.clientX - rect.left, e.clientY - rect.top, 14);
   };
 }

@@ -10,6 +10,7 @@ import { desk } from '../../lib/desk'
 import { AsciiHeadline } from '../../ui/AsciiHeadline'
 import { Toggle } from '../../ui/bits'
 import { IconGoogle, IconPlus, IconSearch } from '../../ui/icons'
+import { OrbitBlocksSection } from './OrbitBlocksSection'
 import { OrbitPersonaCardTile } from './OrbitPersonasView'
 
 type OrbitInfo = {
@@ -40,6 +41,8 @@ export function OrbitOptionsView({
   onToggleExclusiveCovers,
   coverCreator,
   onCoverCreatorChange,
+  onOpenBotId,
+  onOpenCreator,
   say,
 }: {
   refreshSeq?: number
@@ -53,6 +56,8 @@ export function OrbitOptionsView({
   onToggleExclusiveCovers?: (next: boolean) => void
   coverCreator?: OrbitCoverCreatorInfo | null
   onCoverCreatorChange?: (info: OrbitCoverCreatorInfo | null) => void
+  onOpenBotId?: (botId: string) => void
+  onOpenCreator?: (creatorId: string) => void
   say: (t: string) => void
 }) {
   const [info, setInfo] = useState<OrbitInfo | null>(null)
@@ -699,6 +704,13 @@ export function OrbitOptionsView({
           )}
         </div>
       </section>
+
+      <OrbitBlocksSection
+        connected={Boolean(acct?.connected && !acct?.expired)}
+        onOpenBotId={onOpenBotId}
+        onOpenCreator={onOpenCreator}
+        say={say}
+      />
 
       {switchOpen && createPortal(
         <div
