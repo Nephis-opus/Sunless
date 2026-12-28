@@ -76,22 +76,15 @@ class DeviceStorageTest {
     }
 
     @Test
-    fun appToolsOnlyExposedInFullPhoneAccessMode() = runBlocking {
+    fun appToolsDisabledOnSunlessAndroid() = runBlocking {
         val fakeCtx = ContextWrapper(null)
         val fullNames = AndroidTools.schemasJson(
             hasWorkspace = true,
             hasCrew = false,
             fullPhoneAccess = true,
         ).map { it["name"]?.toString().orEmpty() }
-        assertTrue(fullNames.any { it.contains("list_apps") })
-        assertTrue(fullNames.any { it.contains("uninstall_app") })
-
-        val normalNames = AndroidTools.schemasJson(
-            hasWorkspace = true,
-            hasCrew = false,
-            fullPhoneAccess = false,
-        ).map { it["name"]?.toString().orEmpty() }
-        assertFalse(normalNames.any { it.contains("list_apps") })
+        assertFalse(fullNames.any { it.contains("list_apps") })
+        assertFalse(fullNames.any { it.contains("uninstall_app") })
 
         val denied = AndroidTools.runTool(
             context = fakeCtx,
@@ -103,6 +96,6 @@ class DeviceStorageTest {
             onAskCrewmate = { _, _ -> "" },
             onRequestApproval = { _, _, _ -> true },
         )
-        assertTrue(denied.content.contains("Full access"))
+        assertTrue(denied.content.contains("disabled"))
     }
 }

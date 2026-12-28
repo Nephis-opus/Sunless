@@ -149,27 +149,6 @@ object AndroidTools {
                 required = listOf("path"),
             ))
         }
-        if (fullPhoneAccess) {
-            add(toolSchema(
-                name = "list_apps",
-                description = "List installed apps on the user's phone with package name, total size (app + data + cache), and last-used date to find heavy or unused apps.",
-                props = mapOf(
-                    "include_system" to ("boolean" to "Set true to include system apps (default false, user apps only)"),
-                    "sort_by" to ("string" to "Sort order: 'size' (largest first, default), 'unused' (oldest used first), or 'name'"),
-                    "unused_days" to ("integer" to "Optional filter: only apps not opened in at least this many days (e.g. 30 or 60)"),
-                    "limit" to ("integer" to "Max apps to return (default 80)"),
-                ),
-                required = emptyList(),
-            ))
-            add(toolSchema(
-                name = "uninstall_app",
-                description = "Open Android's native 1-tap uninstall confirmation dialog for a specific app package name.",
-                props = mapOf(
-                    "package_name" to ("string" to "Exact Android package name, e.g. com.example.app"),
-                ),
-                required = listOf("package_name"),
-            ))
-        }
     }
 
     suspend fun workspaceSnapshot(
