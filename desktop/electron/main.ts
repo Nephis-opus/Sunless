@@ -65,11 +65,18 @@ import type { RoomMeta } from '../shared/types'
 import { fetchSoundCloudAudio, matchMetadataToSoundCloud, resolveSoundCloudTrack, searchMusicCatalog } from './orbit/soundcloud'
 import {
   disposeDatacatClient,
+  fetchDatacatArchive,
   fetchDatacatCharacterMeta,
   fetchDatacatRanking,
   findDatacatCreatorRank,
   openDatacatDownloadPopup,
 } from './orbit/datacat'
+import {
+  deleteExclusiveCover,
+  fetchCoversBatch,
+  uploadExclusiveCover,
+  verifyCoverCreatorToken,
+} from './orbit/covers'
 import { extractPngTextChunk } from './orbit/png'
 import {
   closeLoregateMediaServer,
@@ -1951,7 +1958,11 @@ function wire() {
   h('orbit:notifications:readAll', () => orbitClient.markAllNotificationsRead())
   h('orbit:notifications:archiveAll', () => orbitClient.archiveAllNotifications())
   h('orbit:resolve', (q: string) => orbitClient.resolveQuery(String(q ?? '')))
-  h('orbit:bot', (botId: string) => orbitClient.fetchBotDetails(String(botId ?? ''), { ensureFull: true }))
+  h('orbit:bot', (botId: string) => {
+    const id = String(botId ?? '').trim()
+    if (id.toLowerCase().startsWith('datacat:')) return orbitStore.getCard(id)
+    return orbitClient.fetchBotDetails(id, { ensureFull: true })
+  })
   h('orbit:bot:scripts', (botId: string, isOwner?: boolean) => orbitClient.fetchBotScripts(String(botId ?? ''), Boolean(isOwner)))
   h('orbit:bot:reviews', (botId: string, page?: number, size?: number, sortBy?: 'likes' | 'latest' | 'oldest') =>
     orbitClient.fetchBotReviews(String(botId ?? ''), page, size, sortBy),
@@ -2247,6 +2258,50 @@ function wire() {
   )
   h('orbit:leaderboard', (params?: Record<string, unknown>) => fetchDatacatRanking(params as any))
   h('orbit:leaderboard:rank', (params?: Record<string, unknown>) => findDatacatCreatorRank(params as any))
+  h('orbit:archive:list', (params?: Record<string, unknown>) => fetchDatacatArchive(params as any))
+
+  // ---- Orbit Exclusive Covers (verified creators only) ----
+  h('orbit:covers:batch', (ids: string[], opts?: { forceRefresh?: boolean }) =>
+    fetchCoversBatch(Array.isArray(ids) ? ids.map(String) : [], opts),
+  )
+  h('orbit:covers:me', async () => {
+    const token = store.keys()['orbit:covers-token'] ?? ''
+    if (!token.trim()) return { ok: false, configured: false }
+    return verifyCoverCreatorToken(token)
+  })
+  h('orbit:covers:setToken', async (rawToken: string) => {
+    const clean = String(rawToken ?? '').trim()
+    if (!clean) {
+      store.setKey('orbit:covers-token', '')
+      return { ok: false, configured: false }
+    }
+    const verified = await verifyCoverCreatorToken(clean)
+    if (!verified.ok) return verified
+    store.setKey('orbit:covers-token', clean)
+    return verified
+  })
+  h('orbit:covers:clearToken', () => {
+    store.setKey('orbit:covers-token', '')
+    return { ok: true, configured: false }
+  })
+  h('orbit:covers:upload', async (payload: { botId: string; bytes: Uint8Array | ArrayBuffer | number[]; mimeType: string }) => {
+    const token = store.keys()['orbit:covers-token'] ?? ''
+    if (!token.trim()) return { ok: false, error: 'Verified creator key required' }
+    const raw = payload?.bytes
+    const bytes = raw instanceof Uint8Array
+      ? raw
+      : raw instanceof ArrayBuffer
+        ? new Uint8Array(raw)
+        : Array.isArray(raw)
+          ? new Uint8Array(raw)
+          : new Uint8Array(0)
+    return uploadExclusiveCover(String(payload?.botId ?? ''), bytes, String(payload?.mimeType ?? ''), token)
+  })
+  h('orbit:covers:delete', async (botId: string) => {
+    const token = store.keys()['orbit:covers-token'] ?? ''
+    if (!token.trim()) return { ok: false, error: 'Verified creator key required' }
+    return deleteExclusiveCover(String(botId ?? ''), token)
+  })
 
   h('orbit:chats:folders', () => orbitClient.listChatFolders())
   h('orbit:chats:folder:create', (name: string) => orbitClient.createChatFolder(String(name ?? '')))
@@ -2263,30 +2318,33 @@ function wire() {
   h('orbit:chats:folder:removeChat', (folderId: string, chatId: number) =>
     orbitClient.removeChatFromFolder(String(folderId ?? ''), Number(chatId)),
   )
-  h('orbit:datacat:pullCard', async (botId: string) => {
-    const cleanId = String(botId ?? '').trim().toLowerCase()
-    if (!cleanId) return { ok: false, error: 'Missing character ID' }
+  h('orbit:datacat:pullCard', async (botId: string, opts?: { namespace?: boolean; preview?: Record<string, unknown> }) => {
+    const rawInput = String(botId ?? '').trim().toLowerCase()
+    const rawId = rawInput.replace(/^datacat:/i, '')
+    if (!rawId) return { ok: false, error: 'Missing character ID' }
+    const storageId = opts?.namespace ? `datacat:${rawId}` : rawId
+    const preview = opts?.preview && typeof opts.preview === 'object' ? opts.preview : undefined
 
-    const existing = orbitStore.getCard(cleanId)
+    const existing = orbitStore.getCard(storageId)
     const sessionFallback = !existing?.avatar || !existing?.name
-      ? orbitStore.listSessions().find((s) => String(s.botId || '').toLowerCase() === cleanId)
+      ? orbitStore.listSessions().find((s) => String(s.botId || '').toLowerCase() === storageId)
       : undefined
-    let creatorId = existing?.creatorId || ''
-    let metaName = ''
-    let metaCreatorName = ''
-    let metaDesc = ''
+    let creatorId = existing?.creatorId || String(preview?.creatorId ?? '').trim().toLowerCase() || ''
+    let metaName = String(preview?.name ?? '').trim()
+    let metaCreatorName = String(preview?.creatorName ?? '').trim()
+    let metaDesc = String(preview?.description ?? '').trim()
 
     if (!creatorId) {
-      const meta = await fetchDatacatCharacterMeta(cleanId)
+      const meta = await fetchDatacatCharacterMeta(rawId)
       if (!meta.ok) return meta
       creatorId = meta.creatorId
-      metaName = meta.name
-      metaCreatorName = meta.creatorName
-      metaDesc = meta.description
+      metaName = metaName || meta.name
+      metaCreatorName = metaCreatorName || meta.creatorName
+      metaDesc = metaDesc || meta.description
     }
 
     const dl = await openDatacatDownloadPopup(win, {
-      botId: cleanId,
+      botId: rawId,
       botName: existing?.name || metaName || undefined,
       creatorId,
     })
@@ -2347,10 +2405,10 @@ function wire() {
     const firstMessage = greetings[0]?.text || existing?.firstMessage || ''
 
     const nextCard: OrbitCard = {
-      id: cleanId,
+      id: storageId,
       name: existing?.name || sessionFallback?.botName || metaName || parsed.name || 'Unnamed Character',
       chatName: existing?.chatName || (parsed.name && (existing?.name || metaName) && parsed.name !== (existing?.name || metaName) ? parsed.name : undefined),
-      avatar: existing?.avatar || sessionFallback?.botAvatar || '',
+      avatar: existing?.avatar || sessionFallback?.botAvatar || String(preview?.avatar ?? '').trim() || '',
       creatorId: existing?.creatorId || creatorId || creatorMatch?.[1]?.toLowerCase() || '',
       creatorName:
         existing?.creatorName && existing.creatorName !== 'Creator'
@@ -2359,9 +2417,9 @@ function wire() {
       creatorAvatar: existing?.creatorAvatar || '',
       category: existing?.category || parsed.tags[0] || 'General',
       tags: existing?.tags?.length ? existing.tags : parsed.tags,
-      tokens: existing?.tokens || 0,
-      chats: existing?.chats || 0,
-      messages: existing?.messages || 0,
+      tokens: existing?.tokens || Number(preview?.totalTokens ?? 0) || 0,
+      chats: existing?.chats || Number(preview?.chats ?? 0) || 0,
+      messages: existing?.messages || Number(preview?.messages ?? 0) || 0,
       description,
       personality,
       scenario: parsed.scenario || existing?.scenario || '',
@@ -2370,10 +2428,10 @@ function wire() {
       greetings: greetings.length > 0 ? greetings : existing?.greetings || [],
       isUnmasked: Boolean(personality),
       definitionPrivate: false,
-      isNsfw: existing?.isNsfw ?? true,
+      isNsfw: existing?.isNsfw ?? (typeof preview?.isNsfw === 'boolean' ? preview.isNsfw : true),
       isPublic: existing?.isPublic,
       source: 'datacat',
-      createdAt: existing?.createdAt || '',
+      createdAt: existing?.createdAt || String(preview?.createdAt ?? '').trim() || '',
       updatedAt: Date.now(),
     }
     const saved = orbitStore.saveCard(nextCard)

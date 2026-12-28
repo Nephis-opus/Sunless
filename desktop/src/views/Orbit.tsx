@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   DEFAULT_ORBIT_CHAT_SETTINGS,
@@ -12,10 +12,12 @@ import {
   type OrbitCharacterDraft,
   type OrbitChatMessage,
   type OrbitChatSession,
+  type OrbitCoverCreatorInfo,
   type OrbitCreator,
   type OrbitCreatorCardHit,
   type OrbitCreatorSearchResult,
   type OrbitEditCharacterSession,
+  type OrbitExclusiveCover,
   type OrbitOfficialTag,
   type OrbitPersona,
   type OrbitPersonaGroup,
@@ -37,6 +39,8 @@ import { OrbitBotDetail } from './orbit/OrbitBotDetail'
 import { OrbitCardSkeletonGrid, OrbitCardTile } from './orbit/OrbitCardTile'
 import { OrbitNotifsButton } from './orbit/OrbitNotifsButton'
 import { OrbitCollabButton, useCollabState } from './orbit/OrbitCollabButton'
+import { OrbitMyChatsStrip } from './orbit/OrbitMyChatsStrip'
+import { OrbitArchiveView } from './orbit/OrbitArchiveView'
 import { OrbitChatView } from './orbit/OrbitChatView'
 import { OrbitChatsList } from './orbit/OrbitChatsList'
 import { OrbitCreateCharacterView } from './orbit/OrbitCreateCharacterView'
@@ -224,7 +228,7 @@ export function OrbitView({
   const [feedTotal, setFeedTotal] = useState(0)
   const [feedPageSize, setFeedPageSize] = useState(24)
   const [loadingFeed, setLoadingFeed] = useState(true)
-  const [discoverMode, setDiscoverMode] = useState<'characters' | 'creators'>('characters')
+  const [discoverMode, setDiscoverMode] = useState<'characters' | 'creators' | 'archive'>('characters')
   const [creatorItems, setCreatorItems] = useState<OrbitCreatorCardHit[]>([])
   const [creatorTotal, setCreatorTotal] = useState(0)
   const [creatorPageSize, setCreatorPageSize] = useState(10)
@@ -234,6 +238,73 @@ export function OrbitView({
   // Vault state (Library, Following, Personas, Chat Sessions)
   const [library, setLibrary] = useState<OrbitCard[]>([])
   const [loadingLibrary, setLoadingLibrary] = useState(true)
+
+  // Orbit Exclusive Covers (verified creators only)
+  const [showExclusiveCovers, setShowExclusiveCovers] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('sl.orbit.exclusive-covers')
+      return saved === null ? true : saved === '1'
+    } catch {
+      return true
+    }
+  })
+  const [exclusiveCovers, setExclusiveCovers] = useState<Record<string, OrbitExclusiveCover>>({})
+  const [coverCreator, setCoverCreator] = useState<OrbitCoverCreatorInfo | null>(null)
+  const requestedCoverIdsRef = useRef<Set<string>>(new Set())
+
+  const handleToggleExclusiveCovers = useCallback((next: boolean) => {
+    setShowExclusiveCovers(next)
+    try {
+      localStorage.setItem('sl.orbit.exclusive-covers', next ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+  }, [])
+
+  const requestCovers = useCallback((rawIds: string[]) => {
+    const missing: string[] = []
+    for (const raw of rawIds) {
+      const id = String(raw || '').trim().toLowerCase()
+      if (!id || id.startsWith('datacat:')) continue
+      if (requestedCoverIdsRef.current.has(id)) continue
+      requestedCoverIdsRef.current.add(id)
+      missing.push(id)
+    }
+    if (missing.length === 0) return
+    void (desk.call('orbit:covers:batch', missing) as Promise<Record<string, OrbitExclusiveCover>>)
+      .then((res) => {
+        if (!res || typeof res !== 'object') return
+        const entries = Object.entries(res)
+        if (entries.length === 0) return
+        setExclusiveCovers((prev) => ({ ...prev, ...res }))
+      })
+      .catch(() => {
+        for (const id of missing) requestedCoverIdsRef.current.delete(id)
+      })
+  }, [])
+
+  const handleCoverChanged = useCallback((botId: string, cover: OrbitExclusiveCover | null) => {
+    const id = String(botId || '').trim().toLowerCase()
+    if (!id) return
+    requestedCoverIdsRef.current.add(id)
+    setExclusiveCovers((prev) => {
+      if (cover) return { ...prev, [id]: cover }
+      if (!(id in prev)) return prev
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+  }, [])
+
+  useEffect(() => {
+    let alive = true
+    void (desk.call('orbit:covers:me') as Promise<OrbitCoverCreatorInfo>)
+      .then((info) => {
+        if (alive && info) setCoverCreator(info)
+      })
+      .catch(() => {})
+    return () => { alive = false }
+  }, [])
 
   const [myCharacters, setMyCharacters] = useState<OrbitCard[]>([])
   const [loadingMyCharacters, setLoadingMyCharacters] = useState(true)
@@ -1514,6 +1585,26 @@ export function OrbitView({
   }
 
   const currentFollowingItems = followingPages[followingPage]
+
+  useEffect(() => {
+    const ids: string[] = []
+    if (tab === 'discover') {
+      for (const c of items) ids.push(c.id)
+    } else if (tab === 'following' && currentFollowingItems) {
+      for (const c of currentFollowingItems) ids.push(c.id)
+    } else if (tab === 'library') {
+      for (const c of library) ids.push(c.id)
+    } else if (tab === 'characters') {
+      for (const c of pagedMyCharacters) ids.push(c.id)
+    }
+    if (currentRoute?.kind === 'bot' && currentRoute.botId) {
+      ids.push(currentRoute.botId)
+    }
+    if (tab === 'edit' && editSession?.botId) {
+      ids.push(editSession.botId)
+    }
+    if (ids.length > 0) requestCovers(ids)
+  }, [tab, items, currentFollowingItems, library, pagedMyCharacters, currentRoute, editSession?.botId, requestCovers])
   const followingTotalPages = Math.max(
     1,
     followingTotal > 0
@@ -2121,7 +2212,9 @@ export function OrbitView({
                     topbarIsDiscover
                       ? discoverMode === 'creators'
                         ? 'Search creators or paste link'
-                        : 'Search characters or Paste link'
+                        : discoverMode === 'archive'
+                          ? 'Search Datacat archive (deleted & backed up bots)'
+                          : 'Search characters or Paste link'
                       : topbarIsCharacters
                         ? 'Filter your characters…'
                         : topbarIsLeaderboard
@@ -2250,6 +2343,12 @@ export function OrbitView({
             followingIds={followingSet}
             currentUserId={account?.userId}
             isOwned={myCharacters.some((c) => c.id === currentRoute.botId)}
+            exclusiveCover={exclusiveCovers[currentRoute.botId.toLowerCase()] ?? null}
+            exclusiveCovers={exclusiveCovers}
+            showExclusiveCovers={showExclusiveCovers}
+            coverCreator={coverCreator}
+            onCoverChanged={handleCoverChanged}
+            onRequestCovers={requestCovers}
             activePersonaName={activePersona?.name || 'User'}
             activePersonaPronouns={activePersona?.pronouns}
             onBack={popRoute}
@@ -2286,6 +2385,9 @@ export function OrbitView({
             following={followingSet.has(currentRoute.creatorId)}
             refreshSeq={creatorRefreshSeq}
             customMode={creatorCustomMode}
+            exclusiveCovers={exclusiveCovers}
+            showExclusiveCovers={showExclusiveCovers}
+            onRequestCovers={requestCovers}
             onHasCustomChange={setCreatorHasCustom}
             onOpenBot={openBot}
             onOpenBotId={openBotId}
@@ -2306,6 +2408,8 @@ export function OrbitView({
             onSectionChange={onCreateSectionChange}
             activePersonaName={activePersona?.name || 'User'}
             activePersonaPronouns={activePersona?.pronouns}
+            coverCreator={coverCreator}
+            onCoverChanged={handleCoverChanged}
             onBack={() => setTab('characters')}
             onCreated={(bot, chars) => {
               setMyCharacters(chars.length > 0 ? chars : [bot, ...myCharacters])
@@ -2328,6 +2432,9 @@ export function OrbitView({
             onSectionChange={onEditSectionChange}
             activePersonaName={activePersona?.name || 'User'}
             activePersonaPronouns={activePersona?.pronouns}
+            exclusiveCover={exclusiveCovers[editSession.botId.toLowerCase()] ?? null}
+            coverCreator={coverCreator}
+            onCoverChanged={handleCoverChanged}
             onBack={() => setTab('characters')}
             onCancelEdit={handleCancelEdit}
             onCreated={() => {}}
@@ -2376,6 +2483,10 @@ export function OrbitView({
             onReconnect={() => handleBrowserLogin({ freshAccount: false })}
             onConnectSession={handleConnectSession}
             onAccountsUpdated={(list) => setSavedAccounts(list)}
+            showExclusiveCovers={showExclusiveCovers}
+            onToggleExclusiveCovers={handleToggleExclusiveCovers}
+            coverCreator={coverCreator}
+            onCoverCreatorChange={setCoverCreator}
             onAccountChange={(next) => {
               authEpochRef.current += 1
               setAccount(next)
@@ -2489,6 +2600,14 @@ export function OrbitView({
 
             {tab === 'discover' && (
               <>
+                {!q.trim() && discoverMode === 'characters' && sessions.length > 0 && (
+                  <OrbitMyChatsStrip
+                    sessions={sessions}
+                    onOpenSession={(s) => pushRoute({ kind: 'chat', sessionId: s.id, botId: s.botId })}
+                    onSeeAll={() => setTab('chats')}
+                  />
+                )}
+
                 <div className="orbit-toolbar">
                   <div className="seg" role="group" aria-label="Search type">
                     <button
@@ -2514,6 +2633,18 @@ export function OrbitView({
                       }}
                     >
                       Creators
+                    </button>
+                    <button
+                      type="button"
+                      className={discoverMode === 'archive' ? 'on' : ''}
+                      onClick={() => {
+                        if (discoverMode !== 'archive') {
+                          setDiscoverMode('archive')
+                          setPage(1)
+                        }
+                      }}
+                    >
+                      Archive
                     </button>
                   </div>
 
@@ -2578,7 +2709,16 @@ export function OrbitView({
                   )}
                 </div>
 
-                {discoverMode === 'creators' ? (
+                {discoverMode === 'archive' ? (
+                  <OrbitArchiveView
+                    query={q}
+                    refreshEpoch={feedEpoch}
+                    savedIds={savedSet}
+                    onOpenCard={(card) => pushRoute({ kind: 'bot', botId: card.id, card })}
+                    onOpenCreator={openCreator}
+                    onToggleSave={toggleSave}
+                  />
+                ) : discoverMode === 'creators' ? (
                   <>
                     {creatorsOffline && !loadingCreators && (
                       <div className="orbit-empty-note" role="status">
@@ -2771,6 +2911,7 @@ export function OrbitView({
                           key={c.id}
                           card={c}
                           saved={savedSet.has(c.id.toLowerCase())}
+                          exclusiveCoverUrl={showExclusiveCovers ? exclusiveCovers[c.id.toLowerCase()]?.url : undefined}
                           onOpenBot={openBot}
                           onOpenCreator={openCreator}
                           onToggleSave={toggleSave}
@@ -2869,6 +3010,7 @@ export function OrbitView({
                           key={c.id}
                           card={c}
                           saved={savedSet.has(c.id.toLowerCase())}
+                          exclusiveCoverUrl={showExclusiveCovers ? exclusiveCovers[c.id.toLowerCase()]?.url : undefined}
                           onOpenBot={openBot}
                           onOpenCreator={openCreator}
                           onToggleSave={toggleSave}
@@ -2893,6 +3035,8 @@ export function OrbitView({
                 key={account?.userId || 'anon'}
                 library={library}
                 loadingLibrary={loadingLibrary}
+                exclusiveCovers={exclusiveCovers}
+                showExclusiveCovers={showExclusiveCovers}
                 onOpenBot={openBot}
                 onOpenCreator={openCreator}
                 onToggleSave={toggleSave}
@@ -3031,6 +3175,7 @@ export function OrbitView({
                           key={c.id}
                           card={c}
                           saved={savedSet.has(c.id.toLowerCase())}
+                          exclusiveCoverUrl={showExclusiveCovers ? exclusiveCovers[c.id.toLowerCase()]?.url : undefined}
                           showVisibility={true}
                           hideSaveButton={true}
                           onOpenBot={openBot}

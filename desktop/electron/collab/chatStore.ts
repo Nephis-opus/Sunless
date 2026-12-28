@@ -105,7 +105,7 @@ export class CollabChatStore {
 
   private countMembers(messages: CollabChatMessage[]): number {
     const ids = new Set<string>()
-    for (const m of messages) if (m.senderId) ids.add(m.senderId)
+    for (const m of messages) if (m.senderId && !m.system && m.senderId !== 'system') ids.add(m.senderId)
     return ids.size
   }
 
@@ -114,7 +114,7 @@ export class CollabChatStore {
     const avatars: string[] = []
     for (let i = messages.length - 1; i >= 0 && avatars.length < 2; i--) {
       const m = messages[i]
-      if (!m.senderId || seen.has(m.senderId)) continue
+      if (!m.senderId || m.system || m.senderId === 'system' || seen.has(m.senderId)) continue
       seen.add(m.senderId)
       if (m.senderAvatar) avatars.push(m.senderAvatar)
     }
@@ -129,7 +129,7 @@ export class CollabChatStore {
     messages: CollabChatMessage[],
     prev?: CollabChatThreadSummary,
   ): CollabChatThreadSummary {
-    const last = [...messages].reverse().find((m) => !m.deleted)
+    const last = [...messages].reverse().find((m) => !m.deleted && !m.system) ?? [...messages].reverse().find((m) => !m.deleted)
     return {
       roomKey,
       title: (title || prev?.title || 'Shared room').slice(0, 120),

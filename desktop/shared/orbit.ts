@@ -62,6 +62,50 @@ export interface DatacatCreatorRankResult {
   error?: string
 }
 
+export type DatacatArchiveSort = 'fresh' | 'popular' | 'rating' | 'chats'
+
+export interface DatacatArchiveItem {
+  id: string        // namespaced: `datacat:<rawId>` so it never collides with JanitorAI UUIDs
+  rawId: string     // original UUID used for Datacat pull/download
+  name: string
+  chatName?: string
+  avatar: string
+  creatorId: string
+  creatorName: string
+  description: string
+  isNsfw: boolean
+  totalTokens: number
+  permanentTokens: number
+  chats: number
+  messages: number
+  score?: number
+  hasJannyRecovery?: boolean
+  ultraRecovered?: boolean
+  createdAt?: string
+  extractedAt?: string
+}
+
+export interface DatacatArchiveParams {
+  limit?: number
+  offset?: number
+  sort?: DatacatArchiveSort
+  search?: string
+  tag?: string
+  hideDegraded?: boolean
+  forceRefresh?: boolean
+}
+
+export interface DatacatArchiveResult {
+  ok: boolean
+  items: DatacatArchiveItem[]
+  count: number
+  hasMore: boolean
+  offset: number
+  limit: number
+  error?: string
+  status?: number
+}
+
 export type BioNodeType =
   | 'frame'
   | 'group'
@@ -2479,4 +2523,26 @@ export function isAnimatedWebpBytes(bytes: Uint8Array): boolean {
     pos = next
   }
   return false
+}
+
+export const DEFAULT_COVERS_API_URL = 'https://sunless-covers.insomniaczero.workers.dev'
+export const MAX_EXCLUSIVE_COVER_BYTES = 6 * 1024 * 1024
+
+export interface OrbitExclusiveCover {
+  botId: string
+  creatorId: string
+  handle: string
+  hash: string
+  mimeType: string
+  size: number
+  updatedAt: number
+  url: string
+}
+
+export interface OrbitCoverCreatorInfo {
+  ok: boolean
+  configured?: boolean
+  creatorId?: string
+  handle?: string
+  error?: string
 }

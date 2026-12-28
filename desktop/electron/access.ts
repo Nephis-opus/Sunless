@@ -393,7 +393,13 @@ export class AccessTunnel {
 
   private async findCloudflaredBinary(): Promise<string | null> {
     const binName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared'
-    const candidates: string[] = [join(this.binDir, binName), ...(await this.locateOnPath('cloudflared'))]
+    const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
+    const candidates: string[] = [
+      join(this.binDir, binName),
+      ...(resourcesPath ? [join(resourcesPath, 'bin', binName)] : []),
+      join(process.cwd(), 'vendor', 'bin', binName),
+      ...(await this.locateOnPath('cloudflared')),
+    ]
     const prefix = process.env.PREFIX
     if (prefix) candidates.push(join(prefix, 'bin', binName))
     candidates.push('/usr/local/bin/' + binName, '/opt/homebrew/bin/' + binName, join(homedir(), '.local', 'bin', binName))

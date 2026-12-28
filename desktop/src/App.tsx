@@ -134,6 +134,7 @@ export function App() {
   const [workerRoomId, setWorkerRoomId] = useState<string | null>(null)
   const [collabChatOpen, setCollabChatOpen] = useState(false)
   const collabUnreadRef = useRef(0)
+  const autoOpenedRoomRef = useRef('')
   const collabUnread = useCollabChatUnread()
   const collab = useCollabState()
   const clearCollabUnread = useCallback(() => {
@@ -443,6 +444,21 @@ export function App() {
     })
     return off
   }, [collabChatOpen, clearCollabUnread])
+
+  // Auto-open floating Room chats once per new live room (stays closed if dismissed mid-session).
+  useEffect(() => {
+    if (!ready) return
+    const activeKey = collab?.active ? (collab.roomKey || '') : ''
+    if (!activeKey) {
+      autoOpenedRoomRef.current = ''
+      return
+    }
+    if (autoOpenedRoomRef.current !== activeKey) {
+      autoOpenedRoomRef.current = activeKey
+      setCollabChatOpen(true)
+      clearCollabUnread()
+    }
+  }, [ready, collab?.active, collab?.roomKey, clearCollabUnread])
 
   useEffect(() => {
     if (!ready) return

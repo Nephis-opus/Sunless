@@ -37,6 +37,11 @@ export type CollabChatReplyRef = {
   text: string
 }
 
+export type CollabChatSystemAction = {
+  label: string
+  location?: CollabLocation
+}
+
 export type CollabChatMessage = {
   id: string
   roomKey: string
@@ -49,6 +54,8 @@ export type CollabChatMessage = {
   reactions: CollabChatReaction[]
   at: number
   deleted?: boolean
+  system?: boolean
+  systemAction?: CollabChatSystemAction
 }
 
 export type CollabChatThreadSummary = {
@@ -68,6 +75,7 @@ export type CollabChatThreadSummary = {
 
 export type CollabChatEvent =
   | { type: 'message'; roomKey: string; message: CollabChatMessage; isRemote: boolean; thread: CollabChatThreadSummary }
+  | { type: 'activity'; roomKey: string; peerId: string; peerName: string; text: string; location?: CollabLocation; at: number }
   | { type: 'reaction'; roomKey: string; messageId: string; reactions: CollabChatReaction[] }
   | { type: 'delete'; roomKey: string; messageId: string }
   | { type: 'history'; roomKey: string; messages: CollabChatMessage[]; thread: CollabChatThreadSummary }
@@ -552,18 +560,30 @@ export function sanitizeChatMessage(raw: unknown, fallbackRoomKey: string): Coll
       }
     }
   }
+  const system = Boolean(o.system) || senderId === 'system'
+  let systemAction: CollabChatSystemAction | undefined
+  if (system && o.systemAction && typeof o.systemAction === 'object') {
+    const a = o.systemAction as Record<string, unknown>
+    const label = sanitizeString(a.label, 64).trim()
+    if (label) {
+      const loc = sanitizeCollabLocation(a.location)
+      systemAction = { label, ...(loc ? { location: loc } : {}) }
+    }
+  }
   return {
     id,
     roomKey,
     senderId,
-    senderName: sanitizeString(o.senderName, 48).trim() || 'Friend',
-    senderAvatar: sanitizeChatAvatar(o.senderAvatar),
+    senderName: sanitizeString(o.senderName, 48).trim() || (system ? 'System' : 'Friend'),
+    senderAvatar: system ? '' : sanitizeChatAvatar(o.senderAvatar),
     senderRole: o.senderRole === 'owner' ? 'owner' : 'guest',
     text,
     ...(replyTo ? { replyTo } : {}),
-    reactions: sanitizeChatReactions(o.reactions),
+    reactions: system ? [] : sanitizeChatReactions(o.reactions),
     at: typeof o.at === 'number' && Number.isFinite(o.at) ? o.at : Date.now(),
     ...(deleted ? { deleted: true } : {}),
+    ...(system ? { system: true } : {}),
+    ...(systemAction ? { systemAction } : {}),
   }
 }
 

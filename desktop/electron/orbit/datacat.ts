@@ -4,6 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   isPrebannedCreator,
+  type DatacatArchiveItem,
+  type DatacatArchiveParams,
+  type DatacatArchiveResult,
+  type DatacatArchiveSort,
   type DatacatCreatorRankResult,
   type DatacatCreatorRow,
   type DatacatRankingParams,
@@ -711,8 +715,153 @@ export async function openDatacatDownloadPopup(
   })
 }
 
+const ARCHIVE_CACHE_TTL_MS = 60_000
+const archiveCache = new Map<string, { exp: number; data: DatacatArchiveResult }>()
+const ALLOWED_ARCHIVE_SORTS = new Set<DatacatArchiveSort>(['fresh', 'popular', 'rating', 'chats'])
+
+function normalizeArchiveItem(raw: any): DatacatArchiveItem | null {
+  if (!raw || typeof raw !== 'object') return null
+  const rawId = String(raw.characterId ?? raw.character_id ?? raw.id ?? '').trim().toLowerCase()
+  if (!rawId) return null
+  const avatar = String(
+    raw.avatarDisplayUrl ??
+      raw.avatar_display_url ??
+      raw.avatar ??
+      raw.avatarSelfArchiveUrl ??
+      raw.avatar_self_archive_url ??
+      '',
+  ).trim()
+  const name = String(raw.name ?? raw.chatName ?? 'Archived Character').trim() || 'Archived Character'
+  const chatName = String(raw.chatName ?? raw.chat_name ?? '').trim() || undefined
+  const creatorId = String(raw.creatorId ?? raw.creator_id ?? '').trim().toLowerCase()
+  const creatorName = String(raw.creatorName ?? raw.creator_name ?? 'Unknown').trim() || 'Unknown'
+  const description = String(raw.description ?? raw.summary ?? '').trim()
+  const tc = raw.tokenCounts ?? raw.token_counts ?? {}
+  const totalTokens = Number(raw.totalTokens ?? raw.total_tokens ?? tc.total_tokens ?? tc.totalTokens ?? 0) || 0
+  const permanentTokens = Number(tc.permanent_tokens ?? tc.permanentTokens ?? 0) || 0
+  const stats = raw.stats && typeof raw.stats === 'object' ? raw.stats : {}
+  const chats = Number(stats.chat ?? stats.chats ?? raw.chatCount ?? 0) || 0
+  const messages = Number(stats.message ?? stats.messages ?? raw.messageCount ?? 0) || 0
+  const baseScore = Number(raw.scorerBaseTotal)
+  const nicheBonus = Number(raw.scorerNicheBonus)
+  const score = Number.isFinite(baseScore)
+    ? Math.max(0, Math.min(100, Math.round(baseScore + (Number.isFinite(nicheBonus) ? nicheBonus : 0))))
+    : undefined
+  return {
+    id: `datacat:${rawId}`,
+    rawId,
+    name,
+    ...(chatName && chatName !== name ? { chatName } : {}),
+    avatar: avatar.startsWith('http://') || avatar.startsWith('https://') ? avatar : '',
+    creatorId,
+    creatorName,
+    description,
+    isNsfw: raw.isNsfw === true || raw.is_nsfw === true,
+    totalTokens,
+    permanentTokens,
+    chats,
+    messages,
+    ...(score !== undefined ? { score } : {}),
+    hasJannyRecovery: Boolean(raw.has_janny_recovery ?? raw.hasJannyRecovery),
+    ultraRecovered: Boolean(raw.ultraRecovered ?? raw.ultra_recovered),
+    createdAt: String(raw.createdAt ?? raw.created_at ?? '').trim() || undefined,
+    extractedAt: String(raw.extractedAt ?? raw.extracted_at ?? '').trim() || undefined,
+  }
+}
+
+export async function fetchDatacatArchive(params: DatacatArchiveParams = {}): Promise<DatacatArchiveResult> {
+  const limit = Math.max(1, Math.min(48, Math.round(Number(params.limit ?? 24) || 24)))
+  const offset = Math.max(0, Math.round(Number(params.offset ?? 0) || 0))
+  const sort: DatacatArchiveSort = params.sort && ALLOWED_ARCHIVE_SORTS.has(params.sort) ? params.sort : 'fresh'
+  const search = String(params.search ?? '').trim()
+  const tag = String(params.tag ?? '').trim().toLowerCase()
+  const hideDegraded = params.hideDegraded !== false
+
+  const cacheKey = `${limit}:${offset}:${sort}:${hideDegraded ? 1 : 0}:${tag}:${search.toLowerCase()}`
+  if (!params.forceRefresh) {
+    const cached = archiveCache.get(cacheKey)
+    if (cached && Date.now() < cached.exp) return cached.data
+  }
+
+  const empty: DatacatArchiveResult = {
+    ok: false,
+    items: [],
+    count: 0,
+    hasMore: false,
+    offset,
+    limit,
+  }
+
+  try {
+    const qs = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+      summary: '1',
+      skipCount: '1',
+      sort,
+    })
+    if (hideDegraded) qs.set('hideDegraded', '1')
+    if (tag && tag !== 'all') qs.set('tags', tag)
+    if (search) qs.set('search', search)
+
+    let pathAndQuery = `/api/characters/recent-public?${qs.toString()}`
+    let bw = await ensureDatacatWindow(false)
+    if (bw.isDestroyed()) return { ...empty, error: 'Datacat session window closed' }
+
+    let res = await runPageFetch(bw, pathAndQuery)
+    if (res?.status === 401) {
+      bw = await ensureDatacatWindow(true)
+      if (!bw.isDestroyed()) {
+        res = await runPageFetch(bw, pathAndQuery)
+      }
+    }
+
+    if (search && res && !res.ok && res.status === 400) {
+      qs.delete('search')
+      qs.set('q', search)
+      pathAndQuery = `/api/characters/recent-public?${qs.toString()}`
+      if (!bw.isDestroyed()) res = await runPageFetch(bw, pathAndQuery)
+    }
+
+    if (!res || !res.ok || !res.json || res.json.success === false) {
+      const msg =
+        res?.json?.message ||
+        res?.json?.error ||
+        (res?.status ? `Datacat returned HTTP ${res.status}` : res?.text || 'Datacat archive request failed')
+      return { ...empty, status: res?.status, error: String(msg) }
+    }
+
+    const rawChars = Array.isArray(res.json.characters)
+      ? res.json.characters
+      : Array.isArray(res.json.items)
+        ? res.json.items
+        : []
+    const items = rawChars
+      .map(normalizeArchiveItem)
+      .filter((x: DatacatArchiveItem | null): x is DatacatArchiveItem => Boolean(x))
+      .filter((x: DatacatArchiveItem) => !isPrebannedCreator(x.creatorName) && !isPrebannedCreator(x.creatorId))
+
+    const result: DatacatArchiveResult = {
+      ok: true,
+      items,
+      count: Number(res.json.count ?? items.length) || items.length,
+      hasMore: Boolean(res.json.hasMore ?? rawChars.length >= limit),
+      offset,
+      limit,
+    }
+    archiveCache.set(cacheKey, { exp: Date.now() + ARCHIVE_CACHE_TTL_MS, data: result })
+    return result
+  } catch (err) {
+    return {
+      ...empty,
+      error: err instanceof Error ? err.message : 'Failed to load Datacat archive',
+    }
+  }
+}
+
 export function disposeDatacatClient(): void {
   rankingCache.clear()
+  archiveCache.clear()
   genderBuckets.clear()
   rankCache.clear()
   rankChunkCache.clear()

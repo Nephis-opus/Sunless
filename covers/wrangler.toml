@@ -1,0 +1,7 @@
+name = "sunless-covers"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[[kv_namespaces]]
+binding = "COVERS_KV"
+id = "a0e1e7d48f97425b9006260084761660"

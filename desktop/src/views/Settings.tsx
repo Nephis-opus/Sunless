@@ -257,6 +257,10 @@ export function Settings({ theme, setTheme, takeTour, restart, say }: {
               <div className="grow"><b>Interactive panels</b><span>Allow agents to render forms, pills, and cards in chat.</span></div>
               <Toggle on={settings.a2ui !== false} set={(v) => void updateSettings({ a2ui: v })} label="Interactive panels" />
             </div>
+            <div className="settings-row">
+              <div className="grow"><b>Discord status</b><span>Show what you're browsing, editing, or watching on Discord with DM invites.</span></div>
+              <Toggle on={settings.discordActivity !== false} set={(v) => void updateSettings({ discordActivity: v })} label="Discord status" />
+            </div>
           </div>
         </section>
 

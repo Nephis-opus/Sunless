@@ -1,7 +1,7 @@
 {
   "name": "sunless",
   "productName": "Sunless",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "private": true,
   "description": "Kimi & Codex desktop companion with Orbit, Creator Hub, Loregate, and an OpenAI-compatible Access gateway.",
   "author": {
@@ -16,15 +16,16 @@
     "dev": "node scripts/dev.mjs",
     "web": "vite --port 4420",
     "build": "node scripts/build.mjs",
+    "fetch:cloudflared": "node scripts/fetch-cloudflared.mjs",
     "start": "npm run build && electron .",
     "typecheck": "tsc --noEmit && tsc --noEmit -p electron",
     "test": "node scripts/test.mjs",
     "live": "node scripts/live.mjs",
     "tour": "node test/tour.mjs",
-    "dist": "npm run build && electron-builder",
-    "dist:mac": "npm run build && electron-builder --mac",
-    "dist:win": "npm run build && electron-builder --win",
-    "dist:linux": "npm run build && electron-builder --linux"
+    "dist": "npm run fetch:cloudflared && npm run build && electron-builder",
+    "dist:mac": "npm run fetch:cloudflared && npm run build && electron-builder --mac",
+    "dist:win": "npm run fetch:cloudflared && npm run build && electron-builder --win",
+    "dist:linux": "npm run fetch:cloudflared && npm run build && electron-builder --linux"
   },
   "devDependencies": {
     "@fontsource/ibm-plex-mono": "^5.3.0",
@@ -53,6 +54,15 @@
       "out/**",
       "build/icon-1024.png",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "vendor/bin",
+        "to": "bin",
+        "filter": [
+          "**/*"
+        ]
+      }
     ],
     "asar": true,
     "mac": {

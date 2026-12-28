@@ -3,13 +3,16 @@ import { createPortal } from 'react-dom'
 import { ChoiceSelect } from '../../ui/Select'
 import {
   computeCharacterTokenCounts,
+  MAX_EXCLUSIVE_COVER_BYTES,
   replaceMacros,
   resolveOrbitEventTheme,
   type OrbitAccountStatus,
   type OrbitCard,
   type OrbitCharacterDraft,
+  type OrbitCoverCreatorInfo,
   type OrbitEditCharacterSession,
   type OrbitEventTheme,
+  type OrbitExclusiveCover,
   type OrbitOfficialTag,
   type OrbitScript,
   type OrbitSoundCloudTrack,
@@ -128,6 +131,9 @@ export function OrbitCreateCharacterView({
   onCancelEdit,
   onCreated,
   onUpdated,
+  exclusiveCover,
+  coverCreator,
+  onCoverChanged,
   say,
 }: {
   mode?: 'create' | 'edit'
@@ -143,9 +149,18 @@ export function OrbitCreateCharacterView({
   onCancelEdit?: () => void
   onCreated: (bot: OrbitCard, characters: OrbitCard[]) => void
   onUpdated?: (bot: OrbitCard, characters: OrbitCard[]) => void
+  exclusiveCover?: OrbitExclusiveCover | null
+  coverCreator?: OrbitCoverCreatorInfo | null
+  onCoverChanged?: (botId: string, cover: OrbitExclusiveCover | null) => void
   say: (t: string) => void
 }) {
   const isEdit = mode === 'edit' && Boolean(editSession?.botId)
+  const [avatarTarget, setAvatarTarget] = useState<'janitor' | 'orbit'>('janitor')
+  const [pendingOrbitCoverFile, setPendingOrbitCoverFile] = useState<File | null>(null)
+  const [orbitCoverPreviewUrl, setOrbitCoverPreviewUrl] = useState('')
+  const [uploadingOrbitCover, setUploadingOrbitCover] = useState(false)
+  const canSetOrbitCover = Boolean(coverCreator?.ok)
+  const activeOrbitCoverUrl = orbitCoverPreviewUrl || exclusiveCover?.url || ''
   const [draft, setDraft] = useState<OrbitCharacterDraft>(() =>
     isEdit && editSession?.draft
       ? {
@@ -715,7 +730,94 @@ export function OrbitCreateCharacterView({
     say('Draft cleared')
   }
 
+  const handleOrbitCoverFile = async (file?: File | null) => {
+    if (!file || uploadingOrbitCover) return
+    if (!canSetOrbitCover) {
+      say('Verify your creator key in Orbit → Settings to set an exclusive cover')
+      return
+    }
+    const mime = (file.type || '').toLowerCase()
+    if (!['image/webp', 'image/png', 'image/jpeg', 'image/gif'].includes(mime)) {
+      say('Orbit covers must be WebP, PNG, JPEG, or GIF')
+      return
+    }
+    if (file.size > MAX_EXCLUSIVE_COVER_BYTES) {
+      say('Orbit cover must be 6 MB or smaller')
+      return
+    }
+
+    const prevUrl = orbitCoverPreviewUrl
+    const nextUrl = URL.createObjectURL(file)
+    setOrbitCoverPreviewUrl(nextUrl)
+    if (prevUrl) URL.revokeObjectURL(prevUrl)
+
+    if (isEdit && editSession?.botId) {
+      setUploadingOrbitCover(true)
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        const res = (await desk.call('orbit:covers:upload', {
+          botId: editSession.botId,
+          bytes,
+          mimeType: mime,
+        })) as { ok: boolean; cover?: OrbitExclusiveCover; error?: string }
+        if (!res?.ok || !res.cover) {
+          say(res?.error || 'Could not upload Orbit cover')
+          setOrbitCoverPreviewUrl('')
+          URL.revokeObjectURL(nextUrl)
+          return
+        }
+        onCoverChanged?.(editSession.botId, res.cover)
+        setPendingOrbitCoverFile(null)
+        say('Orbit exclusive cover updated')
+      } catch (e) {
+        say(e instanceof Error ? e.message : 'Could not upload Orbit cover')
+        setOrbitCoverPreviewUrl('')
+        URL.revokeObjectURL(nextUrl)
+      } finally {
+        setUploadingOrbitCover(false)
+      }
+      return
+    }
+
+    setPendingOrbitCoverFile(file)
+    say('Orbit cover staged — it will upload when you create this bot')
+  }
+
+  const handleRemoveOrbitCover = async () => {
+    if (uploadingOrbitCover) return
+    if (pendingOrbitCoverFile && !isEdit) {
+      if (orbitCoverPreviewUrl) URL.revokeObjectURL(orbitCoverPreviewUrl)
+      setOrbitCoverPreviewUrl('')
+      setPendingOrbitCoverFile(null)
+      say('Staged Orbit cover cleared')
+      return
+    }
+    if (isEdit && editSession?.botId && exclusiveCover) {
+      setUploadingOrbitCover(true)
+      try {
+        const res = (await desk.call('orbit:covers:delete', editSession.botId)) as { ok: boolean; error?: string }
+        if (!res?.ok) {
+          say(res?.error || 'Could not remove Orbit cover')
+          return
+        }
+        if (orbitCoverPreviewUrl) URL.revokeObjectURL(orbitCoverPreviewUrl)
+        setOrbitCoverPreviewUrl('')
+        setPendingOrbitCoverFile(null)
+        onCoverChanged?.(editSession.botId, null)
+        say('Orbit exclusive cover removed')
+      } catch (e) {
+        say(e instanceof Error ? e.message : 'Could not remove Orbit cover')
+      } finally {
+        setUploadingOrbitCover(false)
+      }
+    }
+  }
+
   const handleImageFile = async (file?: File | null) => {
+    if (avatarTarget === 'orbit') {
+      await handleOrbitCoverFile(file)
+      return
+    }
     if (!file || uploadingAvatar) return
     if (!file.type.startsWith('image/') && !/\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(file.name)) {
       say('Please select a valid image file (PNG, JPG, GIF, WebP, BMP, AVIF)')
@@ -1074,7 +1176,28 @@ export function OrbitCreateCharacterView({
         say(res?.error || 'Failed to create character on JanitorAI')
         return
       }
-      say(`Created ${res.bot.name} on JanitorAI`)
+      if (pendingOrbitCoverFile && canSetOrbitCover) {
+        try {
+          const bytes = new Uint8Array(await pendingOrbitCoverFile.arrayBuffer())
+          const mime = (pendingOrbitCoverFile.type || 'image/webp').toLowerCase()
+          const coverRes = (await desk.call('orbit:covers:upload', {
+            botId: res.bot.id,
+            bytes,
+            mimeType: mime,
+          })) as { ok: boolean; cover?: OrbitExclusiveCover; error?: string }
+          if (coverRes?.ok && coverRes.cover) {
+            onCoverChanged?.(res.bot.id, coverRes.cover)
+            setPendingOrbitCoverFile(null)
+            say(`Created ${res.bot.name} with Orbit exclusive cover`)
+          } else {
+            say(`Created ${res.bot.name} (Orbit cover failed: ${coverRes?.error || 'upload error'})`)
+          }
+        } catch (e) {
+          say(`Created ${res.bot.name} (Orbit cover failed: ${e instanceof Error ? e.message : 'upload error'})`)
+        }
+      } else {
+        say(`Created ${res.bot.name} on JanitorAI`)
+      }
       if (isCollabChar) {
         void desk.call('collab:notifyEvent', { event: 'published', targetName: res.bot.name, botId: res.bot.id }).catch(() => {})
       }
@@ -1095,7 +1218,7 @@ export function OrbitCreateCharacterView({
     id: 'new-character-preview',
     name: draft.name.trim() || 'preview',
     chatName: draft.chat_name.trim() || undefined,
-    avatar: localPreviewUrl || draft.avatarUrl || '',
+    avatar: avatarTarget === 'orbit' ? activeOrbitCoverUrl : localPreviewUrl || draft.avatarUrl || '',
     creatorId: account?.userId || '',
     creatorName: fallbackCreatorName || account?.username || 'You',
     creatorAvatar: account?.avatar || fallbackCreatorAvatar || '',
@@ -1208,7 +1331,7 @@ export function OrbitCreateCharacterView({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif"
+              accept={avatarTarget === 'orbit' ? 'image/webp,image/png,image/jpeg,image/gif' : 'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif'}
               style={{ display: 'none' }}
               onChange={(e: ChangeEvent<HTMLInputElement>) => {
                 const file = e.target.files?.[0]
@@ -1236,6 +1359,7 @@ export function OrbitCreateCharacterView({
                   <IconDown />
                 </button>
               }
+              exclusiveCoverUrl={avatarTarget === 'orbit' && activeOrbitCoverUrl ? activeOrbitCoverUrl : undefined}
               onOpenBot={() => fileInputRef.current?.click()}
               onOpenCreator={() => fileInputRef.current?.click()}
               onToggleSave={() => {}}
@@ -1268,38 +1392,97 @@ export function OrbitCreateCharacterView({
                 })}
               </div>
             )}
-            {(uploadingAvatar || (!localPreviewUrl && !draft.avatarUrl)) && (
+            {((avatarTarget === 'orbit' ? uploadingOrbitCover || !activeOrbitCoverUrl : uploadingAvatar || (!localPreviewUrl && !draft.avatarUrl))) && (
               <div
-                className={`orbit-preview-upload-badge${!localPreviewUrl && !draft.avatarUrl ? ' is-empty' : ''}`}
+                className={`orbit-preview-upload-badge${(avatarTarget === 'orbit' ? !activeOrbitCoverUrl : !localPreviewUrl && !draft.avatarUrl) ? ' is-empty' : ''}`}
                 onClick={() => fileInputRef.current?.click()}
               >
-                {uploadingAvatar ? (
+                {(avatarTarget === 'orbit' ? uploadingOrbitCover : uploadingAvatar) ? (
                   <>
                     <Loader size={12} /> Uploading…
                   </>
+                ) : avatarTarget === 'orbit' ? (
+                  <span>Click or drop Orbit cover</span>
                 ) : (
                   <span>Click or drop image *</span>
                 )}
               </div>
             )}
+            {avatarTarget === 'orbit' && activeOrbitCoverUrl && !uploadingOrbitCover && (
+              <button
+                type="button"
+                className="orbit-preview-clear-orbit"
+                title="Remove Orbit exclusive cover"
+                aria-label="Remove Orbit exclusive cover"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void handleRemoveOrbitCover()
+                }}
+              >
+                ×
+              </button>
+            )}
           </div>
           {errors.avatar && <p className="orbit-field-error">{errors.avatar}</p>}
-          <button
-            type="button"
-            className="btn quiet small orbit-webp-trigger-btn"
-            onClick={() => setWebpModalOpen(true)}
-            title="Convert MP4/video to optimized animated WebP (≤ 10 MB)"
-          >
-            Convert to WebP
-          </button>
-          <button
-            type="button"
-            className="btn quiet small orbit-webp-trigger-btn"
-            onClick={() => setStripModalOpen(true)}
-            title="Stack multiple images or split squares into one tall strip (≤ 10 MB)"
-          >
-            Strip Maker
-          </button>
+          <div className="orbit-avatar-dock">
+            <button
+              type="button"
+              className="orbit-dock-squircle"
+              onClick={() => setStripModalOpen(true)}
+              title="Strip Maker — stack multiple images or split squares (≤ 10 MB)"
+              aria-label="Strip Maker"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="4" y="3" width="16" height="7" rx="1.8" />
+                <rect x="4" y="14" width="16" height="7" rx="1.8" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="orbit-dock-squircle"
+              onClick={() => setWebpModalOpen(true)}
+              title="Convert to WebP — video to optimized animated WebP (≤ 10 MB)"
+              aria-label="Convert to WebP"
+            >
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="5" width="18" height="14" rx="2.5" />
+                <polygon points="10,9 15.5,12 10,15" fill="currentColor" stroke="none" />
+              </svg>
+            </button>
+            <div
+              className={`orbit-avatar-slider${avatarTarget === 'orbit' ? ' is-orbit' : ''}${!canSetOrbitCover ? ' is-locked' : ''}`}
+              role="tablist"
+              aria-label="Avatar target"
+            >
+              <span className="orbit-avatar-slider-thumb" aria-hidden="true" />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={avatarTarget === 'janitor'}
+                className={avatarTarget === 'janitor' ? 'on' : ''}
+                onClick={() => setAvatarTarget('janitor')}
+              >
+                Janitor
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={avatarTarget === 'orbit'}
+                className={avatarTarget === 'orbit' ? 'on' : ''}
+                title={canSetOrbitCover ? 'Set Orbit-exclusive cover (Sunless only)' : 'Verified creators only — add key in Orbit Settings'}
+                onClick={() => {
+                  if (!canSetOrbitCover) {
+                    say('Verify your creator key in Orbit → Settings to set an exclusive cover')
+                    return
+                  }
+                  setAvatarTarget('orbit')
+                }}
+              >
+                Orbit
+                {Boolean(activeOrbitCoverUrl) && <span className="orbit-avatar-slider-dot" aria-hidden="true" />}
+              </button>
+            </div>
+          </div>
         </div>
       </aside>
 

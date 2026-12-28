@@ -7,8 +7,9 @@ import type {
   CollabSessionState,
 } from '../../shared/collab'
 import { desk } from '../lib/desk'
-import { IconBack, IconCheck, IconClose, IconCopy, IconPin, IconTrash } from '../ui/icons'
+import { IconBack, IconCheck, IconClose, IconCopy, IconForward, IconPin, IconTrash } from '../ui/icons'
 import { EMOJI_GROUPS, emojiShortcode, isEmojiOnly, replaceShortcodes, searchEmojis, type EmojiEntry } from './collabEmojis'
+import { gotoCollabLocation } from './orbit/OrbitCollabButton'
 
 const QUICK_KEY = 'sl.collab.quick-emojis.v1'
 const RECT_KEY = 'sl.collab.chat-rect.v1'
@@ -486,6 +487,28 @@ export function CollabChatPanel({
           }
           return next
         })
+        return
+      }
+      if (evt.type === 'activity' && evt.roomKey === activeRoomKey) {
+        const actId = `act-${evt.peerId}`
+        const actMsg: CollabChatMessage = {
+          id: actId,
+          roomKey: evt.roomKey,
+          senderId: 'system',
+          senderName: 'System',
+          senderAvatar: '',
+          senderRole: 'guest',
+          text: evt.text,
+          reactions: [],
+          at: evt.at,
+          system: true,
+          ...(evt.location ? { systemAction: { label: `Go to ${evt.location.label}`, location: evt.location } } : {}),
+        }
+        setMessages((prev) => {
+          // Coalesce per-peer page switches in place so rapid tab clicking stays tidy.
+          const rest = prev.filter((m) => m.id !== actId)
+          return [...rest, actMsg].sort((a, b) => a.at - b.at)
+        })
       }
     })
     return off
@@ -879,9 +902,39 @@ export function CollabChatPanel({
           messages.map((m, idx) => {
             const prev = idx > 0 ? messages[idx - 1] : null
             const showDay = !prev || !sameDay(prev.at, m.at)
+            const isSystem = Boolean(m.system || m.senderId === 'system')
+            if (isSystem) {
+              return (
+                <div key={m.id}>
+                  {showDay && (
+                    <div className="cc-day-sep">
+                      <span>{formatDayLabel(m.at)}</span>
+                    </div>
+                  )}
+                  <div className="cc-sys-row">
+                    <div className="cc-sys-pill">
+                      <span className="cc-sys-text">{m.text}</span>
+                      {m.systemAction?.location && (
+                        <button
+                          type="button"
+                          className="cc-sys-go-btn"
+                          onClick={() => gotoCollabLocation(m.systemAction!.location!)}
+                          title={m.systemAction.label}
+                        >
+                          <span>{m.systemAction.label}</span>
+                          <IconForward />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )
+            }
             const grouped = Boolean(
               !showDay &&
               prev &&
+              !prev.system &&
+              prev.senderId !== 'system' &&
               !m.replyTo &&
               !prev.deleted &&
               !m.deleted &&

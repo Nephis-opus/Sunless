@@ -428,8 +428,9 @@
 }
 
 .orbit-card-actions-group {
-  order: 0;
-  flex-shrink: 0;
+  position: absolute;
+  top: 0;
+  left: 0;
   z-index: 2;
   display: flex;
   flex-direction: column;
@@ -534,10 +535,12 @@
 
 .orbit-card-stats-pill {
   order: 1;
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
   height: 24px;
   gap: 5px;
+  max-width: 100%;
   background: rgba(12, 12, 16, 0.82);
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 7px;
@@ -2154,13 +2157,14 @@
 /* Unboxed Editorial Settings View + Bioluminescent Jellyfish Backdrop */
 .page.orbit-page.in-options {
   position: relative;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .page.orbit-page.in-options > .orbit-wide {
   position: relative;
   z-index: 1;
-  pointer-events: none;
+  pointer-events: auto;
 }
 
 .orbit-options-flock {
@@ -2177,7 +2181,8 @@
   display: flex;
   flex-direction: column;
   gap: 28px;
-  pointer-events: none;
+  padding-bottom: 44px;
+  pointer-events: auto;
 }
 
 .orbit-options-head {
@@ -4840,14 +4845,23 @@
 /* Create Character Studio */
 .page.orbit-page:has(.orbit-create-shell),
 [data-look=neyra] .page.orbit-page:has(.orbit-create-shell) {
-  padding-bottom: 16px;
+  padding-bottom: 18px;
+}
+
+.page.orbit-page:has(.orbit-create-shell) > .pagebody.orbit-wide,
+[data-look=neyra] .page.orbit-page:has(.orbit-create-shell) > .pagebody.orbit-wide {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
 }
 
 .orbit-create-shell {
+  flex: 1 0 auto;
   display: grid;
   grid-template-columns: 236px minmax(0, 1fr);
   gap: 24px;
-  align-items: start;
+  align-items: stretch;
+  min-height: 0;
 }
 
 @media (max-width: 880px) {
@@ -4859,6 +4873,7 @@
 .orbit-create-rail {
   position: sticky;
   top: 14px;
+  align-self: start;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -5043,6 +5058,7 @@
   flex-direction: column;
   gap: 22px;
   min-width: 0;
+  min-height: 100%;
 }
 
 .orbit-create-autosave-banner {
@@ -7113,11 +7129,12 @@
 }
 
 .orbit-create-footer {
+  margin-top: auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 8px 0 4px;
+  padding: 16px 0 4px;
   background: transparent;
   box-shadow: none;
 }
@@ -19492,6 +19509,346 @@ html[data-platform="win32"] .app .orbit-discover-topbar {
   color: var(--faint);
   white-space: nowrap;
 }
+.cc-sys-row {
+  display: flex;
+  justify-content: center;
+  padding: 5px 12px;
+}
+.cc-sys-pill {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 8px;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  border: 1px solid var(--hair);
+  color: var(--quiet);
+  font-size: 11.5px;
+  line-height: 1.4;
+  text-align: center;
+}
+.cc-sys-text {
+  min-width: 0;
+  word-break: break-word;
+}
+.cc-sys-go-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
+  background: color-mix(in srgb, var(--ink) 7%, transparent);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+.cc-sys-go-btn:hover {
+  background: color-mix(in srgb, var(--ink) 13%, transparent);
+  border-color: color-mix(in srgb, var(--ink) 30%, transparent);
+}
+.cc-sys-go-btn svg {
+  width: 11px;
+  height: 11px;
+}
+
+/* ---- Discover: Horizontal "My Chats" Strip (8 initial, auto-load to 16) ---- */
+.orbit-mychats {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0 0 14px;
+  min-width: 0;
+}
+.orbit-mychats-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.orbit-mychats-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 2px 4px;
+  border-radius: 6px;
+  transition: opacity 120ms ease;
+}
+.orbit-mychats-toggle:hover {
+  opacity: 0.85;
+}
+.orbit-mychats-count {
+  font: 500 10.5px/1 var(--mono);
+  color: var(--quiet);
+  padding: 3px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--hair);
+}
+.orbit-mychats-chev {
+  display: inline-flex;
+  color: var(--quiet);
+  transform: rotate(-90deg);
+  transition: transform 150ms ease;
+}
+.orbit-mychats-toggle.open .orbit-mychats-chev {
+  transform: rotate(0deg);
+}
+.orbit-mychats-all {
+  font-size: 11.5px;
+  color: var(--quiet);
+  padding: 2px 6px;
+  border-radius: 6px;
+  transition: color 120ms ease, background 120ms ease;
+}
+.orbit-mychats-all:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.orbit-mychats-rail {
+  display: flex;
+  flex-direction: row;
+  gap: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 2px 8px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--ink) 18%, transparent) transparent;
+}
+.orbit-mychats-rail::-webkit-scrollbar {
+  height: 5px;
+}
+.orbit-mychats-rail::-webkit-scrollbar-track {
+  background: transparent;
+}
+.orbit-mychats-rail::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
+  border-radius: 999px;
+}
+.orbit-mc-card {
+  flex: 0 0 282px;
+  width: 282px;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px;
+  border-radius: 9px;
+  background: var(--sheet);
+  border: 1px solid var(--hair);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+  min-width: 0;
+}
+.orbit-mc-card:hover {
+  border-color: var(--hair-2);
+  background: color-mix(in srgb, var(--sheet) 88%, var(--ink) 4%);
+  transform: translateY(-1px);
+}
+.orbit-mc-card:focus-visible {
+  outline: 1.5px solid var(--ink);
+  outline-offset: 2px;
+}
+.orbit-mc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.orbit-mc-lock {
+  display: inline-flex;
+  color: var(--quiet);
+  flex: none;
+}
+.orbit-mc-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.orbit-mc-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.orbit-mc-art {
+  position: relative;
+  flex: 0 0 68px;
+  width: 68px;
+  height: 86px;
+}
+.orbit-mc-bot-img,
+.orbit-mc-bot-fallback {
+  width: 68px;
+  height: 86px;
+  border-radius: 7px;
+  object-fit: cover;
+  object-position: top center;
+  background: var(--ground);
+  border: 1px solid var(--hair);
+  display: block;
+}
+.orbit-mc-bot-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--quiet);
+  font-size: 20px;
+  font-weight: 600;
+}
+.orbit-mc-persona-img {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: var(--ground);
+  border: 2px solid var(--sheet);
+}
+.orbit-mc-snippet {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+  height: 84px;
+  font-size: 11.5px;
+  line-height: 1.44;
+  color: var(--quiet);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  -webkit-mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 72%, transparent 100%);
+}
+.orbit-mc-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 2px;
+}
+.orbit-mc-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.orbit-mc-meta span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 500 10.5px/1.1 var(--mono);
+  color: var(--faint);
+  white-space: nowrap;
+}
+.orbit-mc-continue {
+  flex: none;
+  height: 26px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.orbit-mc-continue:hover {
+  background: var(--ink);
+  color: var(--ground);
+  border-color: var(--ink);
+}
+.orbit-mc-more {
+  flex: 0 0 92px;
+  width: 92px;
+  border-radius: 9px;
+  border: 1px dashed var(--hair-2);
+  background: transparent;
+  color: var(--quiet);
+  font: 500 11.5px/1.2 var(--mono);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.orbit-mc-more:hover {
+  border-color: var(--ink);
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+}
+
+/* ---- Discover: Datacat Archive Tab ---- */
+.orbit-archive {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.orbit-archive-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.orbit-arch-toggle {
+  background: transparent;
+  color: var(--quiet);
+  border: 1px solid var(--hair);
+}
+.orbit-arch-toggle.on {
+  color: var(--ink);
+  border-color: var(--hair-2);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.orbit-arch-note {
+  margin-left: auto;
+  font: 500 11px/1 var(--mono);
+  color: var(--faint);
+}
+.orbit-arch-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: rgba(10, 10, 12, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f4f4f5;
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.05em;
+  backdrop-filter: blur(4px);
+}
+.orbit-archive .orbit-card:hover .orbit-card-stats-pill {
+  opacity: 0;
+  pointer-events: none;
+}
+.orbit-arch-pager {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 0 18px;
+}
+.orbit-arch-page-lbl {
+  font: 500 11.5px/1 var(--mono);
+  color: var(--quiet);
+}
 
 .cc-msg {
   position: relative;
@@ -20239,4 +20596,225 @@ html[data-platform="win32"] .app .orbit-discover-topbar {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* ---- Orbit Exclusive Covers (verified creators only) ---- */
+.orbit-cover-badge {
+  background: rgba(12, 12, 16, 0.78);
+  color: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-size: 9px;
+}
+
+.orbit-cover-badge.is-exclusive {
+  background: rgba(255, 255, 255, 0.92);
+  color: #09090b;
+  border-color: rgba(255, 255, 255, 0.92);
+}
+
+.orbit-card-action-btn.orbit-card-cover-btn.is-orbit-cover {
+  background: rgba(255, 255, 255, 0.9);
+  color: #09090b;
+  border-color: rgba(255, 255, 255, 0.9);
+}
+
+.orbit-poster-cover-toggle {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 2;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(12, 12, 16, 0.82);
+  color: rgba(255, 255, 255, 0.88);
+  font: 600 10px/1 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+.orbit-poster-cover-toggle:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+
+.orbit-poster-cover-toggle.is-exclusive {
+  background: rgba(255, 255, 255, 0.92);
+  color: #09090b;
+  border-color: rgba(255, 255, 255, 0.92);
+}
+
+.orbit-poster-cover-toggle.is-exclusive:hover {
+  background: #ffffff;
+}
+
+.orbit-options-covers {
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+  pointer-events: auto;
+}
+
+.orbit-options-cover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.orbit-options-cover-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.orbit-options-cover-label {
+  font: 500 14px/1.3 var(--sans);
+  color: var(--ink);
+}
+
+.orbit-options-cover-key {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.orbit-options-saved-status.ok {
+  color: var(--ok, #4ade80);
+}
+
+/* ---- Create / Edit Character Avatar Dock: [Strip] [WebP] [Janitor | Orbit] ---- */
+.orbit-avatar-dock {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.orbit-dock-squircle {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 10px;
+  border: 1px solid var(--line2);
+  background: var(--well);
+  color: var(--dim);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms var(--out), color 140ms var(--out), border-color 140ms var(--out), transform 120ms var(--out);
+}
+
+.orbit-dock-squircle:hover {
+  background: var(--hover);
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+}
+
+.orbit-dock-squircle:active {
+  transform: scale(0.95);
+}
+
+.orbit-avatar-slider {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--line2);
+  background: var(--well);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: stretch;
+  box-sizing: border-box;
+}
+
+.orbit-avatar-slider-thumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  border-radius: 7px;
+  background: var(--ink);
+  transform: translateX(0);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.orbit-avatar-slider.is-orbit .orbit-avatar-slider-thumb {
+  transform: translateX(100%);
+}
+
+.orbit-avatar-slider > button {
+  position: relative;
+  z-index: 1;
+  border: none;
+  background: transparent;
+  color: var(--dim);
+  font: 500 12px/1 var(--sans);
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: color 160ms var(--out);
+}
+
+.orbit-avatar-slider > button:hover {
+  color: var(--ink);
+}
+
+.orbit-avatar-slider > button.on {
+  color: var(--ground);
+  font-weight: 600;
+}
+
+.orbit-avatar-slider.is-locked > button:last-child {
+  opacity: 0.45;
+}
+
+.orbit-avatar-slider-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.78;
+}
+
+.orbit-preview-clear-orbit {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 6;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(12, 12, 16, 0.84);
+  color: rgba(255, 255, 255, 0.86);
+  font: 500 15px/1 var(--sans);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.orbit-preview-clear-orbit:hover {
+  background: color-mix(in srgb, var(--bad) 36%, rgba(12, 12, 16, 0.94));
+  color: #fecaca;
+  border-color: color-mix(in srgb, var(--bad) 72%, transparent);
 }

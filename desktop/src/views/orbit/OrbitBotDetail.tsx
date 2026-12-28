@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   computeCharacterTokenCounts,
+  MAX_EXCLUSIVE_COVER_BYTES,
   replaceMacros,
   resolveCreatorAvatarUrl,
   type OrbitCard,
   type OrbitCharacterSettingsPatch,
+  type OrbitCoverCreatorInfo,
+  type OrbitExclusiveCover,
   type OrbitReview,
   type OrbitReviewGifItem,
   type OrbitReviewReply,
@@ -175,6 +178,12 @@ export function OrbitBotDetail({
   followingIds,
   currentUserId,
   isOwned = false,
+  exclusiveCover,
+  exclusiveCovers,
+  showExclusiveCovers = true,
+  coverCreator,
+  onCoverChanged,
+  onRequestCovers,
   activePersonaName,
   activePersonaPronouns,
   onBack,
@@ -194,6 +203,12 @@ export function OrbitBotDetail({
   followingIds: Set<string>
   currentUserId?: string
   isOwned?: boolean
+  exclusiveCover?: OrbitExclusiveCover | null
+  exclusiveCovers?: Record<string, OrbitExclusiveCover>
+  showExclusiveCovers?: boolean
+  coverCreator?: OrbitCoverCreatorInfo | null
+  onCoverChanged?: (botId: string, cover: OrbitExclusiveCover | null) => void
+  onRequestCovers?: (ids: string[]) => void
   activePersonaName: string
   activePersonaPronouns?: string
   onBack: () => void
@@ -212,6 +227,10 @@ export function OrbitBotDetail({
   const [loadError, setLoadError] = useState('')
   const [retrySeq, setRetrySeq] = useState(0)
   const [imgErr, setImgErr] = useState(false)
+  const [altImgErr, setAltImgErr] = useState(false)
+  const [useOriginalCover, setUseOriginalCover] = useState(false)
+  const [coverBusy, setCoverBusy] = useState(false)
+  const coverInputRef = useRef<HTMLInputElement>(null)
   const [creatorImgErr, setCreatorImgErr] = useState(false)
   const [detailTab, setDetailTab] = useState<DetailTab>('bio')
   const [greetingIdx, setGreetingIdx] = useState(0)
@@ -254,16 +273,21 @@ export function OrbitBotDetail({
   const [replyDraft, setReplyDraft] = useState('')
   const [postingReply, setPostingReply] = useState(false)
 
+  const isDatacatCard = botId.toLowerCase().startsWith('datacat:') || bot?.source === 'datacat'
+  const resolvedIsOwner = Boolean(!isDatacatCard && (isOwned || (currentUserId && bot?.creatorId && currentUserId === bot.creatorId)))
+
   useEffect(() => {
     const scroller = document.querySelector('.orbit-page')
     if (scroller) scroller.scrollTop = 0
     let alive = true
-    setLoading(true)
+    setLoading(!initialBot)
     setDetailTab('bio')
     setGreetingIdx(0)
     setUnmaskNote('')
     setEditingDef(false)
     setImgErr(false)
+    setAltImgErr(false)
+    setUseOriginalCover(false)
     setCreatorImgErr(false)
     setCommentDraft('')
     setReplyingToId(null)
@@ -280,21 +304,30 @@ export function OrbitBotDetail({
           setDefPersonality(res.personality || '')
           setDefScenario(res.scenario || '')
           setDefFirstMsg(res.firstMessage || '')
+        } else if (initialBot) {
+          setBot(initialBot)
         } else {
           setLoadError('Character could not be loaded.')
         }
       })
       .catch((e) => {
         if (!alive) return
-        setLoadError(e instanceof Error ? e.message : 'Could not load character.')
+        if (initialBot) {
+          setBot(initialBot)
+        } else {
+          setLoadError(e instanceof Error ? e.message : 'Could not load character.')
+        }
       })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
   }, [botId, retrySeq])
 
-  const resolvedIsOwner = Boolean(isOwned || (currentUserId && bot?.creatorId && currentUserId === bot.creatorId))
-
   useEffect(() => {
+    if (isDatacatCard) {
+      setBotScripts([])
+      setLoadingBotScripts(false)
+      return
+    }
     let alive = true
     setBotScripts([])
     setLoadingBotScripts(true)
@@ -344,6 +377,7 @@ export function OrbitBotDetail({
           if (!alive) return
           const others = (res?.bots || []).filter((b) => b.id !== botId).slice(0, 4)
           setMoreBots(others)
+          if (others.length > 0) onRequestCovers?.(others.map((b) => b.id))
         })
         .catch(() => { if (alive) setMoreBots([]) })
         .finally(() => { if (alive) setLoadingMore(false) })
@@ -355,6 +389,12 @@ export function OrbitBotDetail({
   }, [bot?.creatorId, botId])
 
   useEffect(() => {
+    if (isDatacatCard) {
+      setRevLoading(false)
+      setReviews([])
+      setRevHasMore(false)
+      return
+    }
     let alive = true
     setRevLoading(true)
     const timer = setTimeout(() => {
@@ -493,13 +533,43 @@ export function OrbitBotDetail({
     if (!bot) return
     setUnmasking(true)
     try {
+      if (isDatacatCard) {
+        const res = (await desk.call('orbit:datacat:pullCard', bot.id, {
+          namespace: bot.id.toLowerCase().startsWith('datacat:'),
+          preview: {
+            name: bot.name,
+            creatorId: bot.creatorId,
+            creatorName: bot.creatorName,
+            description: bot.description,
+            avatar: bot.avatar,
+            totalTokens: bot.tokens,
+            chats: bot.chats,
+            messages: bot.messages,
+            isNsfw: bot.isNsfw,
+            createdAt: bot.createdAt,
+          },
+        })) as { ok: boolean; bot?: OrbitCard; intros?: number; error?: string }
+        if (!res?.ok || !res.bot) {
+          setUnmaskNote(res?.error || 'Could not pull card from Archive.')
+          say(res?.error || 'Could not pull card from Archive.')
+          return
+        }
+        setBot(res.bot)
+        setDefPersonality(res.bot.personality || '')
+        setDefScenario(res.bot.scenario || '')
+        setDefFirstMsg(res.bot.firstMessage || '')
+        const msg = `Pulled from Archive (${res.intros ?? res.bot.greetings.length} intros)`
+        setUnmaskNote(msg)
+        say(msg)
+        return
+      }
       const res = (await desk.call('orbit:bot:unmask', bot.id)) as { ok: boolean; isUnmasked: boolean; status: string; data?: OrbitCard }
       setUnmaskNote(res.status)
       if (res.data) setBot(res.data)
       if (res.isUnmasked) say(res.status || 'Character definition unlocked')
       else if (res.status) say(res.status)
     } catch (e) {
-      say(e instanceof Error ? e.message : 'Unmask failed')
+      say(e instanceof Error ? e.message : isDatacatCard ? 'Pull failed' : 'Unmask failed')
     } finally {
       setUnmasking(false)
     }
@@ -606,6 +676,61 @@ export function OrbitBotDetail({
   const saved = savedIds.has(bot.id.toLowerCase())
   const isOwner = Boolean(isOwned || (currentUserId && bot.creatorId && currentUserId === bot.creatorId))
   const following = Boolean(bot.creatorId && followingIds.has(bot.creatorId))
+  const hasExclusiveCover = Boolean(exclusiveCover?.url && !altImgErr)
+  const showingExclusiveCover = hasExclusiveCover && showExclusiveCovers && !useOriginalCover
+  const canManageCover = Boolean(coverCreator?.ok && isOwner && !isDatacatCard)
+
+  const handleUploadCoverFile = async (file: File) => {
+    if (!bot || coverBusy) return
+    const mime = (file.type || '').toLowerCase()
+    if (!['image/webp', 'image/png', 'image/jpeg', 'image/gif'].includes(mime)) {
+      say('Only WebP, PNG, JPEG, or GIF images are allowed')
+      return
+    }
+    if (file.size > MAX_EXCLUSIVE_COVER_BYTES) {
+      say('Image must be 6 MB or smaller')
+      return
+    }
+    setCoverBusy(true)
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer())
+      const res = (await desk.call('orbit:covers:upload', {
+        botId: bot.id,
+        bytes: buf,
+        mimeType: mime,
+      })) as { ok: boolean; cover?: OrbitExclusiveCover; error?: string }
+      if (!res?.ok || !res.cover) {
+        say(res?.error || 'Could not upload Orbit cover')
+        return
+      }
+      setAltImgErr(false)
+      setUseOriginalCover(false)
+      onCoverChanged?.(bot.id, res.cover)
+      say('Orbit exclusive cover updated')
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not upload Orbit cover')
+    } finally {
+      setCoverBusy(false)
+    }
+  }
+
+  const handleRemoveCover = async () => {
+    if (!bot || coverBusy) return
+    setCoverBusy(true)
+    try {
+      const res = (await desk.call('orbit:covers:delete', bot.id)) as { ok: boolean; error?: string }
+      if (!res?.ok) {
+        say(res?.error || 'Could not remove Orbit cover')
+        return
+      }
+      onCoverChanged?.(bot.id, null)
+      say('Orbit exclusive cover removed')
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not remove Orbit cover')
+    } finally {
+      setCoverBusy(false)
+    }
+  }
 
   const handleToggleSetting = async (key: string, patch: OrbitCharacterSettingsPatch, label: string) => {
     if (updatingSettingKey) return
@@ -748,10 +873,27 @@ export function OrbitBotDetail({
       <div className="orbit-detail-grid">
         <aside className="orbit-poster-col">
           <div className="orbit-poster">
-            {bot.avatar && !imgErr ? (
-              <img src={bot.avatar} alt={bot.name} onError={() => setImgErr(true)} />
+            {(showingExclusiveCover ? exclusiveCover?.url : bot.avatar) && !(showingExclusiveCover ? altImgErr : imgErr) ? (
+              <img
+                src={showingExclusiveCover ? exclusiveCover!.url : bot.avatar}
+                alt={bot.name}
+                onError={() => {
+                  if (showingExclusiveCover) setAltImgErr(true)
+                  else setImgErr(true)
+                }}
+              />
             ) : (
               <OrbitCardFallbackAscii name={bot.name} />
+            )}
+            {hasExclusiveCover && showExclusiveCovers && (
+              <button
+                type="button"
+                className={`orbit-poster-cover-toggle${showingExclusiveCover ? ' is-exclusive' : ''}`}
+                title={showingExclusiveCover ? 'Showing Orbit exclusive cover — click for original' : 'Showing original JanitorAI cover — click for Orbit cover'}
+                onClick={() => setUseOriginalCover((v) => !v)}
+              >
+                {showingExclusiveCover ? 'Orbit cover' : 'Original'}
+              </button>
             )}
             <div className="orbit-card-stats-pill orbit-poster-quick-pill">
               {isOwner && (
@@ -807,16 +949,22 @@ export function OrbitBotDetail({
           </div>
 
           <div className="orbit-action-stack">
-            <button type="button" className="btn big" onClick={() => onStartChat(bot, greetingIdx)}>
-              <IconPlay /> Start RP Chat
-            </button>
+            {isDatacatCard && !bot.personality?.trim() && !bot.firstMessage?.trim() ? (
+              <button type="button" className="btn big" disabled={unmasking} onClick={handleUnmask}>
+                {unmasking ? <><Loader size={13} /> Pulling…</> : 'Pull from Archive'}
+              </button>
+            ) : (
+              <button type="button" className="btn big" onClick={() => onStartChat(bot, greetingIdx)}>
+                <IconPlay /> Start RP Chat
+              </button>
+            )}
 
             <div className="orbit-action-pair">
               <button type="button" className="btn quiet small" onClick={() => handleExport('png')}>
                 <IconShare /> ST PNG
               </button>
               <button type="button" className="btn quiet small" disabled={unmasking} onClick={handleUnmask}>
-                {unmasking ? <Loader size={12} /> : 'Unmask'}
+                {unmasking ? <Loader size={12} /> : isDatacatCard ? (bot.personality?.trim() ? 'Re-pull' : 'Pull Card') : 'Unmask'}
               </button>
             </div>
             {(loadingBotScripts || botScripts.length > 0 || isOwner) && (
@@ -829,6 +977,40 @@ export function OrbitBotDetail({
                   `Scripts & Lorebooks${botScripts.length > 0 ? ` (${botScripts.length})` : ''}`
                 )}
               </button>
+            )}
+            {canManageCover && (
+              <div className={hasExclusiveCover ? 'orbit-action-pair' : ''}>
+                <input
+                  ref={coverInputRef}
+                  type="file"
+                  accept="image/webp,image/png,image/jpeg,image/gif"
+                  hidden
+                  onChange={(e) => {
+                    const f = e.target.files?.[0]
+                    e.target.value = ''
+                    if (f) void handleUploadCoverFile(f)
+                  }}
+                />
+                <button
+                  type="button"
+                  className="btn quiet small"
+                  style={hasExclusiveCover ? undefined : { width: '100%' }}
+                  disabled={coverBusy}
+                  onClick={() => coverInputRef.current?.click()}
+                >
+                  {coverBusy ? <><Loader size={12} /> Uploading…</> : hasExclusiveCover ? 'Change cover' : 'Set Orbit cover'}
+                </button>
+                {hasExclusiveCover && (
+                  <button
+                    type="button"
+                    className="btn quiet small"
+                    disabled={coverBusy}
+                    onClick={() => void handleRemoveCover()}
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
             )}
             {unmaskNote && <p style={{ font: '11px var(--mono)', color: 'var(--dim)' }}>{unmaskNote}</p>}
           </div>
@@ -951,11 +1133,13 @@ export function OrbitBotDetail({
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <p className="quiet" style={{ fontSize: 13 }}>
-                    Character personality directives are private on upstream. Run Unmask to check available sources, or paste a definition manually.
+                    {isDatacatCard
+                      ? 'This archived card has not been pulled yet. Pull it from Datacat to unlock its personality, scenario, greetings, and RP chat (saved separately from JanitorAI).'
+                      : 'Character personality directives are private on upstream. Run Unmask to check available sources, or paste a definition manually.'}
                   </p>
                   <div className="row">
                     <button type="button" className="btn small" disabled={unmasking} onClick={handleUnmask}>
-                      {unmasking ? <Loader size={12} /> : 'Unmask Definition'}
+                      {unmasking ? <Loader size={12} /> : isDatacatCard ? 'Pull from Archive' : 'Unmask Definition'}
                     </button>
                     <button type="button" className="btn small quiet" onClick={() => setEditingDef(true)}>
                       Paste Definition
@@ -1027,6 +1211,7 @@ export function OrbitBotDetail({
                       key={c.id}
                       card={c}
                       saved={savedIds.has(c.id.toLowerCase())}
+                      exclusiveCoverUrl={showExclusiveCovers ? exclusiveCovers?.[c.id.toLowerCase()]?.url : undefined}
                       onOpenBot={onOpenBot}
                       onOpenCreator={onOpenCreator}
                       onToggleSave={onToggleSave}

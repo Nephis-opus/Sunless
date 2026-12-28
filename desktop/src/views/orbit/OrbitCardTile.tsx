@@ -97,6 +97,7 @@ function OrbitEventBadge({ theme }: { theme: OrbitEventTheme }) {
 export function OrbitCardTile({
   card,
   saved,
+  exclusiveCoverUrl,
   showVisibility = false,
   hideSaveButton = false,
   topLeftSlot,
@@ -109,6 +110,7 @@ export function OrbitCardTile({
 }: {
   card: OrbitCard
   saved: boolean
+  exclusiveCoverUrl?: string
   showVisibility?: boolean
   hideSaveButton?: boolean
   topLeftSlot?: ReactNode
@@ -120,6 +122,8 @@ export function OrbitCardTile({
   onDeleteBot?: (bot: OrbitCard) => void
 }) {
   const [imgErr, setImgErr] = useState(false)
+  const [altImgErr, setAltImgErr] = useState(false)
+  const [useOriginalCover, setUseOriginalCover] = useState(false)
   const [creatorImgErr, setCreatorImgErr] = useState(false)
   const [bioHeight, setBioHeight] = useState(0)
   const bioRef = useRef<HTMLDivElement>(null)
@@ -130,12 +134,20 @@ export function OrbitCardTile({
   const creatorAvatar = resolveCreatorAvatarUrl(card.creatorAvatar)
   const creatorHandle = card.creatorName || 'Janitor Creator'
   const showVisBadge = card.isPublic === false || (showVisibility && card.isPublic !== undefined)
+  const hasExclusive = Boolean(exclusiveCoverUrl && !altImgErr)
+  const showingExclusive = hasExclusive && !useOriginalCover
+  const activeAvatar = showingExclusive ? exclusiveCoverUrl : card.avatar
   const eventTheme = resolveOrbitEventTheme(card.tags)
   const hasMusic = hasMusicManiaTag(card.tags)
 
   useEffect(() => {
     setImgErr(false)
   }, [card.avatar])
+
+  useEffect(() => {
+    setAltImgErr(false)
+    setUseOriginalCover(false)
+  }, [card.id, exclusiveCoverUrl])
 
   useEffect(() => {
     setCreatorImgErr(false)
@@ -163,13 +175,16 @@ export function OrbitCardTile({
       style={{ '--orbit-bio-h': `${bioHeight}px` } as CSSProperties}
       onClick={() => onOpenBot(card)}
     >
-      {card.avatar && !imgErr ? (
+      {activeAvatar && !(showingExclusive ? altImgErr : imgErr) ? (
         <img
           className="orbit-card-bg-image"
-          src={card.avatar}
+          src={activeAvatar}
           alt={card.name}
           loading="lazy"
-          onError={() => setImgErr(true)}
+          onError={() => {
+            if (showingExclusive) setAltImgErr(true)
+            else setImgErr(true)
+          }}
         />
       ) : (
         <div className="orbit-card-bg-fallback">
@@ -182,6 +197,25 @@ export function OrbitCardTile({
       <div className="orbit-card-top-bar">
         <div className="orbit-card-actions-group">
           {topLeftSlot}
+          {hasExclusive && (
+            <button
+              type="button"
+              className={`orbit-card-action-btn orbit-card-cover-btn${showingExclusive ? ' is-orbit-cover' : ''}`}
+              title={showingExclusive ? 'Show original JanitorAI cover' : 'Show Orbit exclusive cover'}
+              aria-label={showingExclusive ? 'Show original JanitorAI cover' : 'Show Orbit exclusive cover'}
+              onClick={(e) => {
+                e.stopPropagation()
+                setUseOriginalCover((v) => !v)
+              }}
+            >
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="17 1 21 5 17 9" />
+                <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                <polyline points="7 23 3 19 7 15" />
+                <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+              </svg>
+            </button>
+          )}
           {!hideSaveButton && (
             <button
               type="button"
@@ -287,17 +321,24 @@ export function OrbitCardTile({
 
       <div className="orbit-card-content-area">
         <div className="orbit-card-head">
-          {showVisBadge && (
+          {(showVisBadge || hasExclusive) && (
             <div className="orbit-badges">
-              <span className={`orbit-pill ${card.isPublic === false ? 'private' : 'public'}`}>
-                {card.isPublic === false && (
-                  <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
-                    <rect x="4" y="11" width="16" height="10" rx="2" />
-                    <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-                  </svg>
-                )}
-                {card.isPublic === false ? 'Private' : 'Public'}
-              </span>
+              {showVisBadge && (
+                <span className={`orbit-pill ${card.isPublic === false ? 'private' : 'public'}`}>
+                  {card.isPublic === false && (
+                    <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden="true">
+                      <rect x="4" y="11" width="16" height="10" rx="2" />
+                      <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                    </svg>
+                  )}
+                  {card.isPublic === false ? 'Private' : 'Public'}
+                </span>
+              )}
+              {hasExclusive && (
+                <span className={`orbit-pill orbit-cover-badge${showingExclusive ? ' is-exclusive' : ''}`}>
+                  {showingExclusive ? 'Orbit' : 'Orig'}
+                </span>
+              )}
             </div>
           )}
           <h3 className="orbit-card-title" title={card.name}>{card.name}</h3>

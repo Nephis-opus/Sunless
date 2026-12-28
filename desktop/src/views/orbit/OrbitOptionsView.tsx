@@ -1,8 +1,14 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ORBIT_EXTRACTION_SCRIPT, type OrbitAccountStatus, type OrbitSavedAccountSummary } from '../../../shared/orbit'
+import {
+  ORBIT_EXTRACTION_SCRIPT,
+  type OrbitAccountStatus,
+  type OrbitCoverCreatorInfo,
+  type OrbitSavedAccountSummary,
+} from '../../../shared/orbit'
 import { desk } from '../../lib/desk'
 import { AsciiHeadline } from '../../ui/AsciiHeadline'
+import { Toggle } from '../../ui/bits'
 import { IconGoogle, IconPlus, IconSearch } from '../../ui/icons'
 import { OrbitPersonaCardTile } from './OrbitPersonasView'
 
@@ -30,6 +36,10 @@ export function OrbitOptionsView({
   onReconnect,
   onConnectSession,
   onAccountsUpdated,
+  showExclusiveCovers = true,
+  onToggleExclusiveCovers,
+  coverCreator,
+  onCoverCreatorChange,
   say,
 }: {
   refreshSeq?: number
@@ -39,9 +49,17 @@ export function OrbitOptionsView({
   onReconnect?: () => Promise<boolean>
   onConnectSession?: (raw: string) => Promise<boolean>
   onAccountsUpdated?: (accounts: OrbitSavedAccountSummary[]) => void
+  showExclusiveCovers?: boolean
+  onToggleExclusiveCovers?: (next: boolean) => void
+  coverCreator?: OrbitCoverCreatorInfo | null
+  onCoverCreatorChange?: (info: OrbitCoverCreatorInfo | null) => void
   say: (t: string) => void
 }) {
   const [info, setInfo] = useState<OrbitInfo | null>(null)
+  const [coverKeyDraft, setCoverKeyDraft] = useState('')
+  const [coverKeyOpen, setCoverKeyOpen] = useState(false)
+  const [showCoverKey, setShowCoverKey] = useState(false)
+  const [coverKeyBusy, setCoverKeyBusy] = useState(false)
   const [busyAuth, setBusyAuth] = useState(false)
   const [switchingId, setSwitchingId] = useState<string | null>(null)
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null)
@@ -277,6 +295,45 @@ export function OrbitOptionsView({
         : acct.expiresAt
           ? `Active session · Valid until ${new Date(acct.expiresAt).toLocaleTimeString()}`
           : 'Active session'
+
+  const handleSaveCoverKey = async () => {
+    const clean = coverKeyDraft.trim()
+    if (!clean || coverKeyBusy) return
+    setCoverKeyBusy(true)
+    try {
+      const res = (await desk.call('orbit:covers:setToken', clean)) as OrbitCoverCreatorInfo
+      onCoverCreatorChange?.(res)
+      if (res?.ok) {
+        setCoverKeyDraft('')
+        setCoverKeyOpen(false)
+        setShowCoverKey(false)
+        say(`Verified as @${(res.handle || res.creatorId || 'creator').replace(/^@/, '')}`)
+      } else {
+        say(res?.error || 'Invalid or unverified creator key')
+      }
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not verify creator key')
+    } finally {
+      setCoverKeyBusy(false)
+    }
+  }
+
+  const handleClearCoverKey = async () => {
+    if (coverKeyBusy) return
+    setCoverKeyBusy(true)
+    try {
+      await desk.call('orbit:covers:clearToken')
+      onCoverCreatorChange?.({ ok: false, configured: false })
+      setCoverKeyDraft('')
+      setCoverKeyOpen(false)
+      setShowCoverKey(false)
+      say('Creator upload key cleared')
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Could not clear creator key')
+    } finally {
+      setCoverKeyBusy(false)
+    }
+  }
 
   return (
     <div className="lg-wiki-root orbit-options-shell rise">
@@ -517,6 +574,130 @@ export function OrbitOptionsView({
             })}
           </div>
         )}
+      </section>
+
+      <section className="orbit-options-section orbit-options-covers">
+        <div className="orbit-options-section-head">
+          <span className="orbit-options-kicker">Orbit Exclusive Covers</span>
+        </div>
+
+        <div className="orbit-options-cover-row">
+          <div className="orbit-options-cover-copy">
+            <span className="orbit-options-cover-label">Show exclusive covers</span>
+            <span className="orbit-options-saved-status">
+              Display Orbit-exclusive bot covers set by verified creators first. Flip any card on hover to view the original JanitorAI image.
+            </span>
+          </div>
+          <Toggle
+            on={showExclusiveCovers}
+            set={(next) => onToggleExclusiveCovers?.(next)}
+            label="Show exclusive covers"
+          />
+        </div>
+
+        <div className="orbit-options-cover-key">
+          {coverCreator?.ok ? (
+            <div className="orbit-options-cover-row">
+              <div className="orbit-options-cover-copy">
+                <span className="orbit-options-cover-label">Verified creator</span>
+                <span className="orbit-options-saved-status ok">
+                  @{`${(coverCreator.handle || coverCreator.creatorId || 'creator').replace(/^@/, '')}`} — open any of your bots to set an exclusive cover (up to 6 MB WebP/PNG/JPEG/GIF).
+                </span>
+              </div>
+              <div className="orbit-options-actions">
+                <button
+                  type="button"
+                  className="lg-wiki-textbtn"
+                  disabled={coverKeyBusy}
+                  onClick={() => {
+                    setCoverKeyOpen((v) => !v)
+                    setCoverKeyDraft('')
+                    setShowCoverKey(false)
+                  }}
+                >
+                  {coverKeyOpen ? 'Cancel' : 'Replace key'}
+                </button>
+                <button
+                  type="button"
+                  className="lg-wiki-textbtn orbit-options-disconnect"
+                  disabled={coverKeyBusy}
+                  onClick={() => void handleClearCoverKey()}
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+          ) : !coverKeyOpen ? (
+            <div>
+              <button
+                type="button"
+                className="lg-wiki-textbtn"
+                onClick={() => setCoverKeyOpen(true)}
+              >
+                Have a verified creator key?
+              </button>
+            </div>
+          ) : (
+            <div className="orbit-options-cover-row">
+              <div className="orbit-options-cover-copy">
+                <span className="orbit-options-cover-label">Verified creator upload key</span>
+                <span className="orbit-options-saved-status">
+                  Only verified creators can upload Orbit-exclusive covers.
+                </span>
+              </div>
+              <button
+                type="button"
+                className="lg-wiki-textbtn"
+                disabled={coverKeyBusy}
+                onClick={() => {
+                  setCoverKeyOpen(false)
+                  setCoverKeyDraft('')
+                  setShowCoverKey(false)
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {coverKeyOpen && (
+            <div className="orbit-options-import-row">
+              <input
+                type={showCoverKey ? 'text' : 'password'}
+                className="orbit-options-import-input"
+                placeholder={coverCreator?.ok ? 'Paste new verified creator key (slc_…)…' : 'Paste verified creator key (slc_…)…'}
+                value={coverKeyDraft}
+                disabled={coverKeyBusy}
+                autoFocus
+                onChange={(e) => setCoverKeyDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && coverKeyDraft.trim()) void handleSaveCoverKey()
+                  if (e.key === 'Escape' && !coverKeyBusy) {
+                    setCoverKeyOpen(false)
+                    setCoverKeyDraft('')
+                    setShowCoverKey(false)
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="lg-wiki-textbtn"
+                disabled={coverKeyBusy}
+                onClick={() => setShowCoverKey((v) => !v)}
+              >
+                {showCoverKey ? 'Hide' : 'Show'}
+              </button>
+              <button
+                type="button"
+                className="btn small"
+                disabled={coverKeyBusy || !coverKeyDraft.trim()}
+                onClick={() => void handleSaveCoverKey()}
+              >
+                {coverKeyBusy ? 'Checking…' : 'Verify & Save'}
+              </button>
+            </div>
+          )}
+        </div>
       </section>
 
       {switchOpen && createPortal(

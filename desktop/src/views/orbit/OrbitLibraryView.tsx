@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { OrbitCard, OrbitLibraryFolder } from '../../../shared/orbit'
+import type { OrbitCard, OrbitExclusiveCover, OrbitLibraryFolder } from '../../../shared/orbit'
 import { desk } from '../../lib/desk'
 import {
   IconCheck,
@@ -22,6 +22,8 @@ type LibViewMode =
 export function OrbitLibraryView({
   library,
   loadingLibrary,
+  exclusiveCovers,
+  showExclusiveCovers = true,
   onOpenBot,
   onOpenCreator,
   onToggleSave,
@@ -30,6 +32,8 @@ export function OrbitLibraryView({
 }: {
   library: OrbitCard[]
   loadingLibrary: boolean
+  exclusiveCovers?: Record<string, OrbitExclusiveCover>
+  showExclusiveCovers?: boolean
   onOpenBot: (bot: OrbitCard) => void
   onOpenCreator: (creatorId: string) => void
   onToggleSave: (bot: OrbitCard) => void
@@ -386,6 +390,7 @@ export function OrbitLibraryView({
                   key={c.id}
                   card={c}
                   saved={true}
+                  exclusiveCoverUrl={showExclusiveCovers ? exclusiveCovers?.[c.id.toLowerCase()]?.url : undefined}
                   topLeftSlot={(
                     <button
                       type="button"

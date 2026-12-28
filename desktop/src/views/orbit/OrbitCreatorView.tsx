@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { OrbitCard, OrbitCreator, OrbitCreatorProfileResult } from '../../../shared/orbit'
+import type { OrbitCard, OrbitCreator, OrbitCreatorProfileResult, OrbitExclusiveCover } from '../../../shared/orbit'
 import { desk } from '../../lib/desk'
 import {
   buildCreatorProfileSrcDoc,
@@ -23,6 +23,9 @@ export function OrbitCreatorView({
   onToggleSave,
   onDownloadPng,
   onToggleFollow,
+  exclusiveCovers,
+  showExclusiveCovers = true,
+  onRequestCovers,
   say,
 }: {
   creatorId: string
@@ -30,6 +33,9 @@ export function OrbitCreatorView({
   following: boolean
   refreshSeq?: number
   customMode?: boolean
+  exclusiveCovers?: Record<string, OrbitExclusiveCover>
+  showExclusiveCovers?: boolean
+  onRequestCovers?: (ids: string[]) => void
   onHasCustomChange?: (hasCustom: boolean) => void
   onOpenBot: (bot: OrbitCard) => void
   onOpenBotId?: (botId: string) => void
@@ -72,6 +78,7 @@ export function OrbitCreatorView({
         }
         setCreator(res.creator)
         setBots(res.bots)
+        if (res.bots.length > 0) onRequestCovers?.(res.bots.map((b) => b.id))
       })
       .catch((e) => {
         if (!alive) return
@@ -306,6 +313,7 @@ export function OrbitCreatorView({
                 key={b.id}
                 card={b}
                 saved={savedIds.has(b.id.toLowerCase())}
+                exclusiveCoverUrl={showExclusiveCovers ? exclusiveCovers?.[b.id.toLowerCase()]?.url : undefined}
                 onOpenBot={onOpenBot}
                 onOpenCreator={() => {}}
                 onToggleSave={onToggleSave}

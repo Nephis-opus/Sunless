@@ -118,6 +118,8 @@ export class CollabManager {
   private lastAppliedScript: CollabSharedScriptPayload | null = null
   private discordConnected = false
   private idlePresence: { details: string; state?: string } | null = null
+  private welcomedRoomKey = ''
+  private lastPeerLocEmit = new Map<string, { label: string; at: number }>()
 
   constructor(dataDir: string, cb: CollabManagerCallbacks) {
     this.snapshotFile = join(dataDir, 'orbit', 'collab-snapshots.json')
@@ -324,6 +326,14 @@ export class CollabManager {
     }
     this.emitState()
     this.openWebSocket()
+    this.welcomedRoomKey = roomId
+    this.lastPeerLocEmit.clear()
+    const welcomeText = input.kind === 'watch'
+      ? `Watch party opened for "${this.state.targetName}" — playback and chat stay synced. Share the invite code or invite friends on Discord.`
+      : input.kind === 'script'
+        ? `Room opened for "${this.state.targetName}" — live edits, page jumps, and chat stay synced. Only you can delete lorebook entries.`
+        : `Room opened for "${this.state.targetName}" — live edits, page jumps, and chat stay synced. Only you can publish, change rating, or delete greetings.`
+    this.postSystemMessage(welcomeText)
     return { ok: true, state: this.getState() }
   }
 
@@ -376,6 +386,8 @@ export class CollabManager {
     }
     this.emitState()
     this.openWebSocket()
+    this.welcomedRoomKey = ''
+    this.lastPeerLocEmit.clear()
     return { ok: true, state: this.getState() }
   }
 
@@ -599,6 +611,55 @@ export class CollabManager {
     })
   }
 
+  private postSystemMessage(text: string, action?: CollabChatMessage['systemAction']) {
+    if (!this.roomId) return
+    const clean = String(text || '').trim().slice(0, 400)
+    if (!clean) return
+    const msg: CollabChatMessage = {
+      id: `sys-${randomUUID()}`,
+      roomKey: this.roomId,
+      senderId: 'system',
+      senderName: 'System',
+      senderAvatar: '',
+      senderRole: 'owner',
+      text: clean,
+      reactions: [],
+      at: Date.now(),
+      system: true,
+      ...(action ? { systemAction: action } : {}),
+    }
+    const saved = this.chatStore.upsertMessage(this.roomId, msg, {
+      title: this.state.targetName && this.state.targetName !== 'Joining…' ? this.state.targetName : undefined,
+      kind: this.state.kind,
+      code: this.state.code,
+    })
+    if (saved) {
+      this.cb.onChatEvent?.({
+        type: 'message',
+        roomKey: this.roomId,
+        message: saved.message,
+        isRemote: false,
+        thread: saved.thread,
+      })
+    }
+  }
+
+  private maybePostGuestWelcome(hostName?: string) {
+    if (this.state.role !== 'guest' || !this.roomId || this.welcomedRoomKey === this.roomId) return
+    this.welcomedRoomKey = this.roomId
+    const owner = this.state.peers.find((p) => p.role === 'owner')
+    const who = (hostName || owner?.name || 'the host').trim()
+    const rule = this.state.kind === 'watch'
+      ? 'Playback and chat stay synced.'
+      : this.state.kind === 'script'
+        ? 'Live edits, page jumps, and chat stay synced. Only the owner can delete lorebook entries.'
+        : 'Live edits, page jumps, and chat stay synced. Only the owner can publish, change rating, or delete greetings.'
+    this.postSystemMessage(
+      `You joined ${who}'s room — ${rule}`,
+      owner?.location ? { label: `Go to ${owner.location.label}`, location: owner.location } : undefined,
+    )
+  }
+
   pushCharacterPatch(draft: OrbitCharacterDraft, fields?: string[]) {
     if (!this.state.active || this.state.kind !== 'character' || !this.roomKey) return
     const cleanIncoming = sanitizeSharedCharacterDraft(draft)
@@ -662,15 +723,18 @@ export class CollabManager {
     const prof = this.cb.getProfile()
     const cleanName = String(input.targetName || this.state.targetName || 'item').slice(0, 120)
     const botId = typeof input.botId === 'string' ? input.botId.slice(0, 80) : undefined
+    const verb = input.event === 'published' ? 'published' : 'updated'
+    const by = (prof.name || 'Host').slice(0, 48)
     this.sendEncrypted('event', {
       t: 'event',
-      event: input.event === 'published' ? 'published' : 'updated',
+      event: verb,
       kind: this.state.kind,
       targetName: cleanName,
       ...(botId ? { botId } : {}),
-      by: (prof.name || 'Host').slice(0, 48),
+      by,
       at: Date.now(),
     })
+    this.postSystemMessage(`${by} ${verb} "${cleanName}" on JanitorAI`)
   }
 
   pushWatchState(watch: CollabWatchState) {
@@ -856,12 +920,12 @@ export class CollabManager {
     this.handleInnerMessage(env.sender, inner)
   }
 
-  private upsertPeer(peer: CollabPeer) {
-    if (!peer.id || peer.id === this.selfId) return
+  private upsertPeer(peer: CollabPeer): { isNew: boolean; locChanged: CollabLocation | null } {
+    if (!peer.id || peer.id === this.selfId) return { isNew: false, locChanged: null }
     const existing = this.state.peers.find((p) => p.id === peer.id)
-    const cleanLoc = sanitizeCollabLocation(peer.location) ?? existing?.location
-    const next = this.state.peers.filter((p) => p.id !== peer.id)
-    next.push({
+    const incomingLoc = sanitizeCollabLocation(peer.location)
+    const cleanLoc = incomingLoc ?? existing?.location
+    const nextPeer: CollabPeer = {
       id: peer.id.slice(0, 64),
       name: (peer.name || 'Friend').slice(0, 48),
       avatar: typeof peer.avatar === 'string' && (peer.avatar.startsWith('http') || peer.avatar.startsWith('data:image/'))
@@ -871,13 +935,34 @@ export class CollabManager {
       editingField: String(peer.editingField || '').slice(0, 60),
       ...(cleanLoc ? { location: cleanLoc } : {}),
       lastSeen: Date.now(),
-    })
+    }
+    const next = this.state.peers.filter((p) => p.id !== peer.id)
+    next.push(nextPeer)
     this.state.peers = next
+
+    let locChanged: CollabLocation | null = null
+    if (existing && incomingLoc && existing.location?.label !== incomingLoc.label) {
+      const prevEmit = this.lastPeerLocEmit.get(nextPeer.id)
+      const now = Date.now()
+      if (!prevEmit || (prevEmit.label !== incomingLoc.label && now - prevEmit.at > 4_000)) {
+        this.lastPeerLocEmit.set(nextPeer.id, { label: incomingLoc.label, at: now })
+        locChanged = incomingLoc
+      }
+    } else if (!existing && incomingLoc) {
+      this.lastPeerLocEmit.set(nextPeer.id, { label: incomingLoc.label, at: Date.now() })
+    }
+    return { isNew: !existing, locChanged }
   }
 
   private handleInnerMessage(senderId: string, msg: CollabInnerMessage) {
     if (msg.t === 'hello') {
-      this.upsertPeer({ ...msg.peer, id: msg.peer?.id || senderId })
+      const { isNew } = this.upsertPeer({ ...msg.peer, id: msg.peer?.id || senderId })
+      const peerName = (msg.peer?.name || 'Friend').slice(0, 48)
+      if (isNew && msg.peer?.role !== 'owner') {
+        this.postSystemMessage(`${peerName} joined the room`)
+      } else if (isNew && msg.peer?.role === 'owner' && this.state.role === 'guest') {
+        this.maybePostGuestWelcome(peerName)
+      }
       // Owner replies with fresh snapshot + saved chat history so late-joining guests stay in sync.
       if (this.state.role === 'owner' && this.state.kind) {
         if (this.state.kind === 'character') {
@@ -897,15 +982,28 @@ export class CollabManager {
     }
 
     if (msg.t === 'presence') {
-      this.upsertPeer({
-        id: msg.peerId || senderId,
-        name: msg.name,
+      const peerId = msg.peerId || senderId
+      const peerName = (msg.name || 'Friend').slice(0, 48)
+      const { locChanged } = this.upsertPeer({
+        id: peerId,
+        name: peerName,
         avatar: msg.avatar,
         role: msg.role,
         editingField: msg.editingField,
         location: msg.location,
         lastSeen: Date.now(),
       })
+      if (locChanged && this.roomId) {
+        this.cb.onChatEvent?.({
+          type: 'activity',
+          roomKey: this.roomId,
+          peerId,
+          peerName,
+          text: `${peerName} switched to ${locChanged.label}`,
+          location: locChanged,
+          at: Date.now(),
+        })
+      }
       this.emitState()
       return
     }
@@ -990,7 +1088,12 @@ export class CollabManager {
     }
 
     if (msg.t === 'leave') {
-      this.state.peers = this.state.peers.filter((p) => p.id !== (msg.peerId || senderId))
+      const targetId = msg.peerId || senderId
+      const departing = this.state.peers.find((p) => p.id === targetId)
+      this.state.peers = this.state.peers.filter((p) => p.id !== targetId)
+      if (departing) {
+        this.postSystemMessage(`${departing.name} left the room`)
+      }
       this.emitState()
       return
     }
@@ -1006,14 +1109,18 @@ export class CollabManager {
     }
 
     if (msg.t === 'event') {
+      const verb = msg.event === 'published' ? 'published' : 'updated'
+      const targetName = String(msg.targetName || this.state.targetName || '').slice(0, 120)
+      const by = String(msg.by || 'Host').slice(0, 48)
       this.cb.onRoomEvent?.({
-        event: msg.event === 'published' ? 'published' : 'updated',
+        event: verb,
         kind: msg.kind || this.state.kind || 'character',
-        targetName: String(msg.targetName || this.state.targetName || '').slice(0, 120),
+        targetName,
         ...(typeof msg.botId === 'string' && msg.botId ? { botId: msg.botId.slice(0, 80) } : {}),
-        by: String(msg.by || 'Host').slice(0, 48),
+        by,
         at: typeof msg.at === 'number' ? msg.at : Date.now(),
       })
+      this.postSystemMessage(`${by} ${verb} "${targetName}" on JanitorAI`)
       return
     }
 
@@ -1042,6 +1149,7 @@ export class CollabManager {
         this.cb.applyCharacterDraft(targetId, applied)
         if (wasUnbound) {
           this.cb.onRemoteJoinedTarget({ kind: 'character', targetId, targetName: this.state.targetName })
+          this.maybePostGuestWelcome()
         }
         // If a guest tried a locked change (rating or greeting delete), owner broadcasts the authoritative state back.
         if (
@@ -1074,6 +1182,7 @@ export class CollabManager {
         this.cb.applyScriptPayload(targetId, applied)
         if (wasUnbound) {
           this.cb.onRemoteJoinedTarget({ kind: 'script', targetId, targetName: this.state.targetName })
+          this.maybePostGuestWelcome()
         }
         if (
           this.state.role === 'owner' &&
@@ -1102,6 +1211,7 @@ export class CollabManager {
         this.cb.applyWatchState?.(targetId, clean)
         if (wasUnbound) {
           this.cb.onRemoteJoinedTarget({ kind: 'watch', targetId, targetName: this.state.targetName })
+          this.maybePostGuestWelcome()
         }
         this.emitState()
       }
