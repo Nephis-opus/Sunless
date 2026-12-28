@@ -231,13 +231,13 @@ fun CookieStackerScreen(
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
-                    text = "Cookie stacker",
+                    text = "Cookies",
                     fontSize = 22.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = ink,
                 )
                 Text(
-                    text = "Encrypted local storage for provider cookies, JWTs, and OAuth sessions.",
+                    text = "Encrypted local storage for your Kimi & ChatGPT / Codex accounts.",
                     fontSize = 12.sp,
                     lineHeight = 17.sp,
                     color = dim,

@@ -368,31 +368,7 @@ class RoomEngine(private val appContext: Context) {
 
     fun allAgents(): List<AgentConfig> {
         val s = Store.settings.value
-        val custom = s.connectors.map { c ->
-            val host = runCatching {
-                java.net.URI(c.baseUrl.trim()).host?.removePrefix("www.")?.ifBlank { null }
-            }.getOrNull()
-            AgentConfig(
-                id = c.id,
-                name = c.name,
-                short = c.name.ifBlank { "Custom" },
-                maker = host ?: "Custom",
-                kind = c.kind,
-                baseUrl = c.baseUrl,
-                mark = RouterAndPrices.logoOf(c),
-                good = c.good,
-                accentHex = c.accentHex,
-                builtin = false,
-                model = c.model.ifBlank { s.models[c.id].orEmpty() },
-                promptTools = c.promptTools,
-            )
-        }
-        val base = if (s.demoMode) {
-            CatalogDefaults.demoAgents + CatalogDefaults.builtinAgents
-        } else {
-            CatalogDefaults.builtinAgents
-        }
-        return (base + custom).map { a ->
+        return CatalogDefaults.builtinAgents.map { a ->
             val picked = s.models[a.id]
             val withModel = if (!picked.isNullOrBlank()) a.copy(model = picked) else a
             withModel.copy(enabled = a.id !in s.disabled)
@@ -410,14 +386,10 @@ class RoomEngine(private val appContext: Context) {
             if ((l.spent[a.id]?.until ?: 0L) > now) return@filter false
             val budget = s.budgets[a.id] ?: 0.0
             if (budget > 0.0 && (todayMap[a.id]?.cost ?: 0.0) >= budget) return@filter false
-            when {
-                a.kind == ConnectorKind.DEMO -> true
-                a.kind == ConnectorKind.OLLAMA -> a.baseUrl.isNotBlank()
-                a.id == "aistudio" -> Store.cookies.credentials("aistudio").isNotEmpty()
-                a.id == "kimi-oauth" -> Store.vault.has(a.id) || Store.cookies.credentials("kimi").isNotEmpty()
-                a.id == "gemini-api" -> Store.vault.has(a.id) || Store.cookies.credentials("gemini").any { it.token.startsWith("AIza") }
-                a.builtin -> Store.vault.has(a.id)
-                else -> a.baseUrl.isNotBlank()
+            when (a.id) {
+                "kimi-oauth" -> Store.vault.has(a.id) || Store.cookies.credentials("kimi").isNotEmpty()
+                "codex-oauth" -> Store.vault.has(a.id) || Store.cookies.credentials("codex").isNotEmpty()
+                else -> Store.vault.has(a.id)
             }
         }.map { it.id }.toSet()
     }

@@ -436,13 +436,13 @@ private fun CrewListView(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "See all agents",
+                    text = "Manage accounts",
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = ink,
                 )
                 Text(
-                    text = "API keys, OpenRouter & custom endpoints",
+                    text = "Sign in to Kimi & ChatGPT / Codex in Cookies",
                     fontSize = 11.5.sp,
                     color = dim,
                     maxLines = 1,

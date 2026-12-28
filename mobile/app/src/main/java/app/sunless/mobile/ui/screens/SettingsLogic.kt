@@ -13,8 +13,6 @@ object SettingsLogic {
     val themeModeChoices: List<Choice> = listOf(
         Choice("dark", "Dark"),
         Choice("light", "Light"),
-        Choice("dusk", "Dusk"),
-        Choice("oled", "OLED"),
     )
 
     /**

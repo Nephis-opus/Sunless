@@ -23,7 +23,7 @@ enum class CookieProviderId(
     ANTIGRAVITY("antigravity", "Antigravity", "antigravity", ""),
     CODEX("codex", "Codex", "codex", ""),
     GEMINI("gemini", "Gemini", "gemini", "Paste Cookie header, cURL, or AIza/AQ key"),
-    KIMI("kimi", "Kimi", "kimi", "Paste kimi.com JWT token or kimi_refresh_token");
+    KIMI("kimi", "Kimi", "kimi", "Paste kimi.ai JWT token or kimi_refresh_token");
 
     companion object {
         fun fromId(raw: String): CookieProviderId =
@@ -95,9 +95,9 @@ object CookieParser {
         "kimi" to CookieGuideStep(
             provider = "kimi",
             title = "Kimi.com Session",
-            url = "https://www.kimi.com",
+            url = "https://www.kimi.ai/",
             steps = listOf(
-                "Sign in at kimi.com in your browser.",
+                "Sign in at kimi.ai with your Google account in the browser.",
                 "Run the snippet below in DevTools console to copy your refresh_token JWT.",
                 "Paste one or multiple tokens line by line.",
             ),

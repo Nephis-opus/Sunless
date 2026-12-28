@@ -111,7 +111,7 @@ object OrbitChatEngine {
         onDelta: suspend (String) -> Unit,
     ): Result<String> {
         val resolved = resolveAgentAndModel(session.settings, prefs)
-            ?: return Result.failure(IllegalStateException("No AI model configured. Add a provider in Models/Agents first."))
+            ?: return Result.failure(IllegalStateException("No AI account connected. Sign in to Kimi or Codex in Cookies first."))
         val (agent, model, apiKey) = resolved
         val charName = card?.name?.ifBlank { "Character" } ?: session.botName.ifBlank { "Character" }
         val userName = persona.name.ifBlank { "User" }

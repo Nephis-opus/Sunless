@@ -436,7 +436,7 @@ fun RoomScreen(
                 onPickFolder = { treeLauncher.launch(null) },
                 onSelectRecentFolder = { bm -> vm.selectRecentWorkspace(room.id, bm) },
                 onClearFolder = { vm.setWorkspace(room.id, null) },
-                onSetupAgent = { vm.setTab("crew") },
+                onSetupAgent = { vm.setTab("cookies") },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -804,7 +804,7 @@ fun RoomScreen(
             onPromoteLead = { id -> vm.promoteRoomLead(room.id, id) },
             onFetchModels = { ag -> vm.fetchAgentModels(ag) },
             onSelectModel = { id, model -> vm.setAgentModel(id, model) },
-            onSeeAllAgents = { vm.setTab("crew") },
+            onSeeAllAgents = { vm.setTab("cookies") },
             onDismiss = { showCrewSheet = false },
         )
     }
@@ -1068,13 +1068,13 @@ private fun EmptyHeroCanvas(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = "Set up an agent",
+                            text = "Sign in to start chatting",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = ink,
                         )
                         Text(
-                            text = "Sign in with Google Antigravity, ChatGPT Codex, or paste an API key",
+                            text = "Connect Kimi (Google login) or ChatGPT / Codex in Cookies",
                             fontSize = 12.sp,
                             color = dim,
                             maxLines = 2,

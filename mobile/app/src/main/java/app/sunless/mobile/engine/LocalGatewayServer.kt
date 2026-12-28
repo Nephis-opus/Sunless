@@ -391,32 +391,10 @@ object LocalGatewayServer {
         val byId = CatalogDefaults.builtinAgents.associateBy { it.id }
 
         val chosenAgent: AgentConfig = when {
-            lower.startsWith("aistudio/") || lower.startsWith("ais-") -> byId["aistudio"]!!
-            lower.startsWith("agy-") ||
-                lower.startsWith("antigravity/") ||
-                lower.startsWith("agy/") ||
-                "hydrogen" in lower ||
-                "neon" in lower ||
-                "carbon" in lower ||
-                "argon" in lower ||
-                "gemini-3.8" in lower ||
-                "gemini-3-8" in lower ||
-                lower.startsWith("gpt-oss") ||
-                lower.endsWith("-xhigh") ||
-                lower.endsWith("-high") ||
-                lower.endsWith("-medium") ||
-                lower.endsWith("-thinking") -> byId["antigravity-oauth"]!!
-            lower.startsWith("kimi") -> byId["kimi-oauth"]!!
-            lower.contains("codex") || lower.startsWith("gpt-6-luna") || lower.startsWith("gpt-5.6-") || lower.startsWith("gpt-5.") -> byId["codex-oauth"]!!
-            lower.startsWith("claude") ->
-                if (Store.vault.has("claude-api") && !lower.contains("5-5")) byId["claude-api"]!! else byId["antigravity-oauth"]!!
-            lower.startsWith("gemini") ->
-                if (Store.vault.has("gemini-api")) byId["gemini-api"]!! else byId["antigravity-oauth"]!!
-            lower.startsWith("deepseek") -> byId["deepseek-api"]!!
-            lower.startsWith("grok") -> byId["grok-api"]!!
-            lower.contains("/") -> byId["openrouter"]!!
-            lower.startsWith("gpt-") || lower.startsWith("o4") || lower.startsWith("o3") -> byId["openai-api"]!!
-            else -> byId["antigravity-oauth"] ?: CatalogDefaults.builtinAgents.first()
+            lower.startsWith("kimi") -> byId["kimi-oauth"] ?: CatalogDefaults.builtinAgents.first()
+            lower.contains("codex") || lower.startsWith("gpt-") || lower.startsWith("o3") || lower.startsWith("o4") ->
+                byId["codex-oauth"] ?: CatalogDefaults.builtinAgents.first()
+            else -> byId["kimi-oauth"] ?: byId["codex-oauth"] ?: CatalogDefaults.builtinAgents.first()
         }
 
         val customMatch = s.connectors.firstOrNull { it.model.equals(clean, ignoreCase = true) }

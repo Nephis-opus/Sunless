@@ -91,11 +91,9 @@ private fun hasGoogleAuthCookies(): Boolean {
 private data class QuickBookmark(val label: String, val url: String)
 
 private val QUICK_BOOKMARKS = listOf(
-    QuickBookmark("Gemini", "https://gemini.google.com/app"),
-    QuickBookmark("Kimi", "https://www.kimi.com"),
+    QuickBookmark("Kimi", "https://www.kimi.ai/"),
     QuickBookmark("ChatGPT", "https://chatgpt.com"),
-    QuickBookmark("AI Studio", "https://aistudio.google.com"),
-    QuickBookmark("Claude", "https://claude.ai"),
+    QuickBookmark("JanitorAI", "https://janitorai.com"),
     QuickBookmark("Gateway", "http://127.0.0.1:6969/v1/models"),
 )
 
@@ -107,7 +105,7 @@ fun BrowserScreen(
     val vm = LocalVm.current
     val ctx = LocalContext.current
 
-    var currentUrl by rememberSaveable { mutableStateOf(initialUrl ?: "https://gemini.google.com/app") }
+    var currentUrl by rememberSaveable { mutableStateOf(initialUrl ?: "https://www.kimi.ai/") }
     var urlDraft by rememberSaveable { mutableStateOf(currentUrl) }
     var desktopMode by rememberSaveable { mutableStateOf(false) }
     var progress by remember { mutableIntStateOf(100) }
@@ -437,52 +435,6 @@ fun BrowserScreen(
             )
         }
 
-        if (onGoogleAuthOrStudio) {
-            HorizontalDivider(thickness = 1.dp, color = line)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(sheet)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (hasAuthCookies) Color(0xFF4ADE80) else faint),
-                )
-                Text(
-                    text = if (hasAuthCookies) "Google session ready" else "Sign in to Google",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp,
-                    color = if (hasAuthCookies) ink else dim,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (hasAuthCookies) ink else well)
-                        .border(1.dp, if (hasAuthCookies) ink else line, RoundedCornerShape(8.dp))
-                        .springClick(haptic = H.CONFIRM, shape = RoundedCornerShape(8.dp)) {
-                            triggerGrabAiStudio()
-                        }
-                        .padding(horizontal = 13.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        text = "Grab AI Studio",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (hasAuthCookies) ground else dim,
-                    )
-                }
-            }
-        } else {
-            Box(modifier = Modifier.fillMaxWidth().background(ground).navigationBarsPadding())
-        }
+        Box(modifier = Modifier.fillMaxWidth().background(ground).navigationBarsPadding())
     }
 }

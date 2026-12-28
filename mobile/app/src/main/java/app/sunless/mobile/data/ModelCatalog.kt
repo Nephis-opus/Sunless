@@ -111,16 +111,10 @@ object ModelCatalog {
 
     val MODEL_PROVIDERS: List<ModelProviderSpec> = listOf(
         ModelProviderSpec(
-            id = "aistudio",
-            label = "AI Studio",
-            mark = "aistudio",
-            subtitle = "Google AI Studio web sessions stacked via built-in browser or cookies",
-        ),
-        ModelProviderSpec(
-            id = "antigravity",
-            label = "Antigravity",
-            mark = "antigravity",
-            subtitle = "Cloud Code frontier models (Claude, Gemini Neon/Carbon/Hydrogen/Argon & Flash)",
+            id = "kimi",
+            label = "Kimi",
+            mark = "kimi",
+            subtitle = "Moonshot AI live models with reasoning effort and web search",
         ),
         ModelProviderSpec(
             id = "codex",
@@ -128,131 +122,12 @@ object ModelCatalog {
             mark = "codex",
             subtitle = "OpenAI subscription frontier models for coding, reasoning & agentic tasks",
         ),
-        ModelProviderSpec(
-            id = "gemini",
-            label = "Gemini",
-            mark = "gemini",
-            subtitle = "Google DeepMind frontier and multi-tier thinking models",
-        ),
-        ModelProviderSpec(
-            id = "kimi",
-            label = "Kimi",
-            mark = "kimi",
-            subtitle = "Moonshot AI long-context reasoning and live web search models",
-        ),
-        ModelProviderSpec(
-            id = "connections",
-            label = "Connections",
-            mark = "server",
-            subtitle = "Live models from your connected OAuth, API keys, and connectors",
-        ),
     )
 
     private fun effortDisplayLabel(effort: String): String =
         if (effort == "xhigh") "X-High" else effort.replaceFirstChar { it.uppercaseChar() }
 
     val MODEL_CATALOG: List<CatalogModelSpec> = buildList {
-        // Google Antigravity
-        listOf(
-            "high" to "Flagship Claude Opus 5.5 in Antigravity with deep high-budget multi-step reasoning.",
-            "medium" to "Balanced Claude Opus 5.5 in Antigravity with medium reasoning budget.",
-            "low" to "Rapid responsive Claude Opus 5.5 in Antigravity with low reasoning budget.",
-        ).forEach { (eff, desc) ->
-            add(
-                CatalogModelSpec(
-                    id = "agy-claude-opus-5-5-$eff",
-                    name = "Claude Opus 5.5 (${effortDisplayLabel(eff)})",
-                    provider = "antigravity",
-                    context = "200K tokens",
-                    capabilities = listOf("chat", "reasoning", "code", "streaming", "vision"),
-                    description = desc,
-                    agentId = "antigravity-oauth",
-                ),
-            )
-        }
-        listOf(
-            "high" to "Frontier Claude Sonnet 5.5 in Antigravity with deep high-budget reasoning.",
-            "medium" to "Balanced Claude Sonnet 5.5 in Antigravity with medium reasoning budget.",
-            "low" to "Fast responsive Claude Sonnet 5.5 in Antigravity with low reasoning budget.",
-        ).forEach { (eff, desc) ->
-            add(
-                CatalogModelSpec(
-                    id = "agy-claude-sonnet-5-5-$eff",
-                    name = "Claude Sonnet 5.5 (${effortDisplayLabel(eff)})",
-                    provider = "antigravity",
-                    context = "200K tokens",
-                    capabilities = listOf("chat", "reasoning", "code", "streaming", "vision"),
-                    description = desc,
-                    agentId = "antigravity-oauth",
-                ),
-            )
-        }
-        listOf("low" to "Low", "medium" to "Medium", "high" to "High", "xhigh" to "XHigh").forEach { (eff, title) ->
-            add(
-                CatalogModelSpec(
-                    id = "agy-gemini-4-neon-$eff",
-                    name = "Gemini 4 Neon $title (AGY)",
-                    provider = "antigravity",
-                    context = "1M tokens",
-                    capabilities = listOf("chat", "reasoning", "code", "streaming", "vision"),
-                    description = "Google DeepMind Gemini 4 Neon ${if (eff == "xhigh") "Extra High" else title} Reasoning in Antigravity.",
-                    agentId = "antigravity-oauth",
-                ),
-            )
-        }
-        listOf("low" to "Low", "medium" to "Medium", "high" to "High").forEach { (eff, title) ->
-            add(
-                CatalogModelSpec(
-                    id = "agy-gemini-4-carbon-$eff",
-                    name = "Gemini 4 Carbon $title (AGY)",
-                    provider = "antigravity",
-                    context = "1M tokens",
-                    capabilities = listOf("chat", "reasoning", "code", "streaming", "vision"),
-                    description = "Google DeepMind Gemini 4 Carbon $title Reasoning in Antigravity.",
-                    agentId = "antigravity-oauth",
-                ),
-            )
-        }
-        listOf("low" to "Low", "medium" to "Medium", "high" to "High", "xhigh" to "XHigh").forEach { (eff, title) ->
-            add(
-                CatalogModelSpec(
-                    id = "agy-gemini-4-hydrogen-$eff",
-                    name = "Gemini 4 Hydrogen $title (AGY)",
-                    provider = "antigravity",
-                    context = "1M tokens",
-                    capabilities = listOf("chat", "reasoning", "code", "streaming", "vision"),
-                    description = "Google DeepMind Gemini 4 Hydrogen ${if (eff == "xhigh") "Extra High" else title} Reasoning in Antigravity.",
-                    agentId = "antigravity-oauth",
-                ),
-            )
-        }
-        listOf("high" to "High", "medium" to "Medium", "low" to "Low").forEach { (eff, title) ->
-            add(
-                CatalogModelSpec(
-                    id = "agy-gemini-4-argon-$eff",
-                    name = "Gemini 4 Argon $title (AGY)",
-                    provider = "antigravity",
-                    context = "1M tokens",
-                    capabilities = listOf("chat", "reasoning", "code", "streaming", "vision"),
-                    description = "Google DeepMind Gemini 4 Argon $title Reasoning in Antigravity.",
-                    agentId = "antigravity-oauth",
-                ),
-            )
-        }
-        listOf("low" to "Low", "medium" to "Medium", "high" to "High").forEach { (eff, title) ->
-            add(
-                CatalogModelSpec(
-                    id = "agy-gemini-3-8-flash-$eff",
-                    name = "Gemini 3.8 Flash $title (AGY)",
-                    provider = "antigravity",
-                    context = "1M tokens",
-                    capabilities = listOf("chat", "reasoning", "code", "streaming", "vision"),
-                    description = "Google DeepMind Gemini 3.8 Flash $title Reasoning in Antigravity.",
-                    agentId = "antigravity-oauth",
-                ),
-            )
-        }
-
         // OpenAI ChatGPT / Codex Subscription
         listOf("high", "xhigh", "max", "medium", "low").forEach { effort ->
             add(
@@ -297,40 +172,6 @@ object ModelCatalog {
             )
         }
 
-        // Google Gemini Web
-        listOf(
-            "high" to "Google DeepMind Gemini 4 Argon with High Thinking (extra thorough deep reasoning).",
-            "medium" to "Google DeepMind Gemini 4 Argon with Medium Thinking (balanced depth reasoning).",
-            "low" to "Google DeepMind Gemini 4 Argon with Low Thinking (quick and efficient reasoning).",
-        ).forEach { (eff, desc) ->
-            add(
-                CatalogModelSpec(
-                    id = "gemini-4-argon-$eff",
-                    name = "Gemini 4 Argon (${effortDisplayLabel(eff)})",
-                    provider = "gemini",
-                    context = "1M tokens",
-                    capabilities = listOf("chat", "reasoning", "vision", "code", "streaming"),
-                    description = desc,
-                ),
-            )
-        }
-        listOf(
-            "high" to "Google Gemini 3.1 Pro with High Thinking (extra thorough deep reasoning).",
-            "medium" to "Google Gemini 3.1 Pro with Medium Thinking (balanced depth reasoning).",
-            "low" to "Google Gemini 3.1 Pro with Low Thinking (quick and efficient reasoning).",
-        ).forEach { (eff, desc) ->
-            add(
-                CatalogModelSpec(
-                    id = "gemini-3.1-pro-$eff",
-                    name = "Gemini 3.1 Pro (${effortDisplayLabel(eff)})",
-                    provider = "gemini",
-                    context = "2M tokens",
-                    capabilities = listOf("chat", "reasoning", "vision", "code", "streaming"),
-                    description = desc,
-                ),
-            )
-        }
-
         // Moonshot Kimi
         add(
             CatalogModelSpec(
@@ -340,6 +181,8 @@ object ModelCatalog {
                 context = "1M tokens",
                 capabilities = listOf("chat", "reasoning", "web", "streaming"),
                 description = "Flagship 2.8T MoE frontier model with native 1M context and agentic reasoning.",
+                agentId = "kimi-oauth",
+                mark = "kimi",
             ),
         )
         add(
@@ -350,6 +193,8 @@ object ModelCatalog {
                 context = "1M tokens",
                 capabilities = listOf("chat", "reasoning", "web", "streaming"),
                 description = "Autonomous chain-of-thought problem solving with deep thinking trace.",
+                agentId = "kimi-oauth",
+                mark = "kimi",
             ),
         )
         add(
@@ -360,6 +205,8 @@ object ModelCatalog {
                 context = "1M tokens",
                 capabilities = listOf("chat", "web", "search", "streaming"),
                 description = "Live web retrieval with source citation and verification on 1M context.",
+                agentId = "kimi-oauth",
+                mark = "kimi",
             ),
         )
         add(
@@ -370,6 +217,8 @@ object ModelCatalog {
                 context = "1M tokens",
                 capabilities = listOf("chat", "reasoning", "web", "search", "streaming"),
                 description = "Dual-mode deep reasoning combined with live web search and grounding.",
+                agentId = "kimi-oauth",
+                mark = "kimi",
             ),
         )
         add(
@@ -380,6 +229,8 @@ object ModelCatalog {
                 context = "1M tokens",
                 capabilities = listOf("chat", "reasoning", "streaming", "fast"),
                 description = "High-throughput, lower-latency K3.1 variant optimized for fast iterative coding.",
+                agentId = "kimi-oauth",
+                mark = "kimi",
             ),
         )
         add(
@@ -390,6 +241,8 @@ object ModelCatalog {
                 context = "200K tokens",
                 capabilities = listOf("chat", "web", "streaming"),
                 description = "Long-context leader with web retrieval and advanced instruction following.",
+                agentId = "kimi-oauth",
+                mark = "kimi",
             ),
         )
         add(
@@ -400,6 +253,8 @@ object ModelCatalog {
                 context = "200K tokens",
                 capabilities = listOf("chat", "reasoning", "web", "streaming"),
                 description = "Extended autonomous reasoning and mathematical problem solving.",
+                agentId = "kimi-oauth",
+                mark = "kimi",
             ),
         )
         add(
@@ -410,6 +265,8 @@ object ModelCatalog {
                 context = "200K tokens",
                 capabilities = listOf("chat", "web", "search"),
                 description = "Live web grounding with source citation and verification.",
+                agentId = "kimi-oauth",
+                mark = "kimi",
             ),
         )
         add(
@@ -420,6 +277,8 @@ object ModelCatalog {
                 context = "200K tokens",
                 capabilities = listOf("chat", "reasoning", "web", "search"),
                 description = "Deep reasoning combined with live web retrieval.",
+                agentId = "kimi-oauth",
+                mark = "kimi",
             ),
         )
     }
@@ -789,38 +648,17 @@ object ModelCatalog {
         agyPool: AntigravityPool = AntigravityPool(),
         codexPool: CodexPool = CodexPool(),
     ): List<CatalogModelSpec> {
-        val targets = agents.filter { it.kind != ConnectorKind.DEMO && it.id in readyAgentIds }
+        val targets = agents.filter { (it.id == "kimi-oauth" || it.id == "codex-oauth") && it.id in readyAgentIds }
         val collected = mutableListOf<CatalogModelSpec>()
 
         for (agent in targets) {
             val ids: List<String> = when (agent.id) {
-                "antigravity-oauth" -> {
-                    val active = activeAntigravityAccount(agyPool)
-                    val effectivePlan = active?.let { it.planOverride?.takeIf { p -> p.isNotBlank() } ?: it.plan }
-                    val raw = agentModels[agent.id]?.takeIf { it.isNotEmpty() }
-                        ?: active?.models?.takeIf { it.isNotEmpty() }
-                        ?: emptyList()
-                    if (raw.isNotEmpty()) {
-                        canonicalizeAntigravityModels(raw, effectivePlan)
-                    } else if (active != null) {
-                        filterAntigravityModelsByPlan(ANTIGRAVITY_CATALOG_MODELS, effectivePlan)
-                    } else {
-                        agent.models.map { canonicalizeAntigravityId(it) }.distinct()
-                    }
-                }
                 "codex-oauth" -> {
                     val active = activeCodexAccount(codexPool)
                     val raw = (active?.models?.filterNot(::isRemovedCodexPlaceholder)?.takeIf { it.isNotEmpty() }
                         ?: agentModels[agent.id]?.filterNot(::isRemovedCodexPlaceholder)?.takeIf { it.isNotEmpty() }
                         ?: agent.models.filterNot(::isRemovedCodexPlaceholder))
                     expandCodexModels(raw.map { it to emptyList() })
-                }
-                "aistudio" -> {
-                    val live = agentModels[agent.id]?.takeIf { it.isNotEmpty() }
-                    val hasMultipleEfforts = live != null && live
-                        .groupBy { extractEffortKey(it, "aistudio").first.lowercase() }
-                        .values.any { it.size > 1 }
-                    if (hasMultipleEfforts) live else catalogFallbackIds("aistudio")
                 }
                 else -> {
                     agentModels[agent.id]?.takeIf { it.isNotEmpty() }
@@ -852,18 +690,16 @@ object ModelCatalog {
         agyPool: AntigravityPool = AntigravityPool(),
         codexPool: CodexPool = CodexPool(),
     ): List<CatalogModelSpec> {
-        val activeAgy = activeAntigravityAccount(agyPool)
-        val agyReady = "antigravity-oauth" in readyAgentIds && activeAgy?.ready != false
         val liveModels = buildLiveCatalogModels(agents, agentModels, readyAgentIds, agyPool, codexPool)
 
         val map = linkedMapOf<String, CatalogModelSpec>()
         for (item in MODEL_CATALOG) {
-            if (item.provider == "antigravity" && agyReady) continue
+            if (item.provider != "kimi" && item.provider != "codex") continue
             map["${item.provider}::${item.id.lowercase()}"] = item
         }
         val staticById = MODEL_CATALOG.associateBy { it.id.lowercase() }
         for (item in liveModels) {
-            if (item.provider == "antigravity" && !item.id.lowercase().startsWith("agy-")) continue
+            if (item.provider != "kimi" && item.provider != "codex") continue
             if (item.provider == "codex" && resolveCodexModel(item.id).effort == null) {
                 val barePrefix = "codex::${item.id.lowercase()}-"
                 if (map.keys.any { it.startsWith(barePrefix) }) continue
@@ -899,16 +735,15 @@ object ModelCatalog {
             codexPool = codexPool,
         )
         val allGroups = groupModelsList(merged)
-        val activeAgy = activeAntigravityAccount(agyPool)
-        val agyAccountName = activeAgy?.bundle?.email?.trim()?.ifBlank { activeAgy.id }
-            ?.takeIf { it.isNotBlank() && ("antigravity-oauth" in readyAgentIds) }
+        val activeCodex = activeCodexAccount(codexPool)
+        val codexAccountName = activeCodex?.bundle?.email?.trim()?.ifBlank { activeCodex.id }
+            ?.takeIf { it.isNotBlank() && ("codex-oauth" in readyAgentIds) }
 
         return MODEL_PROVIDERS.mapNotNull { meta ->
             val groups = allGroups.filter { it.provider == meta.id }
             if (groups.isEmpty()) return@mapNotNull null
-            val subtitle = if (meta.id == "antigravity" && agyAccountName != null) {
-                val tier = activeAgy.tierLabel.trim()
-                if (tier.isNotBlank()) "$agyAccountName · $tier tier" else agyAccountName
+            val subtitle = if (meta.id == "codex" && codexAccountName != null) {
+                codexAccountName
             } else {
                 meta.subtitle
             }

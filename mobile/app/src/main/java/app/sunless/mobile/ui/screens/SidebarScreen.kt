@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -596,6 +597,13 @@ fun SidebarPanel(
 
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var contextRoom by remember { mutableStateOf<RoomMeta?>(null) }
+    var lastSpace by rememberSaveable { mutableStateOf("sunless") }
+    if (activeTab.startsWith("orbit:") || activeTab == "loregate") {
+        lastSpace = "orbit"
+    } else if (activeTab != "settings" && activeTab != "collab:chat") {
+        lastSpace = "sunless"
+    }
+    val inOrbitSpace = lastSpace == "orbit"
 
     Column(
         modifier = modifier
@@ -605,41 +613,78 @@ fun SidebarPanel(
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 6.dp),
     ) {
-        // Header brand row: HySails logo + Beta badge + trailing × (on mobile)
+        // Header row: borderless Sunless | Orbit 2-way workspace slider (matching PC App.tsx) + trailing × on mobile
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
-                .padding(horizontal = 4.dp),
+                .padding(vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button, onClick = {
-                        haptics.play(H.LIGHT)
-                        onNewRoom()
-                    })
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                    .weight(1f)
+                    .height(54.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
-                SunlessLogo(size = 19.dp, tint = ink)
-                Text(
-                    text = "Sunless",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ink,
-                    letterSpacing = (-0.2).sp,
-                )
+                val sunlessActive = !inOrbitSpace
+                val orbitActive = inOrbitSpace
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (sunlessActive) well else Color.Transparent)
+                        .clickable(role = Role.Tab, onClick = {
+                            haptics.play(H.SELECTION)
+                            lastSpace = "sunless"
+                            onNavigateTab("room")
+                        }),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                ) {
+                    SunlessLogo(size = 18.dp, tint = if (sunlessActive) ink else dim)
+                    Text(
+                        text = "Sunless",
+                        fontSize = 11.5.sp,
+                        fontWeight = if (sunlessActive) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (sunlessActive) ink else dim,
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (orbitActive) well else Color.Transparent)
+                        .clickable(role = Role.Tab, onClick = {
+                            haptics.play(H.SELECTION)
+                            lastSpace = "orbit"
+                            onNavigateTab(if (activeTab.startsWith("orbit:")) activeTab else "orbit:discover")
+                        }),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+                ) {
+                    Icon(
+                        imageVector = Sym.Orbit,
+                        contentDescription = "Orbit",
+                        tint = if (orbitActive) ink else dim,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Text(
+                        text = "Orbit",
+                        fontSize = 11.5.sp,
+                        fontWeight = if (orbitActive) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (orbitActive) ink else dim,
+                    )
+                }
             }
-
-            Spacer(Modifier.weight(1f))
 
             if (showCloseButton) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(36.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = {
                             haptics.play(H.SELECTION)
@@ -650,66 +695,16 @@ fun SidebarPanel(
                     Icon(
                         imageVector = Sym.Close,
                         contentDescription = "Close menu",
-                        tint = ink,
-                        modifier = Modifier.size(20.dp),
+                        tint = dim,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
         }
 
-        Spacer(Modifier.height(4.dp))
-
-        // Top actions: + New room, Search
-        SidebarNavRow(
-            icon = Sym.Add,
-            label = "New room",
-            selected = false,
-            ink = ink,
-            dim = dim,
-            faint = faint,
-            well = well,
-            line = line,
-            onClick = {
-                haptics.play(H.LIGHT)
-                onNewRoom()
-            },
-        )
-        SidebarNavRow(
-            icon = Sym.Search,
-            label = "Search",
-            selected = searchOpen,
-            ink = ink,
-            dim = dim,
-            faint = faint,
-            well = well,
-            line = line,
-            onClick = {
-                haptics.play(H.SELECTION)
-                onOpenSearch()
-            },
-        )
-
-        Spacer(Modifier.height(10.dp))
-
-        // Space-aware Navigation: Sunless / Orbit (with Anime & Room chats, no Creator Hub)
-        val inOrbitSpace = activeTab.startsWith("orbit:") || activeTab == "loregate" || activeTab == "collab:chat"
+        Spacer(Modifier.height(6.dp))
 
         if (inOrbitSpace) {
-            SidebarNavRow(
-                icon = Sym.Back,
-                label = "Sunless",
-                selected = false,
-                ink = ink,
-                dim = dim,
-                faint = faint,
-                well = well,
-                line = line,
-                onClick = {
-                    haptics.play(H.SELECTION)
-                    onNavigateTab("room")
-                },
-            )
-            Spacer(Modifier.height(6.dp))
             val orbitItems = listOf(
                 Triple("orbit:discover", "Discover", Sym.Globe),
                 Triple("orbit:chats", "Chats", Sym.Chat),
@@ -717,7 +712,6 @@ fun SidebarPanel(
                 Triple("orbit:library", "Library", Sym.Library),
                 Triple("orbit:personas", "Personas", Sym.User),
                 Triple("loregate", "Anime", Sym.Sparkles),
-                Triple("collab:chat", "Room chats", Sym.Chat),
                 Triple("orbit:options", "Settings", Sym.Tune),
             )
             for ((tabId, lbl, ico) in orbitItems) {
@@ -736,11 +730,12 @@ fun SidebarPanel(
                     },
                 )
             }
+            Spacer(Modifier.weight(1f))
         } else {
-            // Sunless Primary Navigation
+            // Top actions: + New room, Search (matches PC App.tsx)
             SidebarNavRow(
-                icon = Sym.Orbit,
-                label = "Orbit",
+                icon = Sym.Add,
+                label = "New room",
                 selected = false,
                 ink = ink,
                 dim = dim,
@@ -748,14 +743,14 @@ fun SidebarPanel(
                 well = well,
                 line = line,
                 onClick = {
-                    haptics.play(H.SELECTION)
-                    onNavigateTab("orbit:discover")
+                    haptics.play(H.LIGHT)
+                    onNewRoom()
                 },
             )
             SidebarNavRow(
-                icon = Sym.Chat,
-                label = "Room chats",
-                selected = activeTab == "collab:chat",
+                icon = Sym.Search,
+                label = "Search",
+                selected = searchOpen,
                 ink = ink,
                 dim = dim,
                 faint = faint,
@@ -763,22 +758,16 @@ fun SidebarPanel(
                 line = line,
                 onClick = {
                     haptics.play(H.SELECTION)
-                    onNavigateTab("collab:chat")
+                    onOpenSearch()
                 },
             )
-            SidebarNavRow(
-                icon = Sym.Browser,
-                label = "Browser",
-                selected = activeTab == "browser",
-                ink = ink,
-                dim = dim,
-                faint = faint,
-                well = well,
-                line = line,
-                onClick = {
-                    haptics.play(H.SELECTION)
-                    onNavigateTab("browser")
-                },
+
+            Text(
+                text = "Agents & Gateway",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = faint,
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 14.dp, bottom = 4.dp),
             )
             SidebarNavRow(
                 icon = Sym.Models,
@@ -796,7 +785,7 @@ fun SidebarPanel(
             )
             SidebarNavRow(
                 icon = Sym.Layers,
-                label = "Cookie stacker",
+                label = "Cookies",
                 selected = activeTab == "cookies",
                 ink = ink,
                 dim = dim,
@@ -822,103 +811,68 @@ fun SidebarPanel(
                     onNavigateTab("access")
                 },
             )
-        }
-
-        if (needsCount > 0) {
             SidebarNavRow(
-                icon = Sym.Inbox,
-                label = "Needs you",
-                selected = activeTab == "waiting",
+                icon = Sym.Browser,
+                label = "Browser",
+                selected = activeTab == "browser",
                 ink = ink,
                 dim = dim,
                 faint = faint,
                 well = well,
                 line = line,
-                trailingText = needsCount.toString(),
-                accentTint = warn,
                 onClick = {
                     haptics.play(H.SELECTION)
-                    onNavigateTab("waiting")
+                    onNavigateTab("browser")
                 },
             )
-        }
 
-        // Rooms section label (`sblabel`)
-        Text(
-            text = "Rooms",
-            fontFamily = FontFamily.Monospace,
-            fontSize = 11.sp,
-            color = faint,
-            modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 16.dp, bottom = 6.dp),
-        )
-
-        // Scrollable Rooms list
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            if (partitioned.active.isEmpty()) {
-                item(key = "sb_empty") {
-                    Text(
-                        text = "Rooms you start show up here.",
-                        fontSize = 12.5.sp,
-                        color = faint,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    )
-                }
-            } else {
-                items(partitioned.active, key = { r -> "sb_${r.id}" }) { room ->
-                    val rt = runtimes[room.id]
-                    val isSelected = activeTab == "room" && activeRoomId == room.id
-                    SidebarRoomRow(
-                        room = room,
-                        selected = isSelected,
-                        busy = rt?.busy == true,
-                        waiting = rt?.pending != null,
-                        ink = ink,
-                        dim = dim,
-                        faint = faint,
-                        well = well,
-                        line = line,
-                        warn = warn,
-                        onClick = {
-                            haptics.play(H.SELECTION)
-                            onSelectRoom(room.id)
-                        },
-                        onLongClick = {
-                            haptics.play(H.MEDIUM)
-                            contextRoom = room
-                        },
-                    )
-                }
+            if (needsCount > 0) {
+                SidebarNavRow(
+                    icon = Sym.Inbox,
+                    label = "Needs you",
+                    selected = activeTab == "waiting",
+                    ink = ink,
+                    dim = dim,
+                    faint = faint,
+                    well = well,
+                    line = line,
+                    trailingText = needsCount.toString(),
+                    accentTint = warn,
+                    onClick = {
+                        haptics.play(H.SELECTION)
+                        onNavigateTab("waiting")
+                    },
+                )
             }
 
-            if (partitioned.archived.isNotEmpty()) {
-                item(key = "sb_archived_toggle") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Button, onClick = {
-                                haptics.play(H.SELECTION)
-                                showArchived = !showArchived
-                            })
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                    ) {
+            // Rooms section label (`sblabel`)
+            Text(
+                text = "Rooms",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = faint,
+                modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 16.dp, bottom = 6.dp),
+            )
+
+            // Scrollable Rooms list
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (partitioned.active.isEmpty()) {
+                    item(key = "sb_empty") {
                         Text(
-                            text = if (showArchived) "Hide archived" else "Archived, ${partitioned.archived.size}",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp,
+                            text = "Rooms you start show up here.",
+                            fontSize = 12.5.sp,
                             color = faint,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                         )
                     }
-                }
-
-                if (showArchived) {
-                    items(partitioned.archived, key = { r -> "sba_${r.id}" }) { room ->
+                } else {
+                    items(partitioned.active, key = { r -> "sb_${r.id}" }) { room ->
                         val rt = runtimes[room.id]
                         val isSelected = activeTab == "room" && activeRoomId == room.id
                         SidebarRoomRow(
@@ -926,7 +880,6 @@ fun SidebarPanel(
                             selected = isSelected,
                             busy = rt?.busy == true,
                             waiting = rt?.pending != null,
-                            archivedStyle = true,
                             ink = ink,
                             dim = dim,
                             faint = faint,
@@ -944,25 +897,74 @@ fun SidebarPanel(
                         )
                     }
                 }
+
+                if (partitioned.archived.isNotEmpty()) {
+                    item(key = "sb_archived_toggle") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button, onClick = {
+                                    haptics.play(H.SELECTION)
+                                    showArchived = !showArchived
+                                })
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                        ) {
+                            Text(
+                                text = if (showArchived) "Hide archived" else "Archived, ${partitioned.archived.size}",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                color = faint,
+                            )
+                        }
+                    }
+
+                    if (showArchived) {
+                        items(partitioned.archived, key = { r -> "sba_${r.id}" }) { room ->
+                            val rt = runtimes[room.id]
+                            val isSelected = activeTab == "room" && activeRoomId == room.id
+                            SidebarRoomRow(
+                                room = room,
+                                selected = isSelected,
+                                busy = rt?.busy == true,
+                                waiting = rt?.pending != null,
+                                archivedStyle = true,
+                                ink = ink,
+                                dim = dim,
+                                faint = faint,
+                                well = well,
+                                line = line,
+                                warn = warn,
+                                onClick = {
+                                    haptics.play(H.SELECTION)
+                                    onSelectRoom(room.id)
+                                },
+                                onLongClick = {
+                                    haptics.play(H.MEDIUM)
+                                    contextRoom = room
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // Pinned footer: Agents (count) & Settings
+        // Pinned footer: Room chats & Settings (available across all spaces, matching PC App.tsx)
         HorizontalDivider(thickness = 1.dp, color = line.copy(alpha = 0.6f))
         Spacer(Modifier.height(4.dp))
         SidebarNavRow(
-            icon = Sym.AgentsGrid,
-            label = "Agents",
-            selected = activeTab == "crew",
+            icon = Sym.Chat,
+            label = "Room chats",
+            selected = activeTab == "collab:chat",
             ink = ink,
             dim = dim,
             faint = faint,
             well = well,
             line = line,
-            trailingText = readyAgentsCount.toString(),
             onClick = {
                 haptics.play(H.SELECTION)
-                onNavigateTab("crew")
+                onNavigateTab("collab:chat")
             },
         )
         SidebarNavRow(

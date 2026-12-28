@@ -72,10 +72,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.sunless.mobile.data.Store
 import app.sunless.mobile.ui.components.AsciiBand
 import app.sunless.mobile.ui.components.H
 import app.sunless.mobile.ui.components.LocalHaptics
@@ -88,7 +86,7 @@ import app.sunless.mobile.ui.components.springClick
 import app.sunless.mobile.ui.components.trackCenter
 import java.io.ByteArrayOutputStream
 
-private const val TOTAL_STEPS = 4
+private const val TOTAL_STEPS = 3
 
 @Composable
 fun OnboardingScreen() {
@@ -102,7 +100,6 @@ fun OnboardingScreen() {
     var profileName by rememberSaveable { mutableStateOf(settings.profileName) }
     var profileAvatarB64 by rememberSaveable { mutableStateOf(settings.profileAvatarB64) }
     var pickedMode by rememberSaveable { mutableStateOf(if (settings.themeMode == "light") "light" else "dark") }
-    var customApiKey by rememberSaveable { mutableStateOf("") }
 
     BackHandler(enabled = step > 0) {
         haptics.play(H.SELECTION)
@@ -129,11 +126,7 @@ fun OnboardingScreen() {
         }
     }
 
-    fun finishAll(saveKey: Boolean) {
-        val clean = customApiKey.trim()
-        if (saveKey && clean.isNotEmpty()) {
-            Store.vault.set("custom", clean)
-        }
+    fun finishAll() {
         vm.finishOnboarding(
             demoMode = false,
             paletteId = "singularity",
@@ -148,9 +141,8 @@ fun OnboardingScreen() {
 
     val bandLabel = when (step) {
         0 -> ""
-        1 -> if (profileName.isNotBlank()) "hello, ${profileName.trim()}" else "profile"
-        2 -> if (pickedMode == "light") "ink on paper" else "ink on obsidian"
-        else -> if (customApiKey.isNotBlank()) "key ready" else "optional api key"
+        1 -> if (profileName.isNotBlank()) "hello, ${profileName.trim()}" else "optional profile"
+        else -> if (pickedMode == "light") "ink on paper" else "ink on black"
     }
 
     val ink = MaterialTheme.colorScheme.onBackground
@@ -255,7 +247,7 @@ fun OnboardingScreen() {
                             role = Role.Button,
                         ) {
                             haptics.play(H.SELECTION)
-                            finishAll(saveKey = false)
+                            finishAll()
                         }
                         .padding(vertical = 4.dp, horizontal = 4.dp),
                 )
@@ -298,7 +290,7 @@ fun OnboardingScreen() {
                     onNext = { step = 2 },
                 )
 
-                2 -> LookStep(
+                else -> LookStep(
                     ink = ink,
                     dim = dim,
                     line = line,
@@ -318,17 +310,7 @@ fun OnboardingScreen() {
                             }
                         }
                     },
-                    onNext = { step = 3 },
-                )
-
-                else -> ApiKeyStep(
-                    ink = ink,
-                    dim = dim,
-                    faint = faint,
-                    line2 = line2,
-                    apiKey = customApiKey,
-                    onApiKeyChange = { v -> customApiKey = v },
-                    onDone = { saveKey -> finishAll(saveKey = saveKey) },
+                    onDone = { finishAll() },
                 )
             }
         }
@@ -355,7 +337,7 @@ private fun WelcomeStep(
         )
 
         Text(
-            text = "Fast AI inference, tuned for RP and code.",
+            text = "Kimi & Codex, zero clutter.",
             fontSize = 28.sp,
             lineHeight = 33.sp,
             letterSpacing = (-0.5).sp,
@@ -365,7 +347,7 @@ private fun WelcomeStep(
         )
 
         Text(
-            text = "Sunless is your workspace for AI inference — built primarily for long-form RP on JanitorAI, and ready whenever you need to write or debug code.",
+            text = "Sunless stacks your Kimi & ChatGPT/Codex accounts and gives you a live OpenAI-compatible Access URL for JanitorAI RP, plus rooms right in the app.",
             fontSize = 14.sp,
             lineHeight = 21.sp,
             color = dim,
@@ -386,24 +368,24 @@ private fun WelcomeStep(
             if (wideFacts) {
                 Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
                     FactCell(
-                        title = "AI Inference",
-                        desc = "Fast, multi-provider routing with live limits and zero clutter",
+                        title = "Cookies",
+                        desc = "Sign in to Kimi (Google login) or ChatGPT / Codex",
                         ink = ink,
                         dim = dim,
                         modifier = Modifier.weight(1f),
                     )
                     VerticalDivider(thickness = 1.dp, color = line)
                     FactCell(
-                        title = "JanitorAI RP",
-                        desc = "Long context, clean streaming, and character-first sessions",
+                        title = "Access Link",
+                        desc = "One-click HTTPS link for JanitorAI that stays online",
                         ink = ink,
                         dim = dim,
                         modifier = Modifier.weight(1f),
                     )
                     VerticalDivider(thickness = 1.dp, color = line)
                     FactCell(
-                        title = "Coding",
-                        desc = "Switch straight into code, diffs, and technical problem solving",
+                        title = "Rooms",
+                        desc = "Chat directly with Kimi or Codex in the same clean workspace",
                         ink = ink,
                         dim = dim,
                         modifier = Modifier.weight(1f),
@@ -412,22 +394,22 @@ private fun WelcomeStep(
             } else {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     FactCell(
-                        title = "AI Inference",
-                        desc = "Fast, multi-provider routing with live limits and zero clutter",
+                        title = "Cookies",
+                        desc = "Sign in to Kimi (Google login) or ChatGPT / Codex",
                         ink = ink,
                         dim = dim,
                     )
                     HorizontalDivider(thickness = 1.dp, color = line)
                     FactCell(
-                        title = "JanitorAI RP",
-                        desc = "Long context, clean streaming, and character-first sessions",
+                        title = "Access Link",
+                        desc = "One-click HTTPS link for JanitorAI that stays online",
                         ink = ink,
                         dim = dim,
                     )
                     HorizontalDivider(thickness = 1.dp, color = line)
                     FactCell(
-                        title = "Coding",
-                        desc = "Switch straight into code, diffs, and technical problem solving",
+                        title = "Rooms",
+                        desc = "Chat directly with Kimi or Codex in the same clean workspace",
                         ink = ink,
                         dim = dim,
                     )
@@ -497,7 +479,7 @@ private fun ProfileStep(
         )
 
         Text(
-            text = "Add a username and profile picture for your sessions, or skip and set it later.",
+            text = "Add a username and profile picture for your rooms, or skip and set it later.",
             fontSize = 14.sp,
             lineHeight = 20.sp,
             color = dim,
@@ -640,7 +622,7 @@ private fun LookStep(
     sheet: Color,
     pickedMode: String,
     onPickMode: (String, Offset) -> Unit,
-    onNext: () -> Unit,
+    onDone: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
@@ -757,116 +739,11 @@ private fun LookStep(
         Spacer(Modifier.height(10.dp))
 
         HyPrimaryButton(
-            text = "Continue",
+            text = "Open Sunless",
             kbd = "↵",
-            haptic = H.LIGHT,
-            onClick = onNext,
+            haptic = H.CONFIRM,
+            onClick = onDone,
         )
-    }
-}
-
-@Composable
-private fun ApiKeyStep(
-    ink: Color,
-    dim: Color,
-    faint: Color,
-    line2: Color,
-    apiKey: String,
-    onApiKeyChange: (String) -> Unit,
-    onDone: (saveKey: Boolean) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(
-            text = "Add a custom API key",
-            fontSize = 28.sp,
-            lineHeight = 33.sp,
-            letterSpacing = (-0.5).sp,
-            fontWeight = FontWeight.Medium,
-            color = ink,
-        )
-
-        Text(
-            text = "Paste an API key if you already have one ready. Fully optional — you can skip this and configure keys anytime.",
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
-            color = dim,
-            modifier = Modifier.padding(bottom = 6.dp),
-        )
-
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(
-                text = "API key",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = ink,
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .border(1.dp, line2, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (apiKey.isEmpty()) {
-                    Text(
-                        text = "sk-...",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
-                        color = faint,
-                    )
-                }
-                BasicTextField(
-                    value = apiKey,
-                    onValueChange = onApiKeyChange,
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
-                        color = ink,
-                    ),
-                    cursorBrush = SolidColor(ink),
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Text(
-                text = "Stored locally in your encrypted Android Keystore.",
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                color = faint,
-            )
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            HyPrimaryButton(
-                text = "Open Sunless",
-                kbd = "↵",
-                haptic = H.CONFIRM,
-                onClick = { onDone(true) },
-            )
-            Text(
-                text = "Skip",
-                fontSize = 13.5.sp,
-                color = dim,
-                modifier = Modifier
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.Button,
-                    ) { onDone(false) }
-                    .padding(vertical = 8.dp, horizontal = 8.dp),
-            )
-        }
     }
 }
 

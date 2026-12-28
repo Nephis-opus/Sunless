@@ -174,17 +174,16 @@ fun buildSidebarSearchEntries(
 
     val goToEntries = buildList {
         add(SearchEntry("g_orbit", SearchGroup.GO_TO, "Orbit", "Discover, Library & RP", SearchAction.NavigateTab("orbit:discover")))
-        add(SearchEntry("g_creator", SearchGroup.GO_TO, "Creator Hub", "Characters, Scripts & Templates", SearchAction.NavigateTab("creator:characters")))
-        add(SearchEntry("g_loregate", SearchGroup.GO_TO, "Loregate", "Watch, Wiki & Music", SearchAction.NavigateTab("loregate")))
+        add(SearchEntry("g_anime", SearchGroup.GO_TO, "Anime", "Watch anime in LoreGate", SearchAction.NavigateTab("loregate")))
+        add(SearchEntry("g_collab_chat", SearchGroup.GO_TO, "Room chats", "Collaborator room chats", SearchAction.NavigateTab("collab:chat")))
+        add(SearchEntry("g_models", SearchGroup.GO_TO, "Models", "Live Kimi & Codex models & effort", SearchAction.NavigateTab("models")))
+        add(SearchEntry("g_cookies", SearchGroup.GO_TO, "Cookies", "Manage Kimi & Codex logins", SearchAction.NavigateTab("cookies")))
+        add(SearchEntry("g_access", SearchGroup.GO_TO, "Access", "Tailscale & local OpenAI /v1 gateway", SearchAction.NavigateTab("access")))
         add(SearchEntry("g_browser", SearchGroup.GO_TO, "Browser", "Built-in web browser", SearchAction.NavigateTab("browser")))
-        add(SearchEntry("g_models", SearchGroup.GO_TO, "Models", "Catalog & reasoning tiers", SearchAction.NavigateTab("models")))
-        add(SearchEntry("g_cookies", SearchGroup.GO_TO, "Cookie stacker", "Stack Gemini, Kimi, Antigravity & Codex accounts", SearchAction.NavigateTab("cookies")))
-        add(SearchEntry("g_access", SearchGroup.GO_TO, "Access", "Local OpenAI /v1 phone gateway", SearchAction.NavigateTab("access")))
         if (waitingCount > 0) {
             add(SearchEntry("g_waiting", SearchGroup.GO_TO, "Needs you", "$waitingCount waiting", SearchAction.NavigateTab("waiting")))
         }
-        add(SearchEntry("g_agents", SearchGroup.GO_TO, "Agents", "Connected agents, models & budgets", SearchAction.NavigateTab("crew")))
-        add(SearchEntry("g_settings", SearchGroup.GO_TO, "Settings", "Theme, defaults & tools", SearchAction.NavigateTab("settings")))
+        add(SearchEntry("g_settings", SearchGroup.GO_TO, "Settings", "Profile, theme & room defaults", SearchAction.NavigateTab("settings")))
     }
 
     val playbookEntries = packs.map { p ->

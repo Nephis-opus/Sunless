@@ -18,19 +18,19 @@ class ContextBuilderHandoffTest {
     @Test
     fun detectAddressedCrewMatchesNamesInOrderWithoutPartialHits() {
         val agents = CatalogDefaults.builtinAgents
-        val crew = listOf("codex-oauth", "antigravity-oauth", "claude-api")
+        val crew = listOf("codex-oauth", "kimi-oauth")
 
         assertEquals(
-            listOf("antigravity-oauth", "codex-oauth"),
-            ContextBuilder.detectAddressedCrew("Sup antigravity, sup codex", crew, agents),
+            listOf("kimi-oauth", "codex-oauth"),
+            ContextBuilder.detectAddressedCrew("Sup kimi, sup codex", crew, agents),
         )
         assertEquals(
-            listOf("codex-oauth", "antigravity-oauth"),
-            ContextBuilder.detectAddressedCrew("@codex check this with Antigravity", crew, agents),
+            listOf("codex-oauth", "kimi-oauth"),
+            ContextBuilder.detectAddressedCrew("@codex check this with Kimi", crew, agents),
         )
         assertEquals(
             emptyList<String>(),
-            ContextBuilder.detectAddressedCrew("Sup codexia and antigravitypro", crew, agents),
+            ContextBuilder.detectAddressedCrew("Sup codexia and kimipro", crew, agents),
         )
         assertEquals(
             emptyList<String>(),
@@ -40,69 +40,57 @@ class ContextBuilderHandoffTest {
 
     @Test
     fun detectAddressedCrewMatchesModelCodenamesAndCustomModels() {
-        val agyArgon = CatalogDefaults.builtinAgents.first { it.id == "antigravity-oauth" }.copy(model = "gemini-4-argon")
-        val claudeOpus = CatalogDefaults.builtinAgents.first { it.id == "claude-api" }.copy(model = "claude-opus-5-5")
+        val kimiK3 = CatalogDefaults.builtinAgents.first { it.id == "kimi-oauth" }.copy(model = "kimi-k3.1-pro")
         val codexLuna = CatalogDefaults.builtinAgents.first { it.id == "codex-oauth" }.copy(model = "gpt-5.6-luna")
-        val customKimi = AgentConfig(
-            id = "custom-kimi",
-            name = "OpenRouter Custom",
-            short = "OpenRouter Custom",
-            maker = "openrouter.ai",
+        val customOpus = AgentConfig(
+            id = "custom-opus",
+            name = "Custom Opus",
+            short = "Custom",
+            maker = "custom.ai",
             kind = ConnectorKind.OPENAI,
-            baseUrl = "https://openrouter.ai/api/v1",
+            baseUrl = "https://custom.ai/v1",
             mark = "server",
             good = "Custom endpoint",
             accentHex = 0xFF6366F1,
             builtin = false,
-            model = "moonshotai/kimi-k2:free",
+            model = "claude-opus-5-5",
         )
-        val agents = listOf(agyArgon, claudeOpus, codexLuna, customKimi)
+        val agents = listOf(kimiK3, codexLuna, customOpus)
         val crew = agents.map { it.id }
 
         assertEquals(
-            listOf("antigravity-oauth", "claude-api"),
-            ContextBuilder.detectAddressedCrew("Sup argon, sup opus", crew, agents),
+            listOf("kimi-oauth", "custom-opus"),
+            ContextBuilder.detectAddressedCrew("Sup kimi, sup opus", crew, agents),
         )
         assertEquals(
-            listOf("custom-kimi", "codex-oauth"),
+            listOf("kimi-oauth", "codex-oauth"),
             ContextBuilder.detectAddressedCrew("hey kimi and luna check this", crew, agents),
         )
         assertEquals(
             emptyList<String>(),
             ContextBuilder.detectAddressedCrew("give me a quick pro flash preview", crew, agents),
         )
-        // Exact short name owner beats sub-token match on another agent's model
-        val geminiApi = CatalogDefaults.builtinAgents.first { it.id == "gemini-api" }
-        assertEquals(
-            listOf("gemini-api", "antigravity-oauth"),
-            ContextBuilder.detectAddressedCrew("gemini and argon compare", listOf("gemini-api", "antigravity-oauth"), listOf(geminiApi, agyArgon)),
-        )
-        // Longer full-model match claims its span so sub-token `gemini` doesn't double-fire `gemini-api`
-        assertEquals(
-            listOf("antigravity-oauth"),
-            ContextBuilder.detectAddressedCrew("ask gemini-4-argon", listOf("gemini-api", "antigravity-oauth"), listOf(geminiApi, agyArgon)),
-        )
     }
 
     @Test
     fun protocolStatesCrewmateRepliesAreVisibleInChat() {
-        val antigravity = CatalogDefaults.builtinAgents.first { it.id == "antigravity-oauth" }
+        val kimi = CatalogDefaults.builtinAgents.first { it.id == "kimi-oauth" }
         val codex = CatalogDefaults.builtinAgents.first { it.id == "codex-oauth" }
         val meta = RoomMeta(
             id = "r1",
             name = "Quint Sisters",
             created = 1L,
             updated = 1L,
-            crew = listOf(antigravity.id, codex.id),
+            crew = listOf(kimi.id, codex.id),
         )
 
         val sys = ContextBuilder.protocol(
             meta = meta,
-            me = antigravity,
-            crew = listOf(antigravity, codex),
+            me = kimi,
+            crew = listOf(kimi, codex),
             pack = null,
             habitIds = emptyList(),
-            mainId = antigravity.id,
+            mainId = kimi.id,
         )
 
         assertTrue(sys.contains("already visible to the user in chat"))

@@ -62,11 +62,8 @@ import app.sunless.mobile.ui.components.ThemeRevealHost
 import app.sunless.mobile.ui.screens.AccessScreen
 import app.sunless.mobile.ui.screens.BrowserScreen
 import app.sunless.mobile.ui.screens.CookieStackerScreen
-import app.sunless.mobile.ui.screens.HomeScreen
 import app.sunless.mobile.ui.screens.ModelsScreen
-import app.sunless.mobile.ui.screens.MonochromeSectionScreen
 import app.sunless.mobile.ui.screens.OnboardingScreen
-import app.sunless.mobile.ui.screens.PoolScreen
 import app.sunless.mobile.ui.screens.RevealSidebarScaffold
 import app.sunless.mobile.ui.screens.RoomPanelDrawer
 import app.sunless.mobile.ui.screens.RoomScreen
@@ -75,7 +72,6 @@ import app.sunless.mobile.ui.screens.SectionTopBar
 import app.sunless.mobile.ui.screens.SettingsScreen
 import app.sunless.mobile.ui.screens.SidebarPanel
 import app.sunless.mobile.ui.screens.SidebarSearchDialog
-import app.sunless.mobile.ui.screens.TopBarRefreshAction
 import app.sunless.mobile.ui.screens.WaitingScreen
 import app.sunless.mobile.web.SingularityWebShell
 import app.sunless.mobile.ui.theme.HySailsTheme
@@ -290,15 +286,8 @@ fun RootShell(vm: MainViewModel) {
                                     ) {
                                         val r = activeRoom ?: return
                                         val events = remember(r.id, eventsVersion) { vm.eventsFor(r.id) }
-                                        val allAgents = remember(settings, vaultVer) { vm.allAgents() }
-                                        val includeDemo = settings.demoMode || r.demo || r.crew.any { it.startsWith("demo-") }
-                                        val panelAgents = remember(allAgents, includeDemo) {
-                                            if (includeDemo) (allAgents + CatalogDefaults.demoAgents).distinctBy { it.id } else allAgents
-                                        }
-                                        val ready = remember(settings, vaultVer, ledger, includeDemo) {
-                                            val base = vm.readyAgentIds()
-                                            if (includeDemo) base + CatalogDefaults.demoAgents.map { it.id } else base
-                                        }
+                                        val panelAgents = remember(settings, vaultVer) { vm.allAgents() }
+                                        val ready = remember(settings, vaultVer, ledger) { vm.readyAgentIds() }
                                         RoomPanelDrawer(
                                             room = r,
                                             events = events,
@@ -338,19 +327,7 @@ fun RootShell(vm: MainViewModel) {
                                                         sidebarOpen = false
                                                         rightPanelOpen = false
                                                     },
-                                                    rightAction = if (activeTab == "crew") {
-                                                        {
-                                                            TopBarRefreshAction(
-                                                                spinning = checkingAllAgents,
-                                                                onClick = {
-                                                                    haptics.play(H.SELECTION)
-                                                                    vm.checkAllAgents()
-                                                                },
-                                                            )
-                                                        }
-                                                    } else {
-                                                        null
-                                                    },
+                                                    rightAction = null,
                                                 )
                                             }
 
@@ -396,21 +373,12 @@ fun RootShell(vm: MainViewModel) {
                                                                 val bUrl by vm.browserUrl.collectAsStateWithLifecycle()
                                                                 BrowserScreen(initialUrl = bUrl)
                                                             }
-                                                            "flows", "savings" -> MonochromeSectionScreen(
-                                                                tab = tab,
-                                                                ledger = ledger,
-                                                                onLaunchPack = { pid -> launchPack(pid) },
-                                                                onLaunchPlaybook = { t, p -> launchPlaybook(t, p) },
-                                                                onNewChat = { vm.createBlankChat(switchTab = true) },
-                                                            )
                                                             "waiting" -> WaitingScreen(
                                                                 rooms = rooms,
                                                                 runtimes = runtimes,
                                                                 onOpenRoom = { rid -> vm.openRoom(rid) },
                                                                 onResolve = { aid, allow -> vm.resolveApproval(aid, allow) },
                                                             )
-                                                            "rooms" -> HomeScreen()
-                                                            "pool" -> PoolScreen()
                                                             "settings" -> SettingsScreen()
                                                             else -> RoomScreen(
                                                                 showMenuButton = !wide,
@@ -537,25 +505,19 @@ fun RootShell(vm: MainViewModel) {
 
 private fun sectionTitleForTab(tab: String): String = when (tab) {
     "models" -> "Models"
-    "cookies" -> "Cookie stacker"
+    "cookies" -> "Cookies"
     "access" -> "Access"
     "browser" -> "Browser"
     "waiting" -> "Needs you"
-    "rooms" -> "Rooms"
-    "crew" -> "Agents"
     "settings" -> "Settings"
-    "loregate" -> "Loregate"
+    "loregate" -> "Anime"
+    "collab:chat" -> "Room chats"
     "orbit:discover" -> "Discover"
     "orbit:chats" -> "Chats"
     "orbit:following" -> "Following"
     "orbit:library" -> "Library"
     "orbit:personas" -> "Personas"
-    "orbit:options" -> "Options"
-    "creator:characters" -> "My Characters"
-    "creator:scripts" -> "Scripts & Lorebooks"
-    "creator:templates" -> "Templates"
-    "creator:bio-editor" -> "Bio Editor"
-    "creator:create" -> "Create Character"
+    "orbit:options" -> "Orbit Settings"
     else -> tab.replaceFirstChar { it.uppercase() }
 }
 

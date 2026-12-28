@@ -270,17 +270,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun defaultChatCrew(isDemo: Boolean = Store.settings.value.demoMode): List<String> {
+    private fun defaultChatCrew(isDemo: Boolean = false): List<String> {
         val ready = readyAgentIds()
         val s = Store.settings.value
-        if (isDemo) {
-            return listOf("demo-claude", "demo-gemini", "demo-codex")
-        }
-        val preferred = s.defaultCrew.filter { it in ready }
+        val validIds = CatalogDefaults.builtinAgents.mapTo(HashSet()) { it.id }
+        val preferred = s.defaultCrew.filter { it in ready && it in validIds }
         if (preferred.isNotEmpty()) return preferred
-        val readyCloudOrLocal = ready.filter { !it.startsWith("demo-") }
-        if (readyCloudOrLocal.isNotEmpty()) return readyCloudOrLocal.take(3)
-        return s.defaultCrew.ifEmpty { listOf("gemini-api", "claude-api", "openai-api") }
+        val readyValid = ready.filter { it in validIds }
+        if (readyValid.isNotEmpty()) return readyValid
+        return s.defaultCrew.filter { it in validIds }.ifEmpty { listOf("kimi-oauth", "codex-oauth") }
     }
 
     fun createBlankChat(switchTab: Boolean = true, packId: String? = null): RoomMeta {

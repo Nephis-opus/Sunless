@@ -1,23 +1,17 @@
 package app.sunless.mobile.ui.screens
 
 import android.Manifest
-import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,30 +31,27 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -70,32 +61,29 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.sunless.mobile.BuildConfig
 import app.sunless.mobile.R
-import app.sunless.mobile.data.AgentConfig
-import app.sunless.mobile.data.CatalogDefaults
-import app.sunless.mobile.data.ConnectorKind
-import app.sunless.mobile.data.Settings
 import app.sunless.mobile.data.Store
 import app.sunless.mobile.engine.Notifier
 import app.sunless.mobile.ui.components.BrandMark
 import app.sunless.mobile.ui.components.H
-import app.sunless.mobile.ui.components.SunlessLogo
 import app.sunless.mobile.ui.components.LocalHaptics
 import app.sunless.mobile.ui.components.LocalReveal
 import app.sunless.mobile.ui.components.LocalS
 import app.sunless.mobile.ui.components.LocalVm
+import app.sunless.mobile.ui.components.SunlessLogo
 import app.sunless.mobile.ui.components.brandMonochromeTint
 import app.sunless.mobile.ui.components.springClick
-import app.sunless.mobile.ui.theme.PaletteMaker
-import app.sunless.mobile.ui.theme.Palettes
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -110,6 +98,7 @@ fun SettingsScreen() {
     val clipboard = LocalClipboardManager.current
 
     val vaultVer by vm.vaultVersion.collectAsStateWithLifecycle()
+    val cookieVer by vm.cookieVersion.collectAsStateWithLifecycle()
     val ledger by vm.ledger.collectAsStateWithLifecycle()
 
     val bg = MaterialTheme.colorScheme.background
@@ -120,23 +109,51 @@ fun SettingsScreen() {
     val well = MaterialTheme.colorScheme.surfaceContainerHigh
     val line = MaterialTheme.colorScheme.outlineVariant
 
-    val allAgents = remember(settings, vaultVer, ledger) { vm.allAgents() }
-    val readyIds = remember(settings, vaultVer, ledger) { vm.readyAgentIds() }
-    val usableAgents = remember(allAgents, readyIds, settings.demoMode) {
-        SettingsLogic.usableDefaultAgents(allAgents, readyIds, settings.demoMode)
+    val allAgents = remember(settings, vaultVer, cookieVer, ledger) { vm.allAgents() }
+    val readyIds = remember(settings, vaultVer, cookieVer, ledger) { vm.readyAgentIds() }
+    val usableAgents = remember(allAgents, readyIds) {
+        SettingsLogic.usableDefaultAgents(allAgents, readyIds, demoMode = false)
     }
     val usableIdSet = remember(usableAgents) { usableAgents.mapTo(HashSet()) { it.id } }
-    val customConnectors = remember(allAgents) {
-        allAgents.filter { !it.builtin && it.kind != ConnectorKind.DEMO }
+    val leadId = remember(settings.defaultCrew, usableAgents) {
+        settings.defaultCrew.firstOrNull { id -> usableAgents.any { it.id == id } }
+            ?: usableAgents.firstOrNull()?.id
+            ?: ""
     }
 
-    val resolvedMainId = remember(settings.routeMode, settings.defaultCrew, usableAgents) {
-        SettingsLogic.resolvedMainAgentId(settings.routeMode, settings.defaultCrew, usableAgents)
+    var profileName by remember(settings.profileName) { mutableStateOf(settings.profileName) }
+    var profileAvatarB64 by remember(settings.profileAvatarB64) { mutableStateOf(settings.profileAvatarB64) }
+    val cleanName = profileName.trim()
+    val profileDirty = cleanName != settings.profileName || profileAvatarB64 != settings.profileAvatarB64
+    val avatarBitmap = remember(profileAvatarB64) {
+        val raw = profileAvatarB64.substringAfter("base64,", "")
+        if (raw.isBlank()) null else runCatching {
+            val bytes = Base64.decode(raw, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+    val profileInitial = (cleanName.ifBlank { settings.profileName }.ifBlank { "U" }).take(1).uppercase()
+
+    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val decoded = BitmapFactory.decodeStream(stream)
+                    if (decoded != null) {
+                        val size = 256
+                        val scaled = Bitmap.createScaledBitmap(decoded, size, size, true)
+                        val out = ByteArrayOutputStream()
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                        if (scaled !== decoded) decoded.recycle()
+                        decoded.recycle()
+                        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                        profileAvatarB64 = "data:image/jpeg;base64,$b64"
+                    }
+                }
+            }
+        }
     }
 
-    var studioExpanded by rememberSaveable { mutableStateOf(false) }
-    var habitsExpanded by rememberSaveable { mutableStateOf(false) }
-    var logoTargetId by remember { mutableStateOf<String?>(null) }
     var notifDeniedHint by remember { mutableStateOf(false) }
     var copiedPath by remember { mutableStateOf(false) }
 
@@ -144,21 +161,6 @@ fun SettingsScreen() {
         if (copiedPath) {
             delay(1600)
             copiedPath = false
-        }
-    }
-
-    val folderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-            }
-            vm.setWorkspace(null, uri)
-            haptics.play(H.CONFIRM)
         }
     }
 
@@ -178,6 +180,7 @@ fun SettingsScreen() {
 
     val dataPath = remember { Store.dataDir.absolutePath }
     val keystoreActive = remember(vaultVer) { Store.vault.isEncrypted() }
+    val currentThemeMode = if (settings.themeMode == "light") "light" else "dark"
 
     CompositionLocalProvider(LocalContentColor provides ink) {
         LazyColumn(
@@ -190,154 +193,282 @@ fun SettingsScreen() {
         ) {
             item(key = "pagehead") {
                 Text(
-                    text = "Make Sunless feel right on your phone — tune your theme, default crew, and hardware preferences.",
+                    text = "Profile, appearance, room defaults, and local data.",
                     fontSize = 13.5.sp,
                     lineHeight = 19.sp,
                     color = dim,
                 )
             }
 
-            // 1. APPEARANCE
+            // 1. PROFILE (1:1 PC Settings.tsx)
+            item(key = "profile") {
+                SettingsGroup(title = "PROFILE", sheet = sheet, line = line) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(well)
+                                    .border(1.dp, line, CircleShape)
+                                    .springClick(haptic = H.LIGHT, shape = CircleShape) {
+                                        avatarPicker.launch("image/*")
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (avatarBitmap != null) {
+                                    Image(
+                                        bitmap = avatarBitmap,
+                                        contentDescription = "Profile picture",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Text(
+                                        text = profileInitial,
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = dim,
+                                    )
+                                }
+                            }
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Text(
+                                    text = "Display name",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = dim,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(bg)
+                                        .border(1.dp, line, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 11.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (profileName.isEmpty()) {
+                                        Text(
+                                            text = "Optional display name",
+                                            fontSize = 13.sp,
+                                            color = faint,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = profileName,
+                                        onValueChange = { next ->
+                                            if (next.length <= 64) profileName = next
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(fontSize = 13.5.sp, color = ink),
+                                        cursorBrush = SolidColor(ink),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            MonoPillButton(
+                                text = if (avatarBitmap != null) "Change picture" else "Upload picture",
+                                compact = true,
+                                onClick = {
+                                    haptics.play(H.LIGHT)
+                                    avatarPicker.launch("image/*")
+                                },
+                            )
+                            if (avatarBitmap != null) {
+                                MonoPillButton(
+                                    text = "Remove",
+                                    compact = true,
+                                    onClick = {
+                                        haptics.play(H.LIGHT)
+                                        profileAvatarB64 = ""
+                                    },
+                                )
+                            }
+                            if (profileDirty) {
+                                MonoPillButton(
+                                    text = "Cancel",
+                                    compact = true,
+                                    onClick = {
+                                        haptics.play(H.LIGHT)
+                                        profileName = settings.profileName
+                                        profileAvatarB64 = settings.profileAvatarB64
+                                    },
+                                )
+                                MonoPillButton(
+                                    text = "Save",
+                                    filled = true,
+                                    compact = true,
+                                    onClick = {
+                                        haptics.play(H.CONFIRM)
+                                        vm.updateSettings {
+                                            it.copy(
+                                                profileName = cleanName,
+                                                profileAvatarB64 = profileAvatarB64,
+                                            )
+                                        }
+                                        vm.toast("Profile saved")
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. APPEARANCE (1:1 PC Settings.tsx — Dark / Light monochrome)
             item(key = "appearance") {
                 SettingsGroup(title = "APPEARANCE", sheet = sheet, line = line) {
                     StackedSettingRow(
                         label = "Theme",
-                        sub = "Surface and contrast mode",
+                        sub = "Dark is ink on black. Light is ink on paper.",
                         ink = ink,
                         dim = dim,
                     ) {
                         SettingsSegmentedControl(
                             choices = SettingsLogic.themeModeChoices,
-                            selectedId = settings.themeMode,
+                            selectedId = currentThemeMode,
                             ink = ink,
                             bg = bg,
                             dim = dim,
                             well = well,
                             line = line,
                             onSelect = { nextMode, center ->
-                                if (nextMode != settings.themeMode) {
+                                if (nextMode != currentThemeMode) {
                                     haptics.play(H.SELECTION)
-                                    val apply = { vm.updateSettings { it.copy(themeMode = nextMode) } }
+                                    val apply = {
+                                        vm.updateSettings {
+                                            it.copy(
+                                                themeMode = nextMode,
+                                                paletteId = "singularity",
+                                                look = "singularity",
+                                                customPaletteEnabled = false,
+                                                materialYou = false,
+                                            )
+                                        }
+                                    }
                                     if (settings.disableAnimations) apply() else reveal.reveal(center, apply)
                                 }
                             },
                         )
                     }
-
-                    HorizontalDivider(thickness = 1.dp, color = line)
-
-                    ColorsStudioAccordion(
-                        settings = settings,
-                        expanded = studioExpanded,
-                        onToggle = {
-                            haptics.play(H.LIGHT)
-                            studioExpanded = !studioExpanded
-                        },
-                        ink = ink,
-                        bg = bg,
-                        dim = dim,
-                        faint = faint,
-                        well = well,
-                        line = line,
-                        onUpdateSettings = { vm.updateSettings(it) },
-                    )
                 }
             }
 
-            // 2. ROOMS
+            // 3. ROOMS (1:1 PC Settings.tsx — Kimi & Codex default crew + toggles)
             item(key = "rooms") {
                 SettingsGroup(title = "ROOMS", sheet = sheet, line = line) {
                     StackedSettingRow(
                         label = "Default crew",
-                        sub = "Agents added when you open a new chat",
+                        sub = "Toggle who joins new rooms and pick who leads.",
                         ink = ink,
                         dim = dim,
                     ) {
                         if (usableAgents.isEmpty()) {
-                            Text(
-                                text = "Add an API key or custom connector in Agents to pick your default crew.",
-                                fontSize = 12.5.sp,
-                                lineHeight = 17.sp,
-                                color = dim,
-                            )
-                        } else {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                usableAgents.forEach { agent ->
-                                    val on = agent.id in settings.defaultCrew
-                                    AgentToggleChip(
-                                        label = agent.short,
-                                        mark = agent.mark,
-                                        selected = on,
-                                        ink = ink,
-                                        bg = bg,
-                                        dim = dim,
-                                        well = well,
-                                        line = line,
-                                        onClick = {
-                                            haptics.play(H.SELECTION)
-                                            val next = SettingsLogic.toggleDefaultCrew(
-                                                current = settings.defaultCrew,
-                                                agentId = agent.id,
-                                                minOneIn = usableIdSet,
-                                            )
-                                            vm.updateSettings { it.copy(defaultCrew = next) }
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(thickness = 1.dp, color = line)
-
-                    StackedSettingRow(
-                        label = "Main agent",
-                        sub = if (resolvedMainId == null) {
-                            "Auto (Elo) picks the strongest fit per prompt"
-                        } else {
-                            "Pinned lead replies first in new chats"
-                        },
-                        ink = ink,
-                        dim = dim,
-                    ) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            AgentToggleChip(
-                                label = "Auto (Elo)",
-                                mark = null,
-                                selected = resolvedMainId == null,
-                                ink = ink,
-                                bg = bg,
-                                dim = dim,
-                                well = well,
-                                line = line,
-                                onClick = {
-                                    haptics.play(H.SELECTION)
-                                    val (crew, mode) = SettingsLogic.promoteMainAgent(settings.defaultCrew, null)
-                                    vm.updateSettings { it.copy(defaultCrew = crew, routeMode = mode) }
-                                },
-                            )
-                            usableAgents.forEach { agent ->
-                                AgentToggleChip(
-                                    label = agent.short,
-                                    mark = agent.mark,
-                                    selected = resolvedMainId == agent.id,
-                                    ink = ink,
-                                    bg = bg,
-                                    dim = dim,
-                                    well = well,
-                                    line = line,
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "No agents connected yet. Sign in from Cookies to configure room defaults.",
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    color = dim,
+                                )
+                                MonoPillButton(
+                                    text = "Open Cookies",
+                                    compact = true,
                                     onClick = {
-                                        haptics.play(H.SELECTION)
-                                        val (crew, mode) = SettingsLogic.promoteMainAgent(settings.defaultCrew, agent.id)
-                                        vm.updateSettings { it.copy(defaultCrew = crew, routeMode = mode) }
+                                        haptics.play(H.LIGHT)
+                                        vm.setTab("cookies")
                                     },
                                 )
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                usableAgents.forEach { agent ->
+                                    val inCrew = agent.id in settings.defaultCrew
+                                    val isLead = leadId == agent.id
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(well)
+                                            .border(1.dp, if (isLead) ink.copy(alpha = 0.4f) else line, RoundedCornerShape(9.dp))
+                                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        BrandMark(
+                                            mark = agent.mark,
+                                            size = 18.dp,
+                                            monochromeTint = brandMonochromeTint(agent.mark, ink),
+                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(1.dp),
+                                        ) {
+                                            Text(
+                                                text = agent.name.ifBlank { agent.short },
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = ink,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (agent.good.isNotBlank()) {
+                                                Text(
+                                                    text = agent.good,
+                                                    fontSize = 11.5.sp,
+                                                    color = dim,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        MonoPillButton(
+                                            text = if (isLead) "Lead" else "Make lead",
+                                            filled = isLead,
+                                            compact = true,
+                                            onClick = {
+                                                haptics.play(H.SELECTION)
+                                                val base = settings.defaultCrew.ifEmpty { usableAgents.map { it.id } }
+                                                val nextCrew = listOf(agent.id) + base.filter { it != agent.id }
+                                                vm.updateSettings { it.copy(defaultCrew = nextCrew, routeMode = "order") }
+                                            },
+                                        )
+                                        MonoSwitch(checked = inCrew) { on ->
+                                            haptics.play(H.SELECTION)
+                                            val next = if (on) {
+                                                settings.defaultCrew.filter { it != agent.id } + agent.id
+                                            } else {
+                                                SettingsLogic.toggleDefaultCrew(
+                                                    current = settings.defaultCrew,
+                                                    agentId = agent.id,
+                                                    minOneIn = usableIdSet,
+                                                )
+                                            }
+                                            vm.updateSettings { it.copy(defaultCrew = next) }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -350,7 +481,7 @@ fun SettingsScreen() {
                         sub = if (notifDeniedHint) {
                             "Permission blocked — allow notifications in Android settings"
                         } else {
-                            "Alert when a reply finishes or needs approval in background"
+                            "Alert when a room finishes in the background."
                         },
                         ink = ink,
                         dim = dim,
@@ -372,63 +503,48 @@ fun SettingsScreen() {
                     HorizontalDivider(thickness = 1.dp, color = line)
 
                     InlineSettingRow(
-                        label = "Default folder",
-                        sub = settings.defaultWorkspaceLabel ?: "Optional folder shared with new rooms",
+                        label = "Auto-updates",
+                        sub = "Download new releases in the background.",
                         ink = ink,
                         dim = dim,
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            if (settings.defaultWorkspaceUri != null) {
-                                MonoPillButton(
-                                    text = "Clear",
-                                    compact = true,
-                                    onClick = {
-                                        haptics.play(H.LIGHT)
-                                        vm.setWorkspace(null, null)
-                                    },
-                                )
-                            }
-                            MonoPillButton(
-                                text = if (settings.defaultWorkspaceUri != null) "Change" else "Choose",
-                                compact = true,
-                                onClick = {
-                                    haptics.play(H.LIGHT)
-                                    folderPicker.launch(null)
-                                },
-                            )
+                        MonoSwitch(checked = settings.autoUpdate) { on ->
+                            haptics.play(H.SELECTION)
+                            vm.updateSettings { it.copy(autoUpdate = on) }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = line)
+
+                    InlineSettingRow(
+                        label = "Checkpoints",
+                        sub = "Snapshot the folder before each message so changes can rewind.",
+                        ink = ink,
+                        dim = dim,
+                    ) {
+                        MonoSwitch(checked = settings.snapshots) { on ->
+                            haptics.play(H.SELECTION)
+                            vm.updateSettings { it.copy(snapshots = on) }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = line)
+
+                    InlineSettingRow(
+                        label = "Interactive panels",
+                        sub = "Allow agents to render forms, pills, and cards in chat.",
+                        ink = ink,
+                        dim = dim,
+                    ) {
+                        MonoSwitch(checked = settings.a2ui) { on ->
+                            haptics.play(H.SELECTION)
+                            vm.updateSettings { it.copy(a2ui = on) }
                         }
                     }
                 }
             }
 
-            // 3. YOUR CONNECTORS (custom icon customization, shown only if user added custom connectors)
-            if (customConnectors.isNotEmpty()) {
-                item(key = "connectors") {
-                    SettingsGroup(title = "YOUR CONNECTORS", sheet = sheet, line = line) {
-                        customConnectors.forEachIndexed { idx, agent ->
-                            ConnectorIconRow(
-                                agent = agent,
-                                ink = ink,
-                                dim = dim,
-                                well = well,
-                                line = line,
-                                onPickLogo = {
-                                    haptics.play(H.LIGHT)
-                                    logoTargetId = agent.id
-                                },
-                            )
-                            if (idx < customConnectors.lastIndex) {
-                                HorizontalDivider(thickness = 1.dp, color = line)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4. PHONE (strictly working hardware controls)
+            // 4. PHONE (strictly working mobile hardware controls)
             item(key = "phone") {
                 SettingsGroup(title = "PHONE", sheet = sheet, line = line) {
                     InlineSettingRow(
@@ -473,74 +589,7 @@ fun SettingsScreen() {
                 }
             }
 
-            // 5. CREW HABITS
-            item(key = "habits") {
-                SettingsGroup(title = "CREW HABITS", sheet = sheet, line = line) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                role = Role.Button,
-                            ) {
-                                haptics.play(H.LIGHT)
-                                habitsExpanded = !habitsExpanded
-                            }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f).padding(end = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "Agent behavior rules",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = ink,
-                            )
-                            Text(
-                                text = "${settings.habits.size} of ${CatalogDefaults.habits.size} active across rooms",
-                                fontSize = 12.sp,
-                                color = dim,
-                            )
-                        }
-                        Text(
-                            text = if (habitsExpanded) "Hide" else "Configure",
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = dim,
-                        )
-                    }
-
-                    AnimatedVisibility(
-                        visible = habitsExpanded,
-                        enter = expandVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeIn(tween(180)),
-                        exit = shrinkVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeOut(tween(130)),
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            CatalogDefaults.habits.forEach { habit ->
-                                HorizontalDivider(thickness = 1.dp, color = line)
-                                InlineSettingRow(
-                                    label = habit.name,
-                                    sub = habit.line,
-                                    ink = ink,
-                                    dim = dim,
-                                ) {
-                                    MonoSwitch(checked = habit.id in settings.habits) {
-                                        haptics.play(H.SELECTION)
-                                        vm.toggleHabit(habit.id)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 6. DATA & ABOUT
+            // 5. DATA & ABOUT
             item(key = "data") {
                 SettingsGroup(title = "DATA", sheet = sheet, line = line) {
                     InlineSettingRow(
@@ -564,7 +613,7 @@ fun SettingsScreen() {
 
                     InlineSettingRow(
                         label = "Keychain",
-                        sub = if (keystoreActive) "API keys encrypted in Android Keystore" else "Private app storage",
+                        sub = if (keystoreActive) "Account sessions encrypted in Android Keystore" else "Private app storage",
                         ink = ink,
                         dim = dim,
                     ) {
@@ -584,7 +633,7 @@ fun SettingsScreen() {
                     HorizontalDivider(thickness = 1.dp, color = line)
 
                     InlineSettingRow(
-                        label = "Welcome screens",
+                        label = "Welcome",
                         sub = "Replay the first-run introduction",
                         ink = ink,
                         dim = dim,
@@ -601,7 +650,7 @@ fun SettingsScreen() {
 
                     HorizontalDivider(thickness = 1.dp, color = line)
 
-                    // App Version + Maker footer (PC Maker.tsx parity)
+                    // App Version + GitHub Releases APK updater + Maker footer
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -742,18 +791,6 @@ fun SettingsScreen() {
                 }
             }
         }
-    }
-
-    val logoAgent = logoTargetId?.let { id -> customConnectors.firstOrNull { it.id == id } }
-    if (logoAgent != null) {
-        LogoPickerSheet(
-            currentMark = logoAgent.mark,
-            onSelect = { mark ->
-                vm.updateConnectorMark(logoAgent.id, mark)
-                logoTargetId = null
-            },
-            onDismiss = { logoTargetId = null },
-        )
     }
 }
 
@@ -915,441 +952,5 @@ private fun SettingsSegmentedControl(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun AgentToggleChip(
-    label: String,
-    mark: String?,
-    selected: Boolean,
-    ink: Color,
-    bg: Color,
-    dim: Color,
-    well: Color,
-    line: Color,
-    onClick: () -> Unit,
-) {
-    val corner = 8.dp
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(corner))
-            .background(if (selected) ink else well)
-            .border(
-                width = 1.dp,
-                color = if (selected) ink else line,
-                shape = RoundedCornerShape(corner),
-            )
-            .springClick(
-                haptic = H.SELECTION,
-                shape = RoundedCornerShape(corner),
-                onClick = onClick,
-            )
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (mark != null) {
-            BrandMark(
-                mark = mark,
-                size = 14.dp,
-                monochromeTint = brandMonochromeTint(mark, if (selected) bg else ink),
-            )
-        }
-        Text(
-            text = label,
-            fontSize = 12.5.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) bg else dim,
-            maxLines = 1,
-            softWrap = false,
-        )
-    }
-}
-
-@Composable
-private fun ConnectorIconRow(
-    agent: AgentConfig,
-    ink: Color,
-    dim: Color,
-    well: Color,
-    line: Color,
-    onPickLogo: () -> Unit,
-) {
-    val iconCorner = 8.dp
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 11.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(iconCorner))
-                .background(well)
-                .border(1.dp, line, RoundedCornerShape(iconCorner))
-                .springClick(haptic = H.LIGHT, shape = RoundedCornerShape(iconCorner), onClick = onPickLogo),
-        ) {
-            BrandMark(
-                mark = agent.mark,
-                size = 18.dp,
-                monochromeTint = brandMonochromeTint(agent.mark, ink),
-            )
-        }
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = agent.short,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = ink,
-            )
-            Text(
-                text = agent.baseUrl.takeIf { it.isNotBlank() }?.let(SettingsLogic::shortHost) ?: agent.good,
-                fontSize = 12.sp,
-                color = dim,
-            )
-        }
-        MonoPillButton(
-            text = "Icon",
-            compact = true,
-            onClick = onPickLogo,
-        )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ColumnScope.ColorsStudioAccordion(
-    settings: Settings,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    ink: Color,
-    bg: Color,
-    dim: Color,
-    faint: Color,
-    well: Color,
-    line: Color,
-    onUpdateSettings: ((Settings) -> Settings) -> Unit,
-) {
-    val haptics = LocalHaptics.current
-    val activeSummary = when {
-        settings.customPaletteEnabled -> "OKLCH Studio"
-        settings.materialYou && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> "Material You"
-        settings.paletteId == "singularity" || settings.paletteId == "hysails" -> "Sunless Monochrome"
-        else -> Palettes.byId(settings.paletteId).label
-    }
-    val previewColor = when {
-        settings.customPaletteEnabled -> Color(settings.customPaletteSeedHex)
-        settings.materialYou -> MaterialTheme.colorScheme.primary
-        settings.paletteId == "singularity" || settings.paletteId == "hysails" -> ink
-        else -> Palettes.byId(settings.paletteId).primarySeed
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClick = onToggle,
-            )
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f).padding(end = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = "Colors & Studio",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                color = ink,
-            )
-            Text(
-                text = activeSummary,
-                fontSize = 12.sp,
-                color = dim,
-            )
-        }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(12.dp)
-                    .clip(CircleShape)
-                    .background(previewColor)
-                    .border(1.dp, line, CircleShape),
-            )
-            Text(
-                text = if (expanded) "Hide" else "Customize",
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-                color = dim,
-            )
-        }
-    }
-
-    AnimatedVisibility(
-        visible = expanded,
-        enter = expandVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeIn(tween(180)),
-        exit = shrinkVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeOut(tween(130)),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            HorizontalDivider(thickness = 1.dp, color = line)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text("Material You", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = ink)
-                        Text("Wallpaper dynamic colors", fontSize = 11.5.sp, color = dim)
-                    }
-                    MonoSwitch(checked = settings.materialYou) { on ->
-                        haptics.play(H.SELECTION)
-                        onUpdateSettings { it.copy(materialYou = on, customPaletteEnabled = if (on) false else it.customPaletteEnabled) }
-                    }
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Palettes",
-                    fontSize = 11.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = faint,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val chips = remember {
-                        listOf(
-                            app.sunless.mobile.ui.theme.PaletteSpec("singularity", "Sunless", Color(0xFF0E0E0D), Color(0xFFDCAB22)),
-                        ) + Palettes.all
-                    }
-                    chips.forEach { pal ->
-                        val active = !settings.materialYou && !settings.customPaletteEnabled && settings.paletteId == pal.id
-                        val corner = 8.dp
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(corner))
-                                .background(if (active) ink else well)
-                                .border(1.dp, if (active) ink else line, RoundedCornerShape(corner))
-                                .springClick(haptic = H.SELECTION, shape = RoundedCornerShape(corner)) {
-                                    onUpdateSettings {
-                                        it.copy(
-                                            paletteId = pal.id,
-                                            materialYou = false,
-                                            customPaletteEnabled = false,
-                                        )
-                                    }
-                                }
-                                .padding(horizontal = 9.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(if (pal.id == "singularity" || pal.id == "hysails") (if (active) bg else ink) else pal.primarySeed),
-                            )
-                            Text(
-                                text = pal.label,
-                                fontSize = 12.sp,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (active) bg else dim,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Compact OKLCH Palette Studio
-            var primaryHue by remember(settings.customPaletteSeedHex) {
-                val hsv = FloatArray(3)
-                android.graphics.Color.colorToHSV(Color(settings.customPaletteSeedHex).toArgb(), hsv)
-                mutableFloatStateOf(hsv[0])
-            }
-            var tertiaryHue by remember(settings.customPaletteTertiaryHex) {
-                val hsv = FloatArray(3)
-                android.graphics.Color.colorToHSV(Color(settings.customPaletteTertiaryHex).toArgb(), hsv)
-                mutableFloatStateOf(hsv[0])
-            }
-            val primaryColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(primaryHue, 0.65f, 0.90f)))
-            val tertiaryColor = Color(android.graphics.Color.HSVToColor(floatArrayOf(tertiaryHue, 0.70f, 0.92f)))
-            val previewScheme = remember(primaryHue, tertiaryHue, settings.customPaletteCurve, settings.themeMode) {
-                PaletteMaker.scheme(
-                    primarySeed = primaryColor,
-                    tertiarySeed = tertiaryColor,
-                    curve = settings.customPaletteCurve,
-                    dark = settings.themeMode != "light",
-                )
-            }
-
-            val boxCorner = 10.dp
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(boxCorner))
-                    .background(well)
-                    .border(1.dp, line, RoundedCornerShape(boxCorner))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "OKLCH Studio",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = ink,
-                    )
-                    MonoSwitch(checked = settings.customPaletteEnabled) { on ->
-                        haptics.play(H.SELECTION)
-                        onUpdateSettings {
-                            it.copy(
-                                customPaletteEnabled = on,
-                                materialYou = if (on) false else it.materialYou,
-                                customPaletteSeedHex = primaryColor.toArgb().toLong() and 0xFFFFFFFFL,
-                                customPaletteTertiaryHex = tertiaryColor.toArgb().toLong() and 0xFFFFFFFFL,
-                            )
-                        }
-                    }
-                }
-
-                // Live OKLCH Swatch Strip + Hue Sliders
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        previewScheme.primary,
-                        previewScheme.secondary,
-                        previewScheme.tertiary,
-                        previewScheme.primaryContainer,
-                    ).forEach { swatch ->
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(18.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(swatch)
-                                .border(1.dp, line, RoundedCornerShape(5.dp)),
-                        )
-                    }
-                }
-
-                HueStrip(
-                    hue = primaryHue,
-                    onHueChange = { h ->
-                        primaryHue = h
-                        val c = Color(android.graphics.Color.HSVToColor(floatArrayOf(h, 0.65f, 0.90f)))
-                        onUpdateSettings {
-                            it.copy(
-                                customPaletteSeedHex = c.toArgb().toLong() and 0xFFFFFFFFL,
-                                customPaletteEnabled = true,
-                                materialYou = false,
-                            )
-                        }
-                    },
-                )
-                HueStrip(
-                    hue = tertiaryHue,
-                    onHueChange = { h ->
-                        tertiaryHue = h
-                        val c = Color(android.graphics.Color.HSVToColor(floatArrayOf(h, 0.70f, 0.92f)))
-                        onUpdateSettings {
-                            it.copy(
-                                customPaletteTertiaryHex = c.toArgb().toLong() and 0xFFFFFFFFL,
-                                customPaletteEnabled = true,
-                                materialYou = false,
-                            )
-                        }
-                    },
-                )
-
-                val curves = listOf(
-                    SettingsLogic.Choice("soft", "Soft"),
-                    SettingsLogic.Choice("balanced", "Balanced"),
-                    SettingsLogic.Choice("vivid", "Vivid"),
-                )
-                SettingsSegmentedControl(
-                    choices = curves,
-                    selectedId = settings.customPaletteCurve,
-                    ink = ink,
-                    bg = bg,
-                    dim = dim,
-                    well = MaterialTheme.colorScheme.surfaceContainerLow,
-                    line = line,
-                    onSelect = { curveId, _ ->
-                        haptics.play(H.SELECTION)
-                        onUpdateSettings {
-                            it.copy(
-                                customPaletteCurve = curveId,
-                                customPaletteEnabled = true,
-                                materialYou = false,
-                            )
-                        }
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HueStrip(
-    hue: Float,
-    onHueChange: (Float) -> Unit,
-) {
-    val spectrum = remember {
-        (0..360 step 30).map { h ->
-            Color(android.graphics.Color.HSVToColor(floatArrayOf(h.toFloat(), 0.72f, 0.92f)))
-        }
-    }
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(26.dp),
-    ) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(8.dp)
-                .clip(RoundedCornerShape(4.dp)),
-        ) {
-            drawRect(brush = Brush.horizontalGradient(spectrum))
-        }
-        Slider(
-            value = hue,
-            onValueChange = onHueChange,
-            valueRange = 0f..360f,
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.onBackground,
-                activeTrackColor = Color.Transparent,
-                inactiveTrackColor = Color.Transparent,
-            ),
-        )
     }
 }

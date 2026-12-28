@@ -318,8 +318,6 @@ private fun ModelGroupCard(
     var menuOpen by remember(cardKey) { mutableStateOf(false) }
 
     val fallbackAgentId = when (group.provider) {
-        "gemini" -> "gemini-api"
-        "antigravity" -> "antigravity-oauth"
         "codex" -> "codex-oauth"
         "kimi" -> "kimi-oauth"
         else -> null
@@ -388,14 +386,31 @@ private fun ModelGroupCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = active.id,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp,
-                    color = dim,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val isCopiedSlug = copiedId == active.id
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = active.id,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        color = dim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Icon(
+                        imageVector = if (isCopiedSlug) Sym.Check else Sym.Copy,
+                        contentDescription = "Copy model ID",
+                        tint = if (isCopiedSlug) ink else dim,
+                        modifier = Modifier
+                            .size(13.dp)
+                            .springClick(haptic = H.LIGHT, shape = RoundedCornerShape(4.dp)) {
+                                onCopy(active.id)
+                            },
+                    )
+                }
             }
 
             if (hasVariants) {
@@ -568,7 +583,7 @@ private fun ModelGroupCard(
                     )
                 }
 
-                if (active.provider in setOf("gemini", "kimi", "antigravity", "codex")) {
+                if (active.provider in setOf("kimi", "codex")) {
                     Row(
                         modifier = Modifier
                             .clip(btnShape)

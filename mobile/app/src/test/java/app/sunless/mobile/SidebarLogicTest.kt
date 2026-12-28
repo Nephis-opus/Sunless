@@ -97,7 +97,7 @@ class SidebarLogicTest {
         assertTrue(lastRoomIdx < firstGoToIdx)
 
         val filtered = filterSidebarSearch(entries, emptyList(), "cookie")
-        assertTrue(filtered.any { it.label == "Cookie stacker" && it.group == SearchGroup.GO_TO })
+        assertTrue(filtered.any { it.label == "Cookies" && it.group == SearchGroup.GO_TO })
         val filteredModels = filterSidebarSearch(entries, emptyList(), "models")
         assertTrue(filteredModels.any { it.label == "Models" && it.group == SearchGroup.GO_TO })
     }

@@ -167,16 +167,16 @@ class MainChatLogicTest {
     fun resolveSendTargetsDeduplicatesAndRespectsArenaMode() {
         val agents = CatalogDefaults.builtinAgents
         val targets = resolveSendTargets(
-            text = "Ask @Gemini and @claude-api and @gemini-api for details",
-            explicitTargets = listOf("claude-api", "openai-api"),
+            text = "Ask @Kimi and @codex-oauth and @kimi-oauth for details",
+            explicitTargets = listOf("codex-oauth"),
             arenaMode = false,
             agents = agents,
         )
-        assertEquals(listOf("claude-api", "openai-api", "gemini-api"), targets)
+        assertEquals(listOf("codex-oauth", "kimi-oauth"), targets)
 
         val arenaTargets = resolveSendTargets(
-            text = "@Gemini compare @Claude",
-            explicitTargets = listOf("claude-api"),
+            text = "@Kimi compare @Codex",
+            explicitTargets = listOf("codex-oauth"),
             arenaMode = true,
             agents = agents,
         )
