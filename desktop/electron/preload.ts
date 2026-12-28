@@ -38,6 +38,7 @@ const EVENTS = new Set([
   'orbit:bio-live',
   'orbit:bio:worker-cmd',
   'orbit:webp:progress',
+  'proxy:updated',
   'loregate:term',
   'loregate:worker-cmd',
   'loregate:wiki-progress',

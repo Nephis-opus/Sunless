@@ -586,8 +586,10 @@ export interface OrbitChatSettings {
   contextSize: number
   topK: number
   topP: number
+  minP: number
   repPenalty: number
   freqPenalty: number
+  presPenalty: number
   memorySummary: string
   lastSummarizedMsgId?: string
   summaryPreset?: 'fast' | 'balanced' | 'best'
@@ -794,14 +796,88 @@ export const DEFAULT_ORBIT_CHAT_SETTINGS: OrbitChatSettings = {
   contextSize: 128000,
   topK: 0,
   topP: 0,
+  minP: 0,
   repPenalty: 0,
   freqPenalty: 0,
+  presPenalty: 0,
   memorySummary: '',
   enableAutoscroll: true,
   textStreaming: true,
   customBg: '',
   bgOpacity: 100,
   bgBlur: 0,
+}
+
+export interface OrbitSamplingParams {
+  temperature?: number
+  maxTokens?: number
+  topP?: number
+  topK?: number
+  minP?: number
+  repPenalty?: number
+  freqPenalty?: number
+  presPenalty?: number
+}
+
+export const ORBIT_SAMPLING_DEFAULTS_KEY = 'orbit:rp-sampling-defaults:v1'
+
+export const ORBIT_GENERATION_KEYS = [
+  'contextSize',
+  'maxTokens',
+  'temperature',
+  'topP',
+  'topK',
+  'minP',
+  'repPenalty',
+  'freqPenalty',
+  'presPenalty',
+] as const
+
+export type OrbitGenerationKey = (typeof ORBIT_GENERATION_KEYS)[number]
+
+export function sanitizeOrbitGenerationPatch(raw: unknown): Partial<Pick<OrbitChatSettings, OrbitGenerationKey>> {
+  if (!raw || typeof raw !== 'object') return {}
+  const src = raw as Record<string, unknown>
+  const out: Partial<Pick<OrbitChatSettings, OrbitGenerationKey>> = {}
+  const clamp = (v: unknown, min: number, max: number): number | undefined => {
+    const n = Number(v)
+    if (!Number.isFinite(n)) return undefined
+    return Math.min(max, Math.max(min, n))
+  }
+  const c = clamp(src.contextSize, 4096, 128000)
+  if (c !== undefined) out.contextSize = Math.round(c)
+  const mt = clamp(src.maxTokens, 0, 8192)
+  if (mt !== undefined) out.maxTokens = Math.round(mt)
+  const temp = clamp(src.temperature, 0, 2)
+  if (temp !== undefined) out.temperature = Math.round(temp * 100) / 100
+  const tp = clamp(src.topP, 0, 1)
+  if (tp !== undefined) out.topP = Math.round(tp * 100) / 100
+  const tk = clamp(src.topK, 0, 200)
+  if (tk !== undefined) out.topK = Math.round(tk)
+  const mp = clamp(src.minP, 0, 1)
+  if (mp !== undefined) out.minP = Math.round(mp * 100) / 100
+  const rp = clamp(src.repPenalty, 0, 2)
+  if (rp !== undefined) out.repPenalty = Math.round(rp * 100) / 100
+  const fp = clamp(src.freqPenalty, -2, 2)
+  if (fp !== undefined) out.freqPenalty = Math.round(fp * 100) / 100
+  const pp = clamp(src.presPenalty, -2, 2)
+  if (pp !== undefined) out.presPenalty = Math.round(pp * 100) / 100
+  return out
+}
+
+export function extractOrbitSampling(settings: Partial<OrbitChatSettings> | undefined): OrbitSamplingParams {
+  if (!settings) return {}
+  const clean = sanitizeOrbitGenerationPatch(settings)
+  const out: OrbitSamplingParams = {}
+  if (clean.temperature !== undefined) out.temperature = clean.temperature
+  if (clean.maxTokens !== undefined && clean.maxTokens > 0) out.maxTokens = clean.maxTokens
+  if (clean.topP !== undefined && clean.topP > 0) out.topP = clean.topP
+  if (clean.topK !== undefined && clean.topK > 0) out.topK = clean.topK
+  if (clean.minP !== undefined && clean.minP > 0) out.minP = clean.minP
+  if (clean.repPenalty !== undefined && clean.repPenalty > 0) out.repPenalty = clean.repPenalty
+  if (clean.freqPenalty !== undefined && clean.freqPenalty !== 0) out.freqPenalty = clean.freqPenalty
+  if (clean.presPenalty !== undefined && clean.presPenalty !== 0) out.presPenalty = clean.presPenalty
+  return out
 }
 
 export const ORBIT_INPAGE_SESSION_PROBE =

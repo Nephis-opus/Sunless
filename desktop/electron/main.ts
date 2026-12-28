@@ -23,6 +23,7 @@ import { checkKimiAccounts, cleanKimiToken, fetchKimiAvailableModels, parseKimiJ
 import { type CodexDeviceSession, exchangeCodexCode, importLocalCodexAuth, mergeCodexPoolUpdate, pollCodexDeviceTokenOnce, removeCodexAccount, requestCodexDeviceCode, setActiveCodexAccount, upsertCodexAccount } from './auth/codex'
 import { AccessTunnel } from './access'
 import { CookieVault } from './cookies'
+import { fetchOpenAiModels, normalizeOpenAiBaseUrl } from './auth/openai'
 import { OpenAIGateway } from './gateway'
 import { markdown, replay } from './export'
 import { loadPacks } from './packs'
@@ -41,6 +42,7 @@ import {
   buildOrbitChatTurns,
   buildOrbitSummaryTurns,
   DEFAULT_ORBIT_CHAT_SETTINGS,
+  extractOrbitSampling,
   JANI_WEB_URL,
   ORBIT_EXTRACTION_SCRIPT,
   ORBIT_INPAGE_SESSION_PROBE,
@@ -1571,6 +1573,7 @@ function wire() {
         model: targetModel,
         system,
         turns,
+        sampling: extractOrbitSampling(session.settings),
         signal: ac.signal,
         onDelta: (delta, kind = 'content') => {
           if (kind === 'reasoning') reasoning += delta
@@ -1839,6 +1842,75 @@ function wire() {
     accounts: orbitClient.listSavedAccounts(),
   }))
   h('orbit:models', () => gateway.listConnectedModels())
+  const listCustomProxies = () => {
+    const keys = store.keys()
+    return (store.settings.connectors ?? [])
+      .filter((c) => c.kind === 'openai')
+      .map((c) => ({
+        id: c.id,
+        name: c.name || c.model || 'Custom Proxy',
+        baseUrl: c.base || '',
+        model: c.model || '',
+        hasKey: Boolean(keys[`conn:${c.id}`]),
+        enabled: c.enabled !== false,
+      }))
+  }
+  h('proxy:list', () => listCustomProxies())
+  h('proxy:save', async (input: {
+    id?: string
+    name: string
+    baseUrl: string
+    model: string
+    apiKey?: string
+    clearKey?: boolean
+    enabled?: boolean
+  }) => {
+    const name = String(input?.name ?? '').trim().slice(0, 64)
+    const baseUrl = normalizeOpenAiBaseUrl(input?.baseUrl ?? '')
+    const model = String(input?.model ?? '').trim().slice(0, 160)
+    if (!baseUrl) return { ok: false, error: 'Enter a valid http:// or https:// base URL.' }
+    if (!model) return { ok: false, error: 'Enter or pick a model ID.' }
+    const existing = [...(store.settings.connectors ?? [])]
+    const rawId = typeof input?.id === 'string' && input.id.trim() ? input.id.trim().replace(/[^a-zA-Z0-9_-]/g, '') : ''
+    const id = rawId || `px_${randomUUID().slice(0, 8)}`
+    const idx = existing.findIndex((c) => c.id === id)
+    const nextConn = {
+      id,
+      name: name || model,
+      kind: 'openai' as const,
+      base: baseUrl,
+      model,
+      enabled: input?.enabled !== false,
+    }
+    if (idx >= 0) existing[idx] = { ...existing[idx], ...nextConn }
+    else existing.push(nextConn)
+    store.saveSettings({ connectors: existing })
+    if (input?.clearKey) {
+      store.setKey(`conn:${id}`, '')
+    } else if (typeof input?.apiKey === 'string' && input.apiKey.trim()) {
+      store.setKey(`conn:${id}`, input.apiKey.trim())
+    }
+    gateway.invalidateCache()
+    const list = listCustomProxies()
+    emit('proxy:updated', list)
+    return { ok: true, id, proxies: list }
+  })
+  h('proxy:delete', (id: string) => {
+    const cleanId = String(id ?? '').trim()
+    if (!cleanId) return { ok: false, proxies: listCustomProxies() }
+    const next = (store.settings.connectors ?? []).filter((c) => !(c.kind === 'openai' && c.id === cleanId))
+    store.saveSettings({ connectors: next })
+    store.setKey(`conn:${cleanId}`, '')
+    gateway.invalidateCache()
+    const list = listCustomProxies()
+    emit('proxy:updated', list)
+    return { ok: true, proxies: list }
+  })
+  h('proxy:models', async (input: { id?: string; baseUrl: string; apiKey?: string }) => {
+    const savedKey = input?.id ? (store.keys()[`conn:${String(input.id).trim()}`] ?? '') : ''
+    const apiKey = typeof input?.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : savedKey
+    return fetchOpenAiModels({ baseUrl: String(input?.baseUrl ?? ''), apiKey })
+  })
   h('orbit:search', (params?: OrbitSearchParams) => orbitClient.searchCards(params))
   h('orbit:creators:search', (params?: OrbitCreatorSearchParams) => orbitClient.searchCreators(params))
   h('orbit:notifications', (opts?: { limit?: number; offset?: number; archived?: boolean }) =>
@@ -3515,6 +3587,7 @@ app.whenReady().then(async () => {
     readKeys: () => store.keys(),
     writeKey: (k, v) => store.setKey(k, v),
     getSelectedModels: () => store.settings.models,
+    getConnectors: () => store.settings.connectors ?? [],
     getCookieCredentials: (p) => cookies.credentials(p),
     markCookieStatus: (id, status, warning) => cookies.markStatus(id, status, warning),
     updateCookieToken: (id, nextToken) => cookies.updateToken(id, nextToken),

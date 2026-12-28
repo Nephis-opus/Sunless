@@ -245,6 +245,16 @@ export type Connector = {
   args?: string
   output?: 'text' | 'stream-json'
   good?: string
+  enabled?: boolean
+}
+
+export type CustomProxySummary = {
+  id: string
+  name: string
+  baseUrl: string
+  model: string
+  hasKey: boolean
+  enabled: boolean
 }
 
 export type Hit = { room: string; roomName: string; event?: string; text: string }

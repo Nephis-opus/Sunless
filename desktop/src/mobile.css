@@ -574,9 +574,6 @@ html[data-platform="android"] .loregate-video-wrap {
 
 /* Keep return-to-previous-page buttons at bottom-left on mobile for thumb reach; hide desktop edge tabs */
 html[data-platform="android"] .sb-nav-top,
-html[data-platform="android"] .space-edge-btn {
-  display: none !important;
-}
 
 html[data-platform="android"] .sb-nav-bottom {
   display: flex !important;

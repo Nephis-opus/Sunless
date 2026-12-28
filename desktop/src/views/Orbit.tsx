@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom'
 import {
   DEFAULT_ORBIT_CHAT_SETTINGS,
   ORBIT_EXTRACTION_SCRIPT,
+  ORBIT_SAMPLING_DEFAULTS_KEY,
   replaceMacros,
+  sanitizeOrbitGenerationPatch,
   type OrbitAccountStatus,
   type OrbitSavedAccountSummary,
   type OrbitCard,
@@ -1239,7 +1241,14 @@ export function OrbitView({
         personaAvatar: targetPersona?.avatar || '',
         creatorId: bot.creatorId || undefined,
         creatorName: bot.creatorName || undefined,
-        settings: { ...DEFAULT_ORBIT_CHAT_SETTINGS },
+        settings: (() => {
+          let savedDefaults = {}
+          try {
+            const raw = localStorage.getItem(ORBIT_SAMPLING_DEFAULTS_KEY)
+            if (raw) savedDefaults = sanitizeOrbitGenerationPatch(JSON.parse(raw))
+          } catch {}
+          return { ...DEFAULT_ORBIT_CHAT_SETTINGS, ...savedDefaults }
+        })(),
       }
       const initMsg: OrbitChatMessage = {
         id: `msg_${Date.now().toString(36)}`,

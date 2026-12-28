@@ -1,12 +1,14 @@
-import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   DEFAULT_ORBIT_CHAT_SETTINGS,
+  ORBIT_SAMPLING_DEFAULTS_KEY,
   deleteMessagesFrom,
   editActiveMessageSwipe,
   ensureMessageSwipes,
   parseOrbitRpInline,
   replaceMacros,
   resolveActiveSwipeIdx,
+  sanitizeOrbitGenerationPatch,
   switchMessageSwipe,
   type OrbitCard,
   type OrbitChatMessage,
@@ -43,13 +45,15 @@ import {
   IconUp,
 } from '../../ui/icons'
 import { OrbitCardFallbackAscii } from './OrbitAscii'
+import { OrbitCustomProxyModal } from './OrbitCustomProxyModal'
 
-type GatewayModel = { id: string; owned_by: string }
+type GatewayModel = { id: string; owned_by: string; name?: string; model?: string; providerLabel?: string }
 
 function ownedByToAgentId(ownedBy: string): string {
   const o = String(ownedBy || '').trim().toLowerCase()
   if (o === 'codex') return 'codex-oauth'
   if (o === 'kimi') return 'kimi-cookie'
+  if (o === 'proxy') return 'custom-proxy'
   return o || 'gateway'
 }
 
@@ -57,6 +61,7 @@ function ownedByLabel(ownedBy: string, agentId: string): string {
   const o = String(ownedBy || '').trim().toLowerCase()
   if (o === 'codex' || agentId === 'codex-oauth') return 'Codex'
   if (o === 'kimi' || agentId === 'kimi-cookie') return 'Kimi'
+  if (o === 'proxy' || agentId === 'custom-proxy') return 'Proxy'
   return o ? o.charAt(0).toUpperCase() + o.slice(1) : 'Gateway'
 }
 
@@ -135,6 +140,178 @@ function OrbitRpProse({ text }: { text: string }) {
   )
 }
 
+const THINK_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
+
+function renderReasoningLines(raw: string) {
+  const lines = String(raw || '').split('\n')
+  return lines.map((line, i) => {
+    const trimmed = line.trim()
+    const headingMatch = trimmed.match(/^\*\*(.+?)\*\*$/)
+    if (headingMatch) {
+      return (
+        <div key={i} className="orbit-think-heading">
+          <span className="orbit-think-sigil" aria-hidden="true">›</span>
+          <span>{headingMatch[1]}</span>
+        </div>
+      )
+    }
+    if (!trimmed) return <div key={i} className="orbit-think-gap" />
+    return <div key={i} className="orbit-think-line">{line}</div>
+  })
+}
+
+function OrbitReasoningBlock({ text, live = false }: { text: string; live?: boolean }) {
+  const [open, setOpen] = useState(live)
+  const [frame, setFrame] = useState(0)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const userScrolledUpRef = useRef(false)
+
+  useEffect(() => {
+    if (!live) return
+    setOpen(true)
+    const id = window.setInterval(() => {
+      setFrame((f) => (f + 1) % THINK_FRAMES.length)
+    }, 85)
+    return () => window.clearInterval(id)
+  }, [live])
+
+  useEffect(() => {
+    if (!live || !open || userScrolledUpRef.current) return
+    const el = scrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [text, live, open])
+
+  const handleScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 28
+    userScrolledUpRef.current = !nearBottom
+  }
+
+  return (
+    <details
+      className={`orbit-reasoning${live ? ' is-live' : ''}`}
+      open={open}
+      onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}
+    >
+      <summary>
+        <span className="orbit-think-prefix" aria-hidden="true">
+          {live ? THINK_FRAMES[frame] : (open ? '┌─' : '··')}
+        </span>
+        <span className="orbit-think-label">{live ? 'thinking' : 'thought'}</span>
+        <span className="orbit-think-meta">· {text.length}c</span>
+        <span className="orbit-think-toggle" aria-hidden="true">{open ? '[−]' : '[+]'}</span>
+      </summary>
+      <div className="orbit-think-body">
+        <div
+          ref={scrollRef}
+          className="orbit-think-scroll"
+          onScroll={handleScroll}
+        >
+          {renderReasoningLines(text)}
+        </div>
+      </div>
+    </details>
+  )
+}
+
+function StudioSlider({
+  label,
+  value,
+  min,
+  max,
+  step,
+  defaultValue,
+  format,
+  onChange,
+}: {
+  label: string
+  value: number
+  min: number
+  max: number
+  step: number
+  defaultValue: number
+  format?: (v: number) => string
+  onChange: (next: number) => void
+}) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const safeVal = Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : defaultValue
+  const pct = max > min ? ((safeVal - min) / (max - min)) * 100 : 0
+  const isModified = Math.abs(safeVal - defaultValue) > step * 0.01
+  const decimals = step < 0.1 ? 2 : step < 1 ? 1 : 0
+  const display = format ? format(safeVal) : safeVal.toFixed(decimals)
+
+  const commitDraft = () => {
+    setEditing(false)
+    const n = Number(draft)
+    if (!Number.isFinite(n)) return
+    const clamped = Math.min(max, Math.max(min, n))
+    const rounded = step >= 1 ? Math.round(clamped) : Math.round(clamped * 100) / 100
+    onChange(rounded)
+  }
+
+  return (
+    <div className={`orbit-gen-slider${isModified ? ' is-modified' : ''}`}>
+      <div className="orbit-gen-slider-head">
+        <span className="orbit-gen-slider-label">{label}</span>
+        <div className="orbit-gen-slider-right">
+          {isModified && (
+            <button
+              type="button"
+              className="orbit-gen-reset-dot"
+              title={`Reset ${label} to default`}
+              aria-label={`Reset ${label}`}
+              onClick={() => onChange(defaultValue)}
+            >
+              ↺
+            </button>
+          )}
+          {editing ? (
+            <input
+              type="number"
+              className="orbit-gen-num"
+              min={min}
+              max={max}
+              step={step}
+              autoFocus
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commitDraft}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitDraft()
+                else if (e.key === 'Escape') setEditing(false)
+              }}
+            />
+          ) : (
+            <button
+              type="button"
+              className="orbit-gen-val"
+              title="Click to type an exact value"
+              onClick={() => {
+                setDraft(String(safeVal))
+                setEditing(true)
+              }}
+            >
+              {display}
+            </button>
+          )}
+        </div>
+      </div>
+      <input
+        type="range"
+        className="orbit-gen-range"
+        min={min}
+        max={max}
+        step={step}
+        value={safeVal}
+        style={{ '--pct': `${pct}%` } as CSSProperties}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+    </div>
+  )
+}
+
 export function OrbitChatView({
   sessionId,
   personas,
@@ -176,6 +353,8 @@ export function OrbitChatView({
   const [showSettings, setShowSettings] = useState(false)
   const [drawerTab, setDrawerTab] = useState<'settings' | 'memory' | 'customize'>('settings')
   const [showPresetMenu, setShowPresetMenu] = useState(false)
+  const [showAdvSampling, setShowAdvSampling] = useState(false)
+  const [showProxyModal, setShowProxyModal] = useState(false)
   const [forbiddenInput, setForbiddenInput] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null)
@@ -266,6 +445,15 @@ export function OrbitChatView({
     })
     return off
   }, [sessionId])
+
+  useEffect(() => {
+    const offProxy = desk.on('proxy:updated', () => {
+      void (desk.call('orbit:models') as Promise<GatewayModel[]>)
+        .then((list) => setModels(Array.isArray(list) ? list : []))
+        .catch(() => {})
+    })
+    return offProxy
+  }, [])
 
   useEffect(() => {
     if (session?.settings.enableAutoscroll !== false) {
@@ -588,9 +776,14 @@ export function OrbitChatView({
     say('Chat log exported')
   }
 
-  const { agentModelsMap, familyEntries } = useMemo(() => {
+  const { agentModelsMap, familyEntries, customProxyModels } = useMemo(() => {
     const byAgent = new Map<string, { ownedBy: string; ids: string[] }>()
+    const proxies: GatewayModel[] = []
     for (const m of models) {
+      if (m.owned_by === 'proxy' || m.id.startsWith('custom/')) {
+        proxies.push(m)
+        continue
+      }
       const agentId = ownedByToAgentId(m.owned_by)
       let bucket = byAgent.get(agentId)
       if (!bucket) {
@@ -609,7 +802,7 @@ export function OrbitChatView({
     }
     const idMap = new Map<string, string[]>()
     for (const [agentId, bucket] of byAgent) idMap.set(agentId, bucket.ids)
-    return { agentModelsMap: idMap, familyEntries: entries }
+    return { agentModelsMap: idMap, familyEntries: entries, customProxyModels: proxies }
   }, [models])
 
   if (loading && !session) {
@@ -642,6 +835,12 @@ export function OrbitChatView({
 
   const activeRawModel = settings.model || models[0]?.id || ''
   const activeGatewayEntry = models.find((m) => m.id === activeRawModel) ?? models[0]
+  const isCustomProxyActive = Boolean(
+    activeRawModel.startsWith('custom/') || activeGatewayEntry?.owned_by === 'proxy',
+  )
+  const activeProxyEntry = isCustomProxyActive
+    ? customProxyModels.find((m) => m.id === activeRawModel) ?? null
+    : null
   const activeAgentId = activeGatewayEntry
     ? ownedByToAgentId(activeGatewayEntry.owned_by)
     : ownedByToAgentId(activeRawModel.startsWith('gpt-') ? 'codex' : '')
@@ -650,16 +849,27 @@ export function OrbitChatView({
   const activeAgentInfo =
     agents.find((a) => a.id === activeAgentId) ??
     ({ id: activeAgentId, short: ownedByLabel(activeGatewayEntry?.owned_by ?? '', activeAgentId), mark: brandMarkForProvider(activeAgentId, activeGatewayEntry?.owned_by) } as AgentInfo)
-  const activeBrandMark = activeAgentInfo.mark || brandMarkForProvider(activeAgentId, activeGatewayEntry?.owned_by)
-  const activeDisplayName =
-    thinkingState.family?.title ||
-    (activeRawModel ? baseModelName(activeRawModel) : 'Select Model')
+  const activeBrandMark = isCustomProxyActive
+    ? brandMarkForProvider('custom-proxy', activeProxyEntry?.model || activeProxyEntry?.name || 'proxy')
+    : (activeAgentInfo.mark || brandMarkForProvider(activeAgentId, activeGatewayEntry?.owned_by))
+  const activeDisplayName = isCustomProxyActive
+    ? (activeProxyEntry?.name || activeProxyEntry?.model || 'Custom Proxy')
+    : (thinkingState.family?.title || (activeRawModel ? baseModelName(activeRawModel) : 'Select Model'))
   const selectedBaseId = activeRawModel ? extractEffortKey(activeRawModel).baseId.toLowerCase() : ''
-  const adjustableThinking = Boolean(thinkingState.family && thinkingState.family.options.length > 1 && thinkingState.activeIndex >= 0)
+  const adjustableThinking = !isCustomProxyActive && Boolean(thinkingState.family && thinkingState.family.options.length > 1 && thinkingState.activeIndex >= 0)
   const activeThinkOpt = adjustableThinking && thinkingState.family
     ? thinkingState.family.options[thinkingState.activeIndex]
     : null
 
+  const filteredProxies = customProxyModels.filter((p) => {
+    const q = modelSearch.trim().toLowerCase()
+    if (!q) return true
+    return (
+      (p.name || '').toLowerCase().includes(q) ||
+      (p.model || '').toLowerCase().includes(q) ||
+      'proxy'.includes(q)
+    )
+  })
   const filteredFamilies = familyEntries.filter((e) => {
     const q = modelSearch.trim().toLowerCase()
     if (!q) return true
@@ -774,21 +984,193 @@ export function OrbitChatView({
             </label>
           </div>
 
-          <div className="orbit-drawer-section">
+          <div className="orbit-drawer-section orbit-gen-section">
             <div className="orbit-surface-head">
-              <h3>Context</h3>
-              <button type="button" className="ghostbtn mono" onClick={() => void updateSettings({ contextSize: DEFAULT_ORBIT_CHAT_SETTINGS.contextSize })}>
-                Reset
-              </button>
-            </div>
-            <div className="orbit-slider-row">
-              <div className="row" style={{ justifyContent: 'space-between' }}>
-                <span>Context Window</span><code>{settings.contextSize.toLocaleString()}</code>
+              <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                <h3>Generation</h3>
+                {isCustomProxyActive && (
+                  <span className="orbit-gen-live-tag" title="Sampling sliders are sent directly to your active custom proxy">
+                    LIVE
+                  </span>
+                )}
               </div>
-              <input type="range" min="4096" max="128000" step="2048" value={settings.contextSize} onChange={(e) => void updateSettings({ contextSize: Number(e.target.value) }, { debounce: true })} />
+              <div className="row" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className="ghostbtn mono"
+                  title="Use these values for every new RP chat"
+                  onClick={() => {
+                    try {
+                      const clean = sanitizeOrbitGenerationPatch(settings)
+                      localStorage.setItem(ORBIT_SAMPLING_DEFAULTS_KEY, JSON.stringify(clean))
+                      say('Saved as default for new chats')
+                    } catch {
+                      say('Could not save defaults')
+                    }
+                  }}
+                >
+                  Set default
+                </button>
+                <button
+                  type="button"
+                  className="ghostbtn mono"
+                  onClick={() =>
+                    void updateSettings({
+                      contextSize: DEFAULT_ORBIT_CHAT_SETTINGS.contextSize,
+                      maxTokens: DEFAULT_ORBIT_CHAT_SETTINGS.maxTokens,
+                      temperature: DEFAULT_ORBIT_CHAT_SETTINGS.temperature,
+                      topP: DEFAULT_ORBIT_CHAT_SETTINGS.topP,
+                      topK: DEFAULT_ORBIT_CHAT_SETTINGS.topK,
+                      minP: DEFAULT_ORBIT_CHAT_SETTINGS.minP,
+                      repPenalty: DEFAULT_ORBIT_CHAT_SETTINGS.repPenalty,
+                      freqPenalty: DEFAULT_ORBIT_CHAT_SETTINGS.freqPenalty,
+                      presPenalty: DEFAULT_ORBIT_CHAT_SETTINGS.presPenalty,
+                    })
+                  }
+                >
+                  Reset
+                </button>
+              </div>
             </div>
+
+            <div className="orbit-gen-list">
+              <StudioSlider
+                label="Context Window"
+                value={settings.contextSize}
+                min={4096}
+                max={128000}
+                step={2048}
+                defaultValue={DEFAULT_ORBIT_CHAT_SETTINGS.contextSize}
+                format={(v) => v.toLocaleString()}
+                onChange={(v) => void updateSettings({ contextSize: v }, { debounce: true })}
+              />
+              <StudioSlider
+                label="Max Output"
+                value={settings.maxTokens}
+                min={0}
+                max={8192}
+                step={64}
+                defaultValue={DEFAULT_ORBIT_CHAT_SETTINGS.maxTokens}
+                format={(v) => (v === 0 ? 'Auto' : v.toLocaleString())}
+                onChange={(v) => void updateSettings({ maxTokens: v }, { debounce: true })}
+              />
+              <StudioSlider
+                label="Temperature"
+                value={settings.temperature}
+                min={0}
+                max={2}
+                step={0.05}
+                defaultValue={DEFAULT_ORBIT_CHAT_SETTINGS.temperature}
+                onChange={(v) => void updateSettings({ temperature: v }, { debounce: true })}
+              />
+              <StudioSlider
+                label="Top P"
+                value={settings.topP}
+                min={0}
+                max={1}
+                step={0.01}
+                defaultValue={DEFAULT_ORBIT_CHAT_SETTINGS.topP}
+                format={(v) => (v === 0 ? 'Auto' : v.toFixed(2))}
+                onChange={(v) => void updateSettings({ topP: v }, { debounce: true })}
+              />
+            </div>
+
+            {(() => {
+              const advCount = [
+                settings.topK !== 0,
+                settings.minP !== 0,
+                settings.repPenalty !== 0,
+                settings.freqPenalty !== 0,
+                settings.presPenalty !== 0,
+              ].filter(Boolean).length
+              return (
+                <>
+                  <button
+                    type="button"
+                    className={`orbit-gen-adv-toggle${showAdvSampling ? ' open' : ''}`}
+                    aria-expanded={showAdvSampling}
+                    onClick={() => setShowAdvSampling((v) => !v)}
+                  >
+                    <span>Advanced sampling</span>
+                    <span className="orbit-gen-adv-meta">
+                      {advCount > 0 ? `${advCount} set` : ''}
+                      <span className="orbit-gen-adv-chev" aria-hidden="true">▾</span>
+                    </span>
+                  </button>
+                  {showAdvSampling && (
+                    <div className="orbit-gen-list orbit-gen-adv-list">
+                      <StudioSlider
+                        label="Top K"
+                        value={settings.topK}
+                        min={0}
+                        max={200}
+                        step={1}
+                        defaultValue={DEFAULT_ORBIT_CHAT_SETTINGS.topK}
+                        format={(v) => (v === 0 ? 'Off' : String(v))}
+                        onChange={(v) => void updateSettings({ topK: v }, { debounce: true })}
+                      />
+                      <StudioSlider
+                        label="Min P"
+                        value={settings.minP}
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        defaultValue={DEFAULT_ORBIT_CHAT_SETTINGS.minP}
+                        format={(v) => (v === 0 ? 'Off' : v.toFixed(2))}
+                        onChange={(v) => void updateSettings({ minP: v }, { debounce: true })}
+                      />
+                      <StudioSlider
+                        label="Repetition Penalty"
+                        value={settings.repPenalty}
+                        min={0}
+                        max={2}
+                        step={0.05}
+                        defaultValue={DEFAULT_ORBIT_CHAT_SETTINGS.repPenalty}
+                        format={(v) => (v === 0 ? 'Off' : v.toFixed(2))}
+                        onChange={(v) => void updateSettings({ repPenalty: v }, { debounce: true })}
+                      />
+                      <StudioSlider
+                        label="Frequency Penalty"
+                        value={settings.freqPenalty}
+                        min={-2}
+                        max={2}
+                        step={0.05}
+                        defaultValue={DEFAULT_ORBIT_CHAT_SETTINGS.freqPenalty}
+                        format={(v) => (v === 0 ? 'Off' : v.toFixed(2))}
+                        onChange={(v) => void updateSettings({ freqPenalty: v }, { debounce: true })}
+                      />
+                      <StudioSlider
+                        label="Presence Penalty"
+                        value={settings.presPenalty}
+                        min={-2}
+                        max={2}
+                        step={0.05}
+                        defaultValue={DEFAULT_ORBIT_CHAT_SETTINGS.presPenalty}
+                        format={(v) => (v === 0 ? 'Off' : v.toFixed(2))}
+                        onChange={(v) => void updateSettings({ presPenalty: v }, { debounce: true })}
+                      />
+                    </div>
+                  )}
+                </>
+              )
+            })()}
+
             <p className="orbit-studio-note">
-              Temperature and max output length are managed by Kimi and Codex web sessions.
+              {isCustomProxyActive ? (
+                <>
+                  All sliders apply to <b>{activeProxyEntry?.name || 'your custom proxy'}</b>.{' '}
+                  <button type="button" className="orbit-studio-link" onClick={() => setShowProxyModal(true)}>
+                    Manage proxies
+                  </button>
+                </>
+              ) : (
+                <>
+                  Context applies live. Kimi &amp; Codex web ignore raw sampling.{' '}
+                  <button type="button" className="orbit-studio-link" onClick={() => setShowProxyModal(true)}>
+                    Use a proxy
+                  </button>
+                </>
+              )}
             </p>
           </div>
         </>
@@ -1054,10 +1436,7 @@ export function OrbitChatView({
                   {isInlineStreaming ? (
                     <>
                       {liveMsg.reasoning && (
-                        <details open className="orbit-reasoning">
-                          <summary>Thinking live…</summary>
-                          <pre>{liveMsg.reasoning}</pre>
-                        </details>
+                        <OrbitReasoningBlock text={liveMsg.reasoning} live />
                       )}
                       {liveMsg.content ? (
                         <OrbitRpProse
@@ -1075,10 +1454,7 @@ export function OrbitChatView({
                   ) : (
                     <>
                       {m.reasoning && (
-                        <details className="orbit-reasoning">
-                          <summary>Thinking trace ({m.reasoning.length} chars)</summary>
-                          <pre>{m.reasoning}</pre>
-                        </details>
+                        <OrbitReasoningBlock text={m.reasoning} />
                       )}
 
                       {editingMsgId === m.id ? (
@@ -1218,10 +1594,7 @@ export function OrbitChatView({
                   <code>· Generating…</code>
                 </div>
                 {liveMsg.reasoning && (
-                  <details open className="orbit-reasoning">
-                    <summary>Thinking live…</summary>
-                    <pre>{liveMsg.reasoning}</pre>
-                  </details>
+                  <OrbitReasoningBlock text={liveMsg.reasoning} live />
                 )}
                 {liveMsg.content ? (
                   <OrbitRpProse
@@ -1271,21 +1644,47 @@ export function OrbitChatView({
             >
               {(close) => (
                 <div className="modelset">
-                  {familyEntries.length > 10 && (
+                  {(familyEntries.length + customProxyModels.length) > 8 && (
                     <input
                       className="modelfind"
-                      placeholder={`Find among ${familyEntries.length}`}
+                      placeholder={`Find among ${familyEntries.length + customProxyModels.length}`}
                       value={modelSearch}
                       onChange={(e) => setModelSearch(e.target.value)}
                       autoFocus
                     />
                   )}
                   <div className="modellist">
-                    {filteredFamilies.length === 0 ? (
+                    {filteredProxies.length > 0 && (
+                      <>
+                        {filteredProxies.map((p) => {
+                          const on = activeRawModel === p.id
+                          return (
+                            <button
+                              key={p.id}
+                              role="menuitemradio"
+                              aria-checked={on}
+                              className={`item modelrow${on ? ' on' : ''}`}
+                              onClick={() => {
+                                void updateSettings({ model: p.id })
+                                setModelSearch('')
+                                close()
+                              }}
+                            >
+                              <Mark seed={brandMarkForProvider('custom-proxy', p.model || p.name || 'proxy')} size={13} />
+                              <span className="grow">{p.name || p.model}</span>
+                              <code>Proxy</code>
+                            </button>
+                          )
+                        })}
+                        {filteredFamilies.length > 0 && <div className="orbit-model-sep" />}
+                      </>
+                    )}
+                    {filteredFamilies.length === 0 && filteredProxies.length === 0 ? (
                       <div className="menunote">No matching connected models.</div>
                     ) : (
                       filteredFamilies.slice(0, 80).map((entry) => {
                         const on =
+                          !isCustomProxyActive &&
                           entry.agentId === activeAgentId &&
                           entry.family.baseId.toLowerCase() === selectedBaseId
                         const rowMark =
@@ -1315,6 +1714,19 @@ export function OrbitChatView({
                         )
                       })
                     )}
+                  </div>
+                  <div className="orbit-model-foot">
+                    <button
+                      type="button"
+                      className="item orbit-model-manage-btn"
+                      onClick={() => {
+                        close()
+                        setShowProxyModal(true)
+                      }}
+                    >
+                      <span className="grow">Manage custom proxies…</span>
+                      <code>OpenAI API</code>
+                    </button>
                   </div>
                 </div>
               )}
@@ -1386,6 +1798,15 @@ export function OrbitChatView({
           </div>
         </aside>
       ))}
+
+      {showProxyModal && (
+        <OrbitCustomProxyModal
+          activeModelId={activeRawModel}
+          onClose={() => setShowProxyModal(false)}
+          onUsePreset={(gatewayModelId) => void updateSettings({ model: gatewayModelId })}
+          say={say}
+        />
+      )}
     </div>
   )
 }

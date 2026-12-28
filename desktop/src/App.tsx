@@ -684,17 +684,6 @@ export function App() {
       </aside>
 
       <main className="sheet">
-        {inOrbit && (
-          <button
-            type="button"
-            className="space-edge-btn right"
-            title="Open Creator Hub"
-            aria-label="Open Creator Hub"
-            onClick={() => goCreatorTab('characters')}
-          >
-            <IconForward />
-          </button>
-        )}
         <Guard key={view.name === 'room' ? `room:${view.id}` : view.name === 'creator' ? 'orbit' : view.name}>
           {!['room', 'browser', 'new', 'cookies', 'orbit', 'creator'].includes(view.name) && <div className="sheetdrag" aria-hidden="true" />}
           {view.name === 'room' && <RoomView key={view.id} id={view.id} focus={view.focus} access={access} setAccess={setAccess} open={(id) => go({ name: 'room', id })} say={say} />}

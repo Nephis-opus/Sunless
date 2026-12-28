@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Connector, CookieProvider, StackedAccount, Usage } from '../shared/types'
-import { ORBIT_PROXY_MODELS } from '../shared/orbit'
+import { ORBIT_PROXY_MODELS, sanitizeOrbitGenerationPatch, type OrbitSamplingParams } from '../shared/orbit'
 import { checkKimiAccounts, KIMI_GATEWAY_MODELS, streamKimiStep } from './auth/kimi'
 import { checkCodexPool, decodeCodexPool, mergeCodexPoolUpdate } from './auth/codex'
+import { streamOpenAiStep } from './auth/openai'
 import { streamCodexStep } from './auth/stream'
 import type { VaultCredential } from './cookies'
 
@@ -34,6 +35,32 @@ export type GatewayModelEntry = {
   object: 'model'
   created: number
   owned_by: string
+  name?: string
+  model?: string
+  providerLabel?: string
+}
+
+function parseBodySampling(body: Record<string, unknown>): OrbitSamplingParams {
+  const clean = sanitizeOrbitGenerationPatch({
+    temperature: body.temperature,
+    maxTokens: body.max_tokens,
+    topP: body.top_p,
+    topK: body.top_k,
+    minP: body.min_p,
+    repPenalty: body.repetition_penalty,
+    freqPenalty: body.frequency_penalty,
+    presPenalty: body.presence_penalty,
+  })
+  return {
+    ...(clean.temperature !== undefined ? { temperature: clean.temperature } : {}),
+    ...(clean.maxTokens !== undefined && clean.maxTokens > 0 ? { maxTokens: clean.maxTokens } : {}),
+    ...(clean.topP !== undefined && clean.topP > 0 ? { topP: clean.topP } : {}),
+    ...(clean.topK !== undefined && clean.topK > 0 ? { topK: clean.topK } : {}),
+    ...(clean.minP !== undefined && clean.minP > 0 ? { minP: clean.minP } : {}),
+    ...(clean.repPenalty !== undefined && clean.repPenalty > 0 ? { repPenalty: clean.repPenalty } : {}),
+    ...(clean.freqPenalty !== undefined && clean.freqPenalty !== 0 ? { freqPenalty: clean.freqPenalty } : {}),
+    ...(clean.presPenalty !== undefined && clean.presPenalty !== 0 ? { presPenalty: clean.presPenalty } : {}),
+  }
 }
 
 type ChatTurn = {
@@ -160,7 +187,7 @@ export class OpenAIGateway {
     this.cachedModels = null
   }
 
-  private invalidateCache() {
+  public invalidateCache() {
     this.cachedModels = null
   }
 
@@ -220,9 +247,11 @@ export class OpenAIGateway {
     const keys = this.deps.readKeys()
     const codexRaw = keys['codex-oauth'] ?? ''
     const kimiCreds = this.deps.getCookieCredentials?.('kimi') ?? []
+    const customConns = (this.deps.getConnectors?.() ?? []).filter((c) => c.kind === 'openai' && c.enabled !== false && c.base && c.model)
     const fingerprint = JSON.stringify({
       kimi: kimiCreds.map((a) => `${a.id}:${a.status}`),
       cdx: decodeCodexPool(codexRaw).accounts.map((a) => a.id),
+      custom: customConns.map((c) => `${c.id}:${c.name}:${c.base}:${c.model}`),
     })
     if (!forceRefresh && this.cachedModels && this.cachedModels.fingerprint === fingerprint && Date.now() - this.cachedModels.at < MODELS_CACHE_TTL_MS) {
       return this.cachedModels.list
@@ -230,11 +259,18 @@ export class OpenAIGateway {
     const created = Math.floor(Date.now() / 1000)
     const list: GatewayModelEntry[] = []
     const seen = new Set<string>()
-    const add = (id: string, owner: string) => {
+    const add = (id: string, owner: string, meta?: { name?: string; model?: string; providerLabel?: string }) => {
       const clean = id.trim()
       if (!clean || seen.has(clean)) return
       seen.add(clean)
-      list.push({ id: clean, object: 'model', created, owned_by: owner })
+      list.push({ id: clean, object: 'model', created, owned_by: owner, ...(meta ?? {}) })
+    }
+    for (const c of customConns) {
+      add(`custom/${c.id}`, 'proxy', {
+        name: c.name || c.model || 'Custom Proxy',
+        model: c.model,
+        providerLabel: 'Proxy',
+      })
     }
     const tasks: Promise<void>[] = []
     if (kimiCreds.length > 0) {
@@ -341,6 +377,108 @@ export class OpenAIGateway {
         model: rawModel || 'orbit-proxy',
         choices: [{ index: 0, message: { role: 'assistant', content: replyText }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+      })
+      return
+    }
+
+    if (rawModel.startsWith('custom/')) {
+      const connId = rawModel.slice('custom/'.length).trim()
+      const conn = (this.deps.getConnectors?.() ?? []).find((c) => c.kind === 'openai' && c.id === connId)
+      if (!conn || !conn.base || !conn.model) {
+        throw gatewayError(404, `Custom proxy preset "${connId}" not found or incomplete`, 'model_not_found')
+      }
+      const apiKey = keys[`conn:${conn.id}`] ?? ''
+      const stream = body.stream === true
+      const { system, turns } = parseMessages(body.messages)
+      const sampling = parseBodySampling(body)
+      const id = `chatcmpl-${randomUUID().replace(/-/g, '').slice(0, 24)}`
+      const created = Math.floor(Date.now() / 1000)
+      const ac = new AbortController()
+      req.on('close', () => { if (!res.writableEnded) ac.abort() })
+      const usage: Usage = { input: 0, output: 0, cached: 0, cost: 0 }
+
+      if (stream) {
+        res.writeHead(200, {
+          ...CORS_HEADERS,
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+        })
+        const sendChunk = (delta: Record<string, unknown>, finishReason: string | null = null) => {
+          if (res.writableEnded) return
+          res.write(
+            `data: ${JSON.stringify({
+              id,
+              object: 'chat.completion.chunk',
+              created,
+              model: conn.model,
+              choices: [{ index: 0, delta, finish_reason: finishReason }],
+            })}\n\n`,
+          )
+        }
+        sendChunk({ role: 'assistant' })
+        try {
+          await streamOpenAiStep({
+            baseUrl: conn.base,
+            apiKey,
+            model: conn.model,
+            system,
+            turns,
+            sampling,
+            signal: ac.signal,
+            pushRaw: (d) => { if (d) sendChunk({ content: d }) },
+            pushReasoning: (d) => { if (d) sendChunk({ reasoning_content: d }) },
+            usage,
+          })
+          sendChunk({}, 'stop')
+          res.write('data: [DONE]\n\n')
+        } catch (err) {
+          if (!res.writableEnded) {
+            const msg = err instanceof Error ? err.message : String(err)
+            res.write(`data: ${JSON.stringify({ error: { message: msg, type: 'upstream_error' } })}\n\n`)
+            res.write('data: [DONE]\n\n')
+          }
+        } finally {
+          if (!res.writableEnded) res.end()
+        }
+        return
+      }
+
+      let content = ''
+      let reasoning = ''
+      await streamOpenAiStep({
+        baseUrl: conn.base,
+        apiKey,
+        model: conn.model,
+        system,
+        turns,
+        sampling,
+        signal: ac.signal,
+        pushRaw: (d) => { content += d },
+        pushReasoning: (d) => { reasoning += d },
+        usage,
+      })
+      sendJson(res, 200, {
+        id,
+        object: 'chat.completion',
+        created,
+        model: conn.model,
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content,
+              ...(reasoning ? { reasoning_content: reasoning } : {}),
+            },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: {
+          prompt_tokens: usage.input,
+          completion_tokens: usage.output,
+          total_tokens: usage.input + usage.output,
+        },
       })
       return
     }
@@ -557,6 +695,7 @@ export class OpenAIGateway {
     model: string
     system: string
     turns: ChatTurn[]
+    sampling?: OrbitSamplingParams
     signal: AbortSignal
     onDelta: (delta: string, kind?: 'content' | 'reasoning') => void
   }): Promise<{ usage: Usage; model: string }> {
@@ -566,6 +705,28 @@ export class OpenAIGateway {
     const accounts = this.deps.getCookieCredentials?.('kimi') ?? []
     const rawModel = String(opts.model || '').trim()
     const usage: Usage = { input: 0, output: 0, cached: 0, cost: 0 }
+
+    if (rawModel.startsWith('custom/')) {
+      const connId = rawModel.slice('custom/'.length).trim()
+      const conn = (this.deps.getConnectors?.() ?? []).find((c) => c.kind === 'openai' && c.id === connId)
+      if (!conn || !conn.base || !conn.model) {
+        throw gatewayError(404, `Custom proxy preset "${connId}" not found. Open Proxies to add or pick one.`, 'model_not_found')
+      }
+      const apiKey = keys[`conn:${conn.id}`] ?? ''
+      await streamOpenAiStep({
+        baseUrl: conn.base,
+        apiKey,
+        model: conn.model,
+        system: opts.system,
+        turns: opts.turns,
+        sampling: opts.sampling,
+        signal: opts.signal,
+        pushRaw: (d) => { if (d) opts.onDelta(d, 'content') },
+        pushReasoning: (d) => { if (d) opts.onDelta(d, 'reasoning') },
+        usage,
+      })
+      return { usage, model: conn.model }
+    }
 
     const isCodexModel =
       rawModel.startsWith('codex/') ||

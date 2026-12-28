@@ -1005,11 +1005,6 @@ html[data-platform=win32] .ntoasts,html[data-platform=win32] .nbanner{top:60px}
 .sb-nav-top{display:flex;flex-direction:column;gap:1px;padding-bottom:6px;margin-bottom:4px;border-bottom:1px solid var(--line)}
 .sb-nav-bottom{display:none}
 /* Subtle edge arrow switching between Orbit and Creator Hub (even before sign-in). */
-.space-edge-btn{position:absolute;top:50%;transform:translateY(-50%);z-index:40;width:20px;height:52px;display:grid;place-items:center;background:var(--sheet);border:1px solid var(--line);color:var(--faint);cursor:pointer;transition:color 140ms var(--out),border-color 140ms var(--out),background-color 140ms var(--out)}
-.space-edge-btn.right{right:0;border-right:0;border-radius:7px 0 0 7px}
-.space-edge-btn.left{left:0;border-left:0;border-radius:0 7px 7px 0}
-.space-edge-btn svg{width:13px;height:13px}
-@media (hover:hover){.space-edge-btn:hover{color:var(--ink);border-color:var(--line2);background:var(--well)}}
 /* Made by, at the foot of Settings. */
 .maker{display:flex;align-items:center;gap:10px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line);font-size:12.5px}
 .makerby{color:var(--faint)}
