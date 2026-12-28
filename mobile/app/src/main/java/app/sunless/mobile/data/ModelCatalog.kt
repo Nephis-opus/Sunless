@@ -171,116 +171,7 @@ object ModelCatalog {
                 ),
             )
         }
-
-        // Moonshot Kimi
-        add(
-            CatalogModelSpec(
-                id = "kimi-k3.1-pro",
-                name = "Kimi K3.1 Pro Flagship",
-                provider = "kimi",
-                context = "1M tokens",
-                capabilities = listOf("chat", "reasoning", "web", "streaming"),
-                description = "Flagship 2.8T MoE frontier model with native 1M context and agentic reasoning.",
-                agentId = "kimi-oauth",
-                mark = "kimi",
-            ),
-        )
-        add(
-            CatalogModelSpec(
-                id = "kimi-k3.1-pro-thinking",
-                name = "Kimi K3.1 Pro Thinking",
-                provider = "kimi",
-                context = "1M tokens",
-                capabilities = listOf("chat", "reasoning", "web", "streaming"),
-                description = "Autonomous chain-of-thought problem solving with deep thinking trace.",
-                agentId = "kimi-oauth",
-                mark = "kimi",
-            ),
-        )
-        add(
-            CatalogModelSpec(
-                id = "kimi-k3.1-pro-search",
-                name = "Kimi K3.1 Pro Search",
-                provider = "kimi",
-                context = "1M tokens",
-                capabilities = listOf("chat", "web", "search", "streaming"),
-                description = "Live web retrieval with source citation and verification on 1M context.",
-                agentId = "kimi-oauth",
-                mark = "kimi",
-            ),
-        )
-        add(
-            CatalogModelSpec(
-                id = "kimi-k3.1-pro-thinking-search",
-                name = "Kimi K3.1 Pro Thinking Search",
-                provider = "kimi",
-                context = "1M tokens",
-                capabilities = listOf("chat", "reasoning", "web", "search", "streaming"),
-                description = "Dual-mode deep reasoning combined with live web search and grounding.",
-                agentId = "kimi-oauth",
-                mark = "kimi",
-            ),
-        )
-        add(
-            CatalogModelSpec(
-                id = "kimi-k3.1-pro-highspeed",
-                name = "Kimi K3.1 Pro Highspeed",
-                provider = "kimi",
-                context = "1M tokens",
-                capabilities = listOf("chat", "reasoning", "streaming", "fast"),
-                description = "High-throughput, lower-latency K3.1 variant optimized for fast iterative coding.",
-                agentId = "kimi-oauth",
-                mark = "kimi",
-            ),
-        )
-        add(
-            CatalogModelSpec(
-                id = "kimi-k3",
-                name = "Kimi K3 Flagship",
-                provider = "kimi",
-                context = "200K tokens",
-                capabilities = listOf("chat", "web", "streaming"),
-                description = "Long-context leader with web retrieval and advanced instruction following.",
-                agentId = "kimi-oauth",
-                mark = "kimi",
-            ),
-        )
-        add(
-            CatalogModelSpec(
-                id = "kimi-k3-thinking",
-                name = "Kimi K3 Thinking",
-                provider = "kimi",
-                context = "200K tokens",
-                capabilities = listOf("chat", "reasoning", "web", "streaming"),
-                description = "Extended autonomous reasoning and mathematical problem solving.",
-                agentId = "kimi-oauth",
-                mark = "kimi",
-            ),
-        )
-        add(
-            CatalogModelSpec(
-                id = "kimi-k3-search",
-                name = "Kimi K3 Search",
-                provider = "kimi",
-                context = "200K tokens",
-                capabilities = listOf("chat", "web", "search"),
-                description = "Live web grounding with source citation and verification.",
-                agentId = "kimi-oauth",
-                mark = "kimi",
-            ),
-        )
-        add(
-            CatalogModelSpec(
-                id = "kimi-k3-thinking-search",
-                name = "Kimi K3 Thinking Search",
-                provider = "kimi",
-                context = "200K tokens",
-                capabilities = listOf("chat", "reasoning", "web", "search"),
-                description = "Deep reasoning combined with live web retrieval.",
-                agentId = "kimi-oauth",
-                mark = "kimi",
-            ),
-        )
+        // Kimi models are fetched live from kimi.ai ConfigService/GetAvailableModels (no hardcoded static Kimi entries).
     }
 
     val ANTIGRAVITY_CATALOG_MODELS: List<String> =
@@ -302,10 +193,12 @@ object ModelCatalog {
         VariantPattern(Regex("-ultra$", RegexOption.IGNORE_CASE), "Ultra", -2),
         VariantPattern(Regex("-max$", RegexOption.IGNORE_CASE), "Max", -1),
         VariantPattern(Regex("-(?:xhigh|extra-high)$", RegexOption.IGNORE_CASE), "X-High", 0),
-        VariantPattern(Regex("-(?:minimal|extra-low)$", RegexOption.IGNORE_CASE), "Minimal", 4),
+        VariantPattern(Regex("-extra-low$", RegexOption.IGNORE_CASE), "Extra-Low", 4),
+        VariantPattern(Regex("-minimal$", RegexOption.IGNORE_CASE), "Minimal", 5),
         VariantPattern(Regex("-high$", RegexOption.IGNORE_CASE), "High", 1),
         VariantPattern(Regex("-medium$", RegexOption.IGNORE_CASE), "Medium", 2),
         VariantPattern(Regex("-low$", RegexOption.IGNORE_CASE), "Low", 3),
+        VariantPattern(Regex("-none$", RegexOption.IGNORE_CASE), "None", 6),
     )
 
     data class VariantInfo(
@@ -335,10 +228,10 @@ object ModelCatalog {
     fun getCleanModelTitle(name: String, baseId: String): String {
         var clean = name.ifBlank { baseId }.trim()
         clean = clean.replace(
-            Regex("\\s*\\((?:Ultra|Max|High|Medium|Low|Extra-Low|XHigh|X-High|Thinking|Search|Default|Highspeed)\\)", RegexOption.IGNORE_CASE),
+            Regex("\\s*\\((?:Ultra|Max|High|Medium|Low|Extra-Low|Minimal|None|XHigh|X-High|Thinking|Search|Default|Highspeed)\\)", RegexOption.IGNORE_CASE),
             "",
         )
-        clean = clean.replace(Regex("\\b(?:Ultra|Max|High|Medium|Low|Minimal|Extra-Low|XHigh|X-High)\\b"), "")
+        clean = clean.replace(Regex("\\b(?:Ultra|Max|High|Medium|Low|Minimal|None|Extra-Low|XHigh|X-High|Xhigh)\\b"), "")
         clean = clean.replace(Regex("\\s+(?:Thinking\\s+Search|Thinking|Search|Highspeed|Flagship)$", RegexOption.IGNORE_CASE), "")
         clean = clean.replace(Regex("\\s*\\(AGY\\)\\s*$", RegexOption.IGNORE_CASE), "")
         clean = clean.replace(Regex("\\s{2,}"), " ")
@@ -689,10 +582,17 @@ object ModelCatalog {
         readyAgentIds: Set<String>,
         agyPool: AntigravityPool = AntigravityPool(),
         codexPool: CodexPool = CodexPool(),
+        kimiLiveSpecs: List<CatalogModelSpec> = emptyList(),
     ): List<CatalogModelSpec> {
         val liveModels = buildLiveCatalogModels(agents, agentModels, readyAgentIds, agyPool, codexPool)
 
         val map = linkedMapOf<String, CatalogModelSpec>()
+        // 1. Live Kimi specs fetched from kimi.ai ConfigService/GetAvailableModels
+        for (item in kimiLiveSpecs) {
+            if (item.provider != "kimi") continue
+            map["kimi::${item.id.lowercase()}"] = item
+        }
+        // 2. Static Codex catalog specs
         for (item in MODEL_CATALOG) {
             if (item.provider != "kimi" && item.provider != "codex") continue
             map["${item.provider}::${item.id.lowercase()}"] = item
@@ -700,6 +600,7 @@ object ModelCatalog {
         val staticById = MODEL_CATALOG.associateBy { it.id.lowercase() }
         for (item in liveModels) {
             if (item.provider != "kimi" && item.provider != "codex") continue
+            if (item.provider == "kimi" && kimiLiveSpecs.isNotEmpty()) continue
             if (item.provider == "codex" && resolveCodexModel(item.id).effort == null) {
                 val barePrefix = "codex::${item.id.lowercase()}-"
                 if (map.keys.any { it.startsWith(barePrefix) }) continue
@@ -726,6 +627,8 @@ object ModelCatalog {
         readyAgentIds: Set<String>,
         agyPool: AntigravityPool = AntigravityPool(),
         codexPool: CodexPool = CodexPool(),
+        kimiLiveSpecs: List<CatalogModelSpec> = emptyList(),
+        kimiSubtitle: String? = null,
     ): List<ModelSection> {
         val merged = buildMergedCatalog(
             agents = agents,
@@ -733,19 +636,24 @@ object ModelCatalog {
             readyAgentIds = readyAgentIds,
             agyPool = agyPool,
             codexPool = codexPool,
+            kimiLiveSpecs = kimiLiveSpecs,
         )
         val allGroups = groupModelsList(merged)
         val activeCodex = activeCodexAccount(codexPool)
         val codexAccountName = activeCodex?.bundle?.email?.trim()?.ifBlank { activeCodex.id }
             ?.takeIf { it.isNotBlank() && ("codex-oauth" in readyAgentIds) }
+        val codexSubtitle = if (codexAccountName != null) {
+            if (codexPool.accounts.size > 1) "$codexAccountName · ${codexPool.accounts.size} stacked" else codexAccountName
+        } else {
+            null
+        }
 
-        return MODEL_PROVIDERS.mapNotNull { meta ->
+        return MODEL_PROVIDERS.map { meta ->
             val groups = allGroups.filter { it.provider == meta.id }
-            if (groups.isEmpty()) return@mapNotNull null
-            val subtitle = if (meta.id == "codex" && codexAccountName != null) {
-                codexAccountName
-            } else {
-                meta.subtitle
+            val subtitle = when (meta.id) {
+                "kimi" -> kimiSubtitle?.takeIf { it.isNotBlank() } ?: meta.subtitle
+                "codex" -> codexSubtitle ?: meta.subtitle
+                else -> meta.subtitle
             }
             ModelSection(
                 meta = meta.copy(subtitle = subtitle),
@@ -761,6 +669,7 @@ object ModelCatalog {
         readyAgentIds: Set<String> = emptySet(),
         agyPool: AntigravityPool = AntigravityPool(),
         codexPool: CodexPool = CodexPool(),
+        kimiLiveSpecs: List<CatalogModelSpec> = emptyList(),
     ): List<CatalogModelSpec> {
         val customAsAgents = settings.connectors.map { c ->
             AgentConfig(
@@ -784,6 +693,7 @@ object ModelCatalog {
             readyAgentIds = readyAgentIds,
             agyPool = agyPool,
             codexPool = codexPool,
+            kimiLiveSpecs = kimiLiveSpecs,
         )
     }
 

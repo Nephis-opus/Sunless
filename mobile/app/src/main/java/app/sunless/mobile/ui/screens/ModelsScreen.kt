@@ -45,6 +45,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.sunless.mobile.data.AgentConfig
 import app.sunless.mobile.data.ModelCatalog
 import app.sunless.mobile.data.ModelGroup
+import app.sunless.mobile.data.Store
 import app.sunless.mobile.ui.components.BrandMark
 import app.sunless.mobile.ui.components.H
 import app.sunless.mobile.ui.components.LocalHaptics
@@ -66,6 +67,8 @@ fun ModelsScreen() {
     val agentModels by vm.agentModels.collectAsStateWithLifecycle()
     val agyPool by vm.agyPool.collectAsStateWithLifecycle()
     val codexPool by vm.codexPool.collectAsStateWithLifecycle()
+    val kimiLiveModels by vm.kimiLiveModels.collectAsStateWithLifecycle()
+    val kimiLiveError by vm.kimiLiveError.collectAsStateWithLifecycle()
     val loadingLive by vm.loadingLiveModels.collectAsStateWithLifecycle()
     val vaultVer by vm.vaultVersion.collectAsStateWithLifecycle()
     val cookieVer by vm.cookieVersion.collectAsStateWithLifecycle()
@@ -87,7 +90,17 @@ fun ModelsScreen() {
     val agentById = remember(agents) { agents.associateBy { it.id } }
     val readyIds = remember(settings, vaultVer, cookieVer, ledger, agyPool, codexPool) { vm.readyAgentIds() }
 
-    val visibleSections = remember(settings, agents, agentModels, readyIds, agyPool, codexPool) {
+    val kimiSubtitle = remember(cookieVer) {
+        val list = Store.cookies.list("kimi")
+        val first = list.firstOrNull()
+        when {
+            first == null -> null
+            list.size > 1 -> "${first.name} · ${list.size} stacked"
+            else -> first.name
+        }
+    }
+
+    val visibleSections = remember(settings, agents, agentModels, readyIds, agyPool, codexPool, kimiLiveModels, kimiSubtitle) {
         ModelCatalog.buildVisibleSections(
             settings = settings,
             agents = agents,
@@ -95,6 +108,8 @@ fun ModelsScreen() {
             readyAgentIds = readyIds,
             agyPool = agyPool,
             codexPool = codexPool,
+            kimiLiveSpecs = kimiLiveModels,
+            kimiSubtitle = kimiSubtitle,
         )
     }
 
@@ -206,8 +221,70 @@ fun ModelsScreen() {
                         )
                     }
 
-                    // Cards grid (.modelcards)
-                    if (twoColumns) {
+                    // Cards grid (.modelcards) or loading / empty state matching desktop Models.tsx
+                    if (section.groups.isEmpty()) {
+                        val emptyShape = RoundedCornerShape(if (neyra) 2.dp else 12.dp)
+                        if (section.meta.id == "kimi" && loadingLive) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(emptyShape)
+                                    .background(sheet)
+                                    .border(1.dp, line, emptyShape)
+                                    .padding(22.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = ink,
+                                )
+                            }
+                        } else {
+                            val errText = if (section.meta.id == "kimi") kimiLiveError else null
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(emptyShape)
+                                    .background(sheet)
+                                    .border(1.dp, line, emptyShape)
+                                    .padding(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Text(
+                                    text = errText ?: if (section.meta.id == "kimi") {
+                                        "No live Kimi models found yet. Sign in to Kimi in Cookies or tap Refresh."
+                                    } else {
+                                        "Sign in to ChatGPT / Codex in Cookies to load your live models."
+                                    },
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = dim,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                val btnShape = RoundedCornerShape(if (neyra) 2.dp else 7.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(btnShape)
+                                        .background(well)
+                                        .border(1.dp, line, btnShape)
+                                        .springClick(haptic = H.LIGHT, shape = btnShape) {
+                                            if (errText != null) vm.refreshModelsCatalog(silent = false)
+                                            else vm.setTab("cookies")
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = if (errText != null) "Retry" else "Cookies",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = ink,
+                                    )
+                                }
+                            }
+                        }
+                    } else if (twoColumns) {
                         section.groups.chunked(2).forEach { pair ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

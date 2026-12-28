@@ -215,12 +215,18 @@ object LocalGatewayServer {
                             if (c.kind == ConnectorKind.OLLAMA || Store.vault.has(c.id)) add(c.id)
                         }
                     }
+                    val kimiLiveSpecs = runBlocking {
+                        runCatching {
+                            KimiEngine.fetchLiveModelSpecs(Store.cookies.credentials("kimi").firstOrNull()?.token)
+                        }.getOrDefault(emptyList())
+                    }
                     val models = ModelCatalog.all(
                         settings = settings,
                         agentModels = emptyMap(),
                         readyAgentIds = readyIds,
                         agyPool = agyPool,
                         codexPool = codexPool,
+                        kimiLiveSpecs = kimiLiveSpecs,
                     )
                     val arr = buildJsonArray {
                         models.forEach { m ->

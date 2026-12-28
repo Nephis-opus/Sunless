@@ -706,7 +706,7 @@ class CookieVault(
 
     fun exportAllBackupJson(): String {
         val grouped = linkedMapOf<String, List<kotlinx.serialization.json.JsonObject>>()
-        listOf("aistudio", "gemini", "kimi").forEach { prov ->
+        listOf("kimi").forEach { prov ->
             val items = credentials(prov).map { cred ->
                 kotlinx.serialization.json.buildJsonObject {
                     put("identifier", kotlinx.serialization.json.JsonPrimitive(cred.record.identifier))
@@ -720,7 +720,7 @@ class CookieVault(
         }
         val payload = kotlinx.serialization.json.buildJsonObject {
             put("version", kotlinx.serialization.json.JsonPrimitive(1))
-            put("format", kotlinx.serialization.json.JsonPrimitive("singularity_credentials"))
+            put("format", kotlinx.serialization.json.JsonPrimitive("sunless_credentials"))
             put("exported_at", kotlinx.serialization.json.JsonPrimitive(System.currentTimeMillis() / 1000L))
             put("total_accounts", kotlinx.serialization.json.JsonPrimitive(grouped.values.sumOf { it.size }))
             put(

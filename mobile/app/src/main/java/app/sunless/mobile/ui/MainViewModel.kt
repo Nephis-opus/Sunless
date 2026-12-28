@@ -128,10 +128,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _loadingLiveModels = MutableStateFlow(false)
     val loadingLiveModels: StateFlow<Boolean> = _loadingLiveModels.asStateFlow()
 
+    private val _kimiLiveModels = MutableStateFlow<List<CatalogModelSpec>>(emptyList())
+    val kimiLiveModels: StateFlow<List<CatalogModelSpec>> = _kimiLiveModels.asStateFlow()
+
+    private val _kimiLiveError = MutableStateFlow<String?>(null)
+    val kimiLiveError: StateFlow<String?> = _kimiLiveError.asStateFlow()
+
     private val _testingOAuthProvider = MutableStateFlow<String?>(null)
     val testingOAuthProvider: StateFlow<String?> = _testingOAuthProvider.asStateFlow()
 
-    private val _browserUrl = MutableStateFlow("https://gemini.google.com/app")
+    private val _browserUrl = MutableStateFlow("https://www.kimi.ai/")
     val browserUrl: StateFlow<String> = _browserUrl.asStateFlow()
 
     val gatewayState: StateFlow<GatewayState> = LocalGatewayServer.state
@@ -164,8 +170,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        if (Store.settings.value.onboarded && _agyPool.value.accounts.isNotEmpty()) {
-            refreshOAuthPool("antigravity", silent = true)
+        if (Store.settings.value.onboarded) {
+            refreshModelsCatalog(silent = true)
         }
     }
 
@@ -619,50 +625,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (_loadingLiveModels.value) return
         viewModelScope.launch {
             _loadingLiveModels.value = true
+            _kimiLiveError.value = null
             try {
                 val ready = readyAgentIds()
-                val aiCreds = Store.cookies.credentials("aistudio")
-                if (aiCreds.isNotEmpty()) {
-                    runCatching {
-                        val aiCheck = app.sunless.mobile.engine.AiStudioEngine.checkAccounts(
-                            creds = aiCreds,
-                            onStatus = { id, status, warn -> Store.cookies.markStatus(id, status, warn) },
-                            onRefreshToken = { id, nextTok -> Store.cookies.rotateToken(id, nextTok) },
-                            onMeta = { id, patch -> Store.cookies.updateMeta(id, patch) },
-                        )
-                        if (aiCheck.models.isNotEmpty()) {
-                            _agentModels.value = _agentModels.value + ("aistudio" to aiCheck.models)
-                        }
-                        _cookieVersion.value += 1L
-                    }
-                }
-                val curAgy = OAuthPools.loadAntigravity(Store.vault)
-                if (curAgy.accounts.isNotEmpty()) {
-                    val agAgent = allAgents().firstOrNull { it.id == "antigravity-oauth" }
-                    if (agAgent != null) {
-                        val activeEntry = ModelCatalog.activeAntigravityAccount(curAgy)
-                        if (activeEntry != null) {
-                            SseClient.testAntigravityConnection(
-                                agAgent,
-                                AntigravityOAuth.encodeBundle(activeEntry.bundle),
-                                activeEntry.planOverride,
-                            ).onSuccess { check ->
-                                val pool = OAuthPools.upsertAntigravity(
-                                    vault = Store.vault,
-                                    bundle = check.updatedBundle,
-                                    check = check,
-                                    setActive = false,
+                // 1. Live Kimi models from kimi.ai ConfigService/GetAvailableModels
+                val firstKimiTok = Store.cookies.credentials("kimi").firstOrNull()?.token
+                runCatching {
+                    app.sunless.mobile.engine.KimiEngine.fetchLiveModelSpecs(firstKimiTok, forceRefresh = !silent)
+                }.onSuccess { specs ->
+                    if (specs.isNotEmpty()) {
+                        _kimiLiveModels.value = specs
+                        val ids = specs.map { it.id }
+                        _agentModels.value = _agentModels.value + ("kimi-oauth" to ids)
+                        val curKimi = Store.settings.value.models["kimi-oauth"]
+                        if (curKimi.isNullOrBlank() || (curKimi !in ids && curKimi.startsWith("kimi-k3.1"))) {
+                            val picked = ids.firstOrNull { it == "kimi-k3-agent-high" }
+                                ?: ids.firstOrNull { it.endsWith("-high", ignoreCase = true) }
+                                ?: ids.first()
+                            Store.settings.update { s ->
+                                s.copy(
+                                    models = s.models + ("kimi-oauth" to picked),
+                                    activeModelId = if (s.activeModelId == curKimi) picked else s.activeModelId,
                                 )
-                                _agyPool.value = pool
-                                val avail = ModelCatalog.canonicalizeAntigravityModels(check.models, check.plan)
-                                if (avail.isNotEmpty()) {
-                                    _agentModels.value = _agentModels.value + (agAgent.id to avail)
-                                }
-                                enforceAntigravityPlanFallback(check.models, check.plan)
                             }
                         }
                     }
+                }.onFailure { err ->
+                    _kimiLiveError.value = err.message ?: "Could not load Kimi models."
                 }
+
+                // 2. ChatGPT / Codex active account models & quota
                 val curCodex = OAuthPools.loadCodex(Store.vault)
                 if (curCodex.accounts.isNotEmpty()) {
                     val codexAgent = allAgents().firstOrNull { it.id == "codex-oauth" }
@@ -689,8 +681,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
+
+                // 3. Custom connectors (if any)
                 val otherTargets = allAgents().filter { a ->
-                    a.kind != ConnectorKind.DEMO &&
+                    !a.builtin &&
+                        a.kind != ConnectorKind.DEMO &&
                         a.kind != ConnectorKind.ANTIGRAVITY_OAUTH &&
                         a.kind != ConnectorKind.CODEX_OAUTH &&
                         a.id in ready
@@ -714,7 +709,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _agentModels.value = nextModels
                 }
                 _vaultVersion.value += 1
-                if (!silent) toast("Model catalog refreshed")
+                if (!silent) toast("Models refreshed")
             } finally {
                 _loadingLiveModels.value = false
             }
@@ -814,30 +809,89 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _checkingCookies.value = true
             try {
-                val results = coroutineScope {
-                    creds.map { cred ->
-                        async {
-                            cred to app.sunless.mobile.engine.KimiEngine.checkAccount(cred.token)
-                        }
-                    }.awaitAll()
-                }
-                var working = 0
-                for ((cred, res) in results) {
-                    res.onSuccess { rotatedTok ->
-                        working++
-                        if (!rotatedTok.isNullOrBlank()) {
-                            Store.cookies.rotateToken(cred.record.id, rotatedTok)
-                        } else {
-                            Store.cookies.markStatus(cred.record.id, "active", null)
-                        }
-                    }.onFailure { err ->
-                        Store.cookies.markStatus(cred.record.id, "warning", err.message ?: "Validation failed")
+                val res = app.sunless.mobile.engine.KimiEngine.checkAccounts(
+                    accounts = creds.map { it.record.id to it.token },
+                    onStatus = { id, status, warn -> Store.cookies.markStatus(id, status, warn) },
+                    onRotate = { id, nextTok -> Store.cookies.rotateToken(id, nextTok) },
+                    onMeta = { id, patch -> Store.cookies.updateMeta(id, patch) },
+                )
+                if (res.liveModels.isNotEmpty()) {
+                    val specs = app.sunless.mobile.engine.KimiEngine.buildKimiModelSpecs(res.liveModels)
+                    if (specs.isNotEmpty()) {
+                        _kimiLiveModels.value = specs
+                        _kimiLiveError.value = null
+                        _agentModels.value = _agentModels.value + ("kimi-oauth" to specs.map { it.id })
                     }
                 }
                 _cookieVersion.value += 1L
-                toast("Kimi cookies checked: $working/${creds.size} working")
+                toast("${res.working}/${res.total} accounts ready")
             } finally {
                 _checkingCookies.value = false
+            }
+        }
+    }
+
+    /**
+     * Completes a built-in kimi.ai WebView sign-in: cleans token, verifies via KimiEngine,
+     * stacks into CookieVault, hydrates live Kimi models, and reports outcome.
+     */
+    fun completeKimiWebSignIn(
+        rawToken: String,
+        email: String? = null,
+        onDone: (ok: Boolean, message: String) -> Unit,
+    ) {
+        val cleaned = app.sunless.mobile.engine.KimiEngine.cleanKimiToken(rawToken)
+        if (cleaned.length < 20) {
+            onDone(false, "Could not capture a valid Kimi token")
+            return
+        }
+        viewModelScope.launch {
+            val hadExisting = Store.cookies.list("kimi").isNotEmpty()
+            val checkRes = app.sunless.mobile.engine.KimiEngine.checkAccount(cleaned)
+            val finalToken = checkRes.getOrNull()?.rotatedToken?.takeIf { it.isNotBlank() } ?: cleaned
+            val outcome = Store.cookies.addBatch("kimi", finalToken)
+            val parsed = app.sunless.mobile.data.CookieParser.parseCredential("kimi", finalToken)
+            val storedRec = Store.cookies.list("kimi").firstOrNull {
+                parsed != null && it.identifier == parsed.identifier
+            } ?: Store.cookies.list("kimi").firstOrNull()
+            val cleanEmail = email?.trim()?.takeIf { it.contains('@') }
+
+            if (checkRes.isSuccess) {
+                val info = checkRes.getOrThrow()
+                storedRec?.let { rec ->
+                    Store.cookies.markStatus(rec.id, "active", null)
+                    val metaPatch = buildMap {
+                        if (info.liveModels.isNotEmpty()) put("model_count", info.liveModels.size.toString())
+                        if (cleanEmail != null) put("email", cleanEmail)
+                    }
+                    if (metaPatch.isNotEmpty()) Store.cookies.updateMeta(rec.id, metaPatch)
+                }
+                if (info.liveModels.isNotEmpty()) {
+                    val specs = app.sunless.mobile.engine.KimiEngine.buildKimiModelSpecs(info.liveModels)
+                    if (specs.isNotEmpty()) {
+                        _kimiLiveModels.value = specs
+                        _kimiLiveError.value = null
+                        _agentModels.value = _agentModels.value + ("kimi-oauth" to specs.map { it.id })
+                    }
+                }
+                _cookieVersion.value += 1L
+                val msg = when {
+                    cleanEmail != null -> "Kimi connected: $cleanEmail"
+                    hadExisting && outcome.added > 0 -> "Kimi account added to stack"
+                    else -> "Signed in with Kimi"
+                }
+                toast(msg)
+                onDone(true, msg)
+            } else {
+                val warn = checkRes.exceptionOrNull()?.message ?: "Session verification failed"
+                storedRec?.let { rec ->
+                    Store.cookies.markStatus(rec.id, "warning", warn)
+                    if (cleanEmail != null) Store.cookies.updateMeta(rec.id, mapOf("email" to cleanEmail))
+                }
+                _cookieVersion.value += 1L
+                val msg = "Kimi saved with warning: $warn"
+                toast(msg)
+                onDone(true, msg)
             }
         }
     }
@@ -847,7 +901,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .onSuccess { res ->
                 _cookieVersion.value += 1L
                 val total = res.added + res.updated
-                toast(if (total > 0) "Imported $total account${if (total == 1) "" else "s"}" else "No valid AI Studio, Gemini, or Kimi accounts found")
+                toast(if (total > 0) "Imported $total account${if (total == 1) "" else "s"}" else "No new accounts imported")
+                if (total > 0) refreshModelsCatalog(silent = true)
             }
             .onFailure { err ->
                 toast("Import failed: ${err.message ?: "invalid JSON"}")

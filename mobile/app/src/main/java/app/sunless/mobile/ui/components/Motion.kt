@@ -1245,4 +1245,45 @@ object Sym {
             fill = SolidColor(Color.Black),
         ).build()
     }
+
+    val Gear: ImageVector by lazy {
+        vec("Gear") {
+            stroke {
+                moveTo(15f, 12f)
+                arcTo(3f, 3f, 0f, true, true, 9f, 12f)
+                arcTo(3f, 3f, 0f, true, true, 15f, 12f)
+                moveTo(12f, 3f); lineTo(12f, 5.2f)
+                moveTo(12f, 18.8f); lineTo(12f, 21f)
+                moveTo(3f, 12f); lineTo(5.2f, 12f)
+                moveTo(18.8f, 12f); lineTo(21f, 12f)
+                moveTo(5.6f, 5.6f); lineTo(7.2f, 7.2f)
+                moveTo(16.8f, 16.8f); lineTo(18.4f, 18.4f)
+                moveTo(18.4f, 5.6f); lineTo(16.8f, 7.2f)
+                moveTo(7.2f, 16.8f); lineTo(5.6f, 18.4f)
+                moveTo(18.5f, 12f)
+                arcTo(6.5f, 6.5f, 0f, true, true, 5.5f, 12f)
+                arcTo(6.5f, 6.5f, 0f, true, true, 18.5f, 12f)
+            }
+        }
+    }
+
+    val Download: ImageVector by lazy {
+        vec("Download") {
+            stroke {
+                moveTo(12f, 3f); lineTo(12f, 15f)
+                moveTo(7.5f, 10.5f); lineTo(12f, 15f); lineTo(16.5f, 10.5f)
+                moveTo(4f, 17.5f); lineTo(4f, 19.5f); lineTo(20f, 19.5f); lineTo(20f, 17.5f)
+            }
+        }
+    }
+
+    val Upload: ImageVector by lazy {
+        vec("Upload") {
+            stroke {
+                moveTo(12f, 15f); lineTo(12f, 3f)
+                moveTo(7.5f, 7.5f); lineTo(12f, 3f); lineTo(16.5f, 7.5f)
+                moveTo(4f, 17.5f); lineTo(4f, 19.5f); lineTo(20f, 19.5f); lineTo(20f, 17.5f)
+            }
+        }
+    }
 }

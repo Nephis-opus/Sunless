@@ -8,20 +8,28 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,15 +37,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,111 +54,140 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.sunless.mobile.data.CookieParser
-import app.sunless.mobile.data.CookieProviderId
+import app.sunless.mobile.data.CodexPoolEntry
 import app.sunless.mobile.data.OAuthPools
 import app.sunless.mobile.data.QuotaWindow
 import app.sunless.mobile.data.StackedCookieRecord
 import app.sunless.mobile.data.Store
-import app.sunless.mobile.engine.AntigravityAuthUiState
-import app.sunless.mobile.engine.AntigravityOAuth
 import app.sunless.mobile.engine.CodexAuthUiState
+import app.sunless.mobile.ui.components.AsciiWavesCanvas
 import app.sunless.mobile.ui.components.BrandMark
 import app.sunless.mobile.ui.components.H
-import app.sunless.mobile.ui.components.LocalHaptics
 import app.sunless.mobile.ui.components.LocalVm
 import app.sunless.mobile.ui.components.Sym
 import app.sunless.mobile.ui.components.brandMonochromeTint
 import app.sunless.mobile.ui.components.springClick
+import kotlinx.coroutines.delay
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private data class OAuthTabMeta(
-    val sourceLabel: String,
-    val connectTitle: String,
-    val emptyHint: String,
-    val stackedHint: String,
-    val emptyText: String,
+private data class GuideStepSpec(
+    val num: Int,
+    val title: String,
+    val note: String,
+    val detail: String,
 )
 
-private val OAUTH_TAB_META = mapOf(
-    "antigravity" to OAuthTabMeta(
-        sourceLabel = "Google OAuth",
-        connectTitle = "Google subscription",
-        emptyHint = "Uses your Google Antigravity / AI subscription with Gemini and Claude models.",
-        stackedHint = "Stays pinned on the active account; autoswitches only when its quota for the active model drains.",
-        emptyText = "No active Antigravity accounts yet. Sign in above to add one.",
+private val KIMI_GUIDE_STEPS = listOf(
+    GuideStepSpec(
+        num = 1,
+        title = "Tap \"Sign in with Kimi\" (or \"Add another account\")",
+        note = "No DevTools, no copying tokens, no manual setup",
+        detail = "Press the button in Kimi accounts to open the built-in kimi.ai login sheet.",
     ),
-    "codex" to OAuthTabMeta(
-        sourceLabel = "ChatGPT OAuth",
-        connectTitle = "ChatGPT subscription",
-        emptyHint = "Uses your ChatGPT Plus or Pro subscription without an API key.",
-        stackedHint = "Stays pinned on the active account; autoswitches only when its limit drains.",
-        emptyText = "No active Codex accounts yet. Sign in above to add one.",
+    GuideStepSpec(
+        num = 2,
+        title = "Log in with your Google (Gmail) account",
+        note = "Uses kimi.ai — no phone number needed",
+        detail = "Sign in with Gmail just like any normal site. Adding 2–3 free accounts helps you avoid rate limits.",
+    ),
+    GuideStepSpec(
+        num = 3,
+        title = "Let Sunless handle the rest automatically",
+        note = "The sign-in sheet closes itself once finished",
+        detail = "Sunless automatically captures and verifies your Kimi session tokens and marks the account Ready.",
+    ),
+    GuideStepSpec(
+        num = 4,
+        title = "100% local & private on your device",
+        note = "Nothing is ever sent to anyone else",
+        detail = "Your account tokens stay encrypted strictly on your own phone — nothing goes to the developer or any third party. Sunless is open source so anyone can verify how it works.",
     ),
 )
 
+private val CODEX_GUIDE_STEPS = listOf(
+    GuideStepSpec(
+        num = 1,
+        title = "Tap \"Sign in with ChatGPT\" (or \"Add account\")",
+        note = "Works with ChatGPT Plus & Pro subscriptions",
+        detail = "Sunless requests a one-time device code and opens auth.openai.com in your browser.",
+    ),
+    GuideStepSpec(
+        num = 2,
+        title = "Enter the code shown in Sunless",
+        note = "No API key required",
+        detail = "Paste the copied code and approve the sign-in in your browser.",
+    ),
+    GuideStepSpec(
+        num = 3,
+        title = "Return to Sunless once approved",
+        note = "Automatic authorization detection",
+        detail = "Sunless detects authorization automatically, adds the account, and syncs live quota windows.",
+    ),
+    GuideStepSpec(
+        num = 4,
+        title = "100% local & private on your device",
+        note = "Encrypted via Android Keystore",
+        detail = "Your OAuth tokens stay strictly on your own phone and rotate automatically when quotas run low.",
+    ),
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CookieStackerScreen(
     onOpenBrowserUrl: ((String) -> Unit)? = null,
 ) {
     val vm = LocalVm.current
-    val haptics = LocalHaptics.current
     val ctx = LocalContext.current
 
     val cookieVer by vm.cookieVersion.collectAsStateWithLifecycle()
-    val agyPool by vm.agyPool.collectAsStateWithLifecycle()
     val codexPool by vm.codexPool.collectAsStateWithLifecycle()
-    val agyAuthState by vm.antigravityAuthState.collectAsStateWithLifecycle()
     val codexAuthState by vm.codexAuthState.collectAsStateWithLifecycle()
     val checkingCookies by vm.checkingCookies.collectAsStateWithLifecycle()
     val testingOAuth by vm.testingOAuthProvider.collectAsStateWithLifecycle()
 
-    var selectedProviderId by rememberSaveable { mutableStateOf("kimi") }
-    var pasteInput by rememberSaveable { mutableStateOf("") }
+    var provider by rememberSaveable { mutableStateOf("kimi") }
     var guideOpen by rememberSaveable { mutableStateOf(false) }
-    var copiedScript by remember { mutableStateOf(false) }
+    var moreOpen by remember { mutableStateOf(false) }
+    var confirmSignOutAll by remember { mutableStateOf(false) }
+    var kimiSignInOpen by remember { mutableStateOf(false) }
+    var copiedCode by remember { mutableStateOf(false) }
 
-    val activeProvider = remember(selectedProviderId) { CookieProviderId.fromId(selectedProviderId) }
-    val oauthMeta = OAUTH_TAB_META[selectedProviderId]
-    val stackedAccounts = remember(cookieVer, selectedProviderId) { Store.cookies.list(selectedProviderId) }
-    val allStackedCounts = remember(cookieVer) { Store.cookies.countsByProvider() }
+    val kimiAccounts = remember(cookieVer) { Store.cookies.list("kimi") }
+    val codexAccounts = codexPool.accounts
 
-    val counts = remember(allStackedCounts, agyPool, codexPool) {
-        mapOf(
-            "aistudio" to (allStackedCounts["aistudio"] ?: 0),
-            "gemini" to (allStackedCounts["gemini"] ?: 0),
-            "kimi" to (allStackedCounts["kimi"] ?: 0),
-            "antigravity" to agyPool.accounts.size,
-            "codex" to codexPool.accounts.size,
-        )
+    LaunchedEffect(moreOpen) {
+        if (!moreOpen) confirmSignOutAll = false
     }
-    val totalStackedExportable = remember(allStackedCounts) {
-        (allStackedCounts["aistudio"] ?: 0) + (allStackedCounts["gemini"] ?: 0) + (allStackedCounts["kimi"] ?: 0)
+    LaunchedEffect(confirmSignOutAll) {
+        if (confirmSignOutAll) {
+            delay(3500L)
+            confirmSignOutAll = false
+        }
     }
-    val activeCount = when (selectedProviderId) {
-        "antigravity" -> agyPool.accounts.size
-        "codex" -> codexPool.accounts.size
-        else -> stackedAccounts.size
+    LaunchedEffect(copiedCode) {
+        if (copiedCode) {
+            delay(1800L)
+            copiedCode = false
+        }
     }
-    val detectedCount = remember(pasteInput) { CookieParser.splitCredentialBatch(pasteInput).size }
-    val geminiMissingPsidts = selectedProviderId == "gemini" &&
-        pasteInput.contains("__Secure-1PSID") &&
-        !pasteInput.contains("__Secure-1PSIDTS")
-
-    val guide = remember(selectedProviderId) { CookieParser.guides[selectedProviderId] }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -175,7 +211,8 @@ fun CookieStackerScreen(
                     out.write(payload.toByteArray(StandardCharsets.UTF_8))
                 } ?: error("Cannot open destination")
             }.onSuccess {
-                vm.toast("Exported credentials JSON")
+                val n = kimiAccounts.size
+                vm.toast("Exported $n account${if (n == 1) "" else "s"}")
             }.onFailure { err ->
                 vm.toast("Export failed: ${err.message}")
             }
@@ -185,9 +222,8 @@ fun CookieStackerScreen(
     val ink = MaterialTheme.colorScheme.onBackground
     val ground = MaterialTheme.colorScheme.background
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
-    val faint = ink.copy(alpha = 0.42f)
+    val faint = ink.copy(alpha = 0.45f)
     val line = MaterialTheme.colorScheme.outlineVariant
-    val line2 = MaterialTheme.colorScheme.outline
     val sheet = MaterialTheme.colorScheme.surfaceContainerLow
     val well = MaterialTheme.colorScheme.surfaceContainer
     val warnColor = MaterialTheme.colorScheme.secondary
@@ -207,221 +243,514 @@ fun CookieStackerScreen(
         vm.toast("Copied $label")
     }
 
-    val oauthBusy = agyAuthState is AntigravityAuthUiState.Starting ||
-        agyAuthState is AntigravityAuthUiState.WaitingForBrowser ||
-        agyAuthState is AntigravityAuthUiState.Exchanging ||
-        codexAuthState is CodexAuthUiState.RequestingCode ||
+    val codexBusy = codexAuthState is CodexAuthUiState.RequestingCode ||
         codexAuthState is CodexAuthUiState.WaitingForBrowser
+    val codexChecking = testingOAuth == "codex"
+    val guideSteps = if (provider == "codex") CODEX_GUIDE_STEPS else KIMI_GUIDE_STEPS
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        // Header with Import / Export matching PC CookieStacker.tsx
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f).padding(end = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    text = "Cookies",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ink,
-                )
-                Text(
-                    text = "Encrypted local storage for your Kimi & ChatGPT / Codex accounts.",
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = dim,
-                )
-            }
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val wideLayout = maxWidth >= 640.dp
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SmallQuietButton(
-                    text = "Import",
-                    ink = ink,
-                    well = well,
-                    line = line,
-                    enabled = true,
-                    onClick = { importLauncher.launch(arrayOf("application/json", "text/*")) },
-                )
-                SmallQuietButton(
-                    text = "Export",
-                    ink = ink,
-                    well = well,
-                    line = line,
-                    enabled = totalStackedExportable > 0,
-                    onClick = { exportLauncher.launch("sunless-credentials.json") },
-                )
-            }
-        }
-
-        // 4 Provider Tabs (Gemini, Kimi, Antigravity, Codex) with live counts
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            CookieProviderId.entries.filter { it.id == "kimi" || it.id == "codex" }.forEach { p ->
-                val active = p.id == selectedProviderId
-                val cnt = counts[p.id] ?: 0
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(if (active) ink else well)
-                        .border(1.dp, if (active) ink else line, RoundedCornerShape(9.dp))
-                        .springClick(haptic = H.SELECTION, shape = RoundedCornerShape(9.dp)) {
-                            selectedProviderId = p.id
-                            copiedScript = false
-                        }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    BrandMark(
-                        mark = p.mark,
-                        size = 14.dp,
-                        monochromeTint = if (active) ground else brandMonochromeTint(p.mark, ink),
-                    )
-                    Text(
-                        text = p.label,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (active) ground else ink,
-                    )
-                    Text(
-                        text = "$cnt",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
-                        color = if (active) ground.copy(alpha = 0.7f) else faint,
-                    )
-                }
-            }
-        }
-
-        // === Case A: Gemini & Kimi (Guide + Save & Stack batch importer) ===
-        if (oauthMeta == null && guide != null) {
-            // Guide collapsible section
-            Column(
+        Row(modifier = Modifier.fillMaxSize()) {
+            // Left main canvas (ASCII waves + corner guide button + Cookies content)
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(sheet)
-                    .border(1.dp, line, RoundedCornerShape(12.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .weight(1f)
+                    .fillMaxHeight(),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                // Ambient ASCII ocean waves background matching desktop AsciiWaves.tsx
+                AsciiWavesCanvas(modifier = Modifier.fillMaxSize())
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    // Top-right corner guide hint + curved arrow + toggle button (.cookiecorner)
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        BrandMark(
-                            mark = activeProvider.mark,
-                            size = 16.dp,
-                            monochromeTint = brandMonochromeTint(activeProvider.mark, ink),
-                        )
+                        if (!guideOpen) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier
+                                    .padding(end = 8.dp)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        role = Role.Button,
+                                    ) { guideOpen = true },
+                            ) {
+                                Text(
+                                    text = "Press here for guide",
+                                    fontSize = 11.5.sp,
+                                    fontStyle = FontStyle.Italic,
+                                    color = dim,
+                                )
+                                GuideCurvedArrow(
+                                    color = dim.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(width = 46.dp, height = 22.dp),
+                                )
+                            }
+                        }
+
+                        val toggleShape = RoundedCornerShape(8.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(toggleShape)
+                                .background(if (guideOpen) ink else sheet.copy(alpha = 0.92f))
+                                .border(1.dp, if (guideOpen) ink else line, toggleShape)
+                                .springClick(haptic = H.LIGHT, shape = toggleShape) {
+                                    guideOpen = !guideOpen
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Sym.Panel,
+                                contentDescription = if (guideOpen) "Hide guide" else "Show guide",
+                                tint = if (guideOpen) ground else ink,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+
+                    // Page header: Cookies + segmented Kimi | Codex pill switcher
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            text = guide.title,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.Medium,
+                            text = "Cookies",
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.SemiBold,
                             color = ink,
                         )
-                    }
-                    SmallQuietButton(
-                        text = if (guideOpen) "Hide guide" else "Show guide",
-                        ink = ink,
-                        well = well,
-                        line = line,
-                        enabled = true,
-                        onClick = { guideOpen = !guideOpen },
-                    )
-                }
 
-                AnimatedVisibility(visible = guideOpen) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HorizontalDivider(thickness = 1.dp, color = line)
-                        guide.steps.forEachIndexed { idx, step ->
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.Top,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .clip(CircleShape)
-                                        .background(well)
-                                        .border(1.dp, line, CircleShape),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "${idx + 1}",
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.5.sp,
-                                        color = ink,
-                                    )
-                                }
-                                Text(
-                                    text = step,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                    color = dim,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SmallQuietButton(
-                                text = "Open ${activeProvider.label}",
+                        // Segmented Kimi / Codex switcher (.seg.cookietabs)
+                        val segShape = RoundedCornerShape(10.dp)
+                        Row(
+                            modifier = Modifier
+                                .clip(segShape)
+                                .background(sheet.copy(alpha = 0.92f))
+                                .border(1.dp, line, segShape)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ProviderSegButton(
+                                mark = "kimi",
+                                label = "Kimi",
+                                count = kimiAccounts.size,
+                                active = provider == "kimi",
                                 ink = ink,
-                                well = well,
-                                line = line,
-                                enabled = true,
+                                ground = ground,
+                                dim = dim,
                                 onClick = {
-                                    if (onOpenBrowserUrl != null) onOpenBrowserUrl(guide.url) else openExternal(guide.url)
+                                    provider = "kimi"
+                                    moreOpen = false
                                 },
                             )
-                            guide.script?.let { script ->
-                                SmallQuietButton(
-                                    text = if (copiedScript) "Copied script" else "Copy script",
+                            ProviderSegButton(
+                                mark = "codex",
+                                label = "Codex",
+                                count = codexAccounts.size,
+                                active = provider == "codex",
+                                ink = ink,
+                                ground = ground,
+                                dim = dim,
+                                onClick = {
+                                    provider = "codex"
+                                    moreOpen = false
+                                },
+                            )
+                        }
+                    }
+
+                    // Active provider section
+                    if (provider == "kimi") {
+                        // Kimi section header
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    BrandMark(
+                                        mark = "kimi",
+                                        size = 18.dp,
+                                        monochromeTint = brandMonochromeTint("kimi", ink),
+                                    )
+                                    Text(
+                                        text = "Kimi accounts",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ink,
+                                    )
+                                    TagPill("${kimiAccounts.size}", dim, well, line)
+                                }
+
+                                GearIconButton(
+                                    active = moreOpen,
                                     ink = ink,
+                                    ground = ground,
                                     well = well,
                                     line = line,
-                                    enabled = true,
+                                    onClick = { moreOpen = true },
+                                )
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                PrimaryPillButton(
+                                    text = if (kimiAccounts.isNotEmpty()) "Add another account" else "Sign in with Kimi",
+                                    busy = kimiSignInOpen,
+                                    enabled = !kimiSignInOpen,
+                                    ink = ink,
+                                    ground = ground,
+                                    onClick = { kimiSignInOpen = true },
+                                )
+                                if (kimiAccounts.isNotEmpty()) {
+                                    QuietPillButton(
+                                        text = if (checkingCookies) "Checking" else "Check accounts",
+                                        busy = checkingCookies,
+                                        enabled = !checkingCookies,
+                                        ink = ink,
+                                        well = well,
+                                        line = line,
+                                        onClick = { vm.checkKimiCookies() },
+                                    )
+                                }
+                            }
+                        }
+
+                        // Kimi account list or empty state
+                        if (kimiAccounts.isEmpty()) {
+                            EmptySectionCard(
+                                text = "No Kimi accounts yet. Tap Sign in with Kimi (tip: adding 2–3 accounts helps avoid limits).",
+                                dim = dim,
+                                sheet = sheet,
+                                line = line,
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(sheet.copy(alpha = 0.94f))
+                                    .border(1.dp, line, RoundedCornerShape(12.dp)),
+                            ) {
+                                kimiAccounts.forEachIndexed { idx, acc ->
+                                    if (idx > 0) HorizontalDivider(thickness = 1.dp, color = line)
+                                    KimiAccountRow(
+                                        acc = acc,
+                                        busy = kimiSignInOpen,
+                                        ink = ink,
+                                        ground = ground,
+                                        dim = dim,
+                                        faint = faint,
+                                        well = well,
+                                        line = line,
+                                        warnColor = warnColor,
+                                        errColor = errColor,
+                                        onSignInAgain = { kimiSignInOpen = true },
+                                        onRemove = { vm.removeCookie(acc.id) },
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        // Codex section header
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    BrandMark(
+                                        mark = "codex",
+                                        size = 18.dp,
+                                        monochromeTint = brandMonochromeTint("codex", ink),
+                                    )
+                                    Text(
+                                        text = "Codex accounts",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ink,
+                                    )
+                                    TagPill("${codexAccounts.size}", dim, well, line)
+                                }
+
+                                GearIconButton(
+                                    active = moreOpen,
+                                    ink = ink,
+                                    ground = ground,
+                                    well = well,
+                                    line = line,
+                                    onClick = { moreOpen = true },
+                                )
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                PrimaryPillButton(
+                                    text = if (codexAccounts.isNotEmpty()) "Add account" else "Sign in with ChatGPT",
+                                    busy = codexAuthState is CodexAuthUiState.RequestingCode,
+                                    enabled = !codexBusy,
+                                    ink = ink,
+                                    ground = ground,
                                     onClick = {
-                                        copyToClipboard("extraction script", script)
-                                        copiedScript = true
+                                        vm.startCodexSignIn { verifyUrl, userCode ->
+                                            copyToClipboard("device code", userCode)
+                                            openExternal(verifyUrl)
+                                        }
                                     },
                                 )
+                                if (codexAccounts.isNotEmpty()) {
+                                    QuietPillButton(
+                                        text = if (codexChecking) "Checking" else "Check accounts",
+                                        busy = codexChecking,
+                                        enabled = !codexChecking && !codexBusy,
+                                        ink = ink,
+                                        well = well,
+                                        line = line,
+                                        onClick = { vm.refreshOAuthPool("codex") },
+                                    )
+                                }
+                            }
+                        }
+
+                        // Inline Codex device-code approval banner (.codexdevice)
+                        when (val cx = codexAuthState) {
+                            is CodexAuthUiState.WaitingForBrowser -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(sheet.copy(alpha = 0.95f))
+                                        .border(1.dp, line, RoundedCornerShape(12.dp))
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = "Waiting for approval in your browser",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = ink,
+                                    )
+                                    Text(
+                                        text = "Open ${cx.verifyUrl} and enter code:",
+                                        fontSize = 12.sp,
+                                        color = dim,
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        val codeShape = RoundedCornerShape(7.dp)
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(codeShape)
+                                                .background(well)
+                                                .border(1.dp, line, codeShape)
+                                                .springClick(haptic = H.LIGHT, shape = codeShape) {
+                                                    copyToClipboard("code ${cx.userCode}", cx.userCode)
+                                                    copiedCode = true
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = if (copiedCode) Sym.Check else Sym.Copy,
+                                                contentDescription = "Copy device code",
+                                                tint = ink,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = cx.userCode,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = ink,
+                                            )
+                                        }
+                                        QuietPillButton("Open", false, true, ink, well, line) {
+                                            openExternal(cx.verifyUrl)
+                                        }
+                                        QuietPillButton("Check now", false, true, ink, well, line) {
+                                            vm.pollCodexNow()
+                                        }
+                                        QuietPillButton("Cancel", false, true, ink, well, line) {
+                                            vm.cancelCodexSignIn()
+                                        }
+                                    }
+                                }
+                            }
+                            is CodexAuthUiState.Failed -> {
+                                Text(
+                                    text = cx.message,
+                                    fontSize = 12.sp,
+                                    color = errColor,
+                                )
+                            }
+                            else -> {}
+                        }
+
+                        // Codex account list or empty state
+                        if (codexAccounts.isEmpty()) {
+                            EmptySectionCard(
+                                text = "No Codex accounts yet. Tap Sign in with ChatGPT to connect your ChatGPT Plus or Pro subscription.",
+                                dim = dim,
+                                sheet = sheet,
+                                line = line,
+                            )
+                        } else {
+                            val nowMs = System.currentTimeMillis()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(sheet.copy(alpha = 0.94f))
+                                    .border(1.dp, line, RoundedCornerShape(12.dp)),
+                            ) {
+                                codexAccounts.forEachIndexed { idx, acc ->
+                                    if (idx > 0) HorizontalDivider(thickness = 1.dp, color = line)
+                                    CodexAccountRow(
+                                        acc = acc,
+                                        isActive = acc.id == codexPool.activeId,
+                                        nowMs = nowMs,
+                                        ink = ink,
+                                        dim = dim,
+                                        faint = faint,
+                                        well = well,
+                                        line = line,
+                                        warnColor = warnColor,
+                                        errColor = errColor,
+                                        onUse = {
+                                            val label = acc.bundle.email.ifBlank { "ChatGPT account" }
+                                            vm.useOAuthAccount("codex", acc.id, label)
+                                        },
+                                        onRemove = {
+                                            val label = acc.bundle.email.ifBlank { "ChatGPT account" }
+                                            vm.removeOAuthAccount("codex", acc.id, label)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
+
+                    Spacer(Modifier.height(96.dp))
                 }
             }
 
-            // Stack credentials card
+            // Wide-screen side-by-side right guide panel (tablets / landscape >= 640.dp)
+            if (wideLayout && guideOpen) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(line),
+                )
+                CookieGuidePanel(
+                    provider = provider,
+                    steps = guideSteps,
+                    ink = ink,
+                    dim = dim,
+                    line = line,
+                    sheet = sheet,
+                    well = well,
+                    onClose = { guideOpen = false },
+                    modifier = Modifier
+                        .width(304.dp)
+                        .fillMaxHeight(),
+                )
+            }
+        }
+
+        // Phone right-edge sliding Guide drawer with click-to-dismiss scrim
+        if (!wideLayout) {
+            AnimatedVisibility(
+                visible = guideOpen,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.45f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { guideOpen = false },
+                )
+            }
+
+            AnimatedVisibility(
+                visible = guideOpen,
+                enter = slideInHorizontally(initialOffsetX = { it }),
+                exit = slideOutHorizontally(targetOffsetX = { it }),
+                modifier = Modifier.align(Alignment.CenterEnd),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .widthIn(min = 280.dp, max = 336.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(line),
+                    )
+                    CookieGuidePanel(
+                        provider = provider,
+                        steps = guideSteps,
+                        ink = ink,
+                        dim = dim,
+                        line = line,
+                        sheet = sheet,
+                        well = well,
+                        onClose = { guideOpen = false },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                    )
+                }
+            }
+        }
+    }
+
+    // More options modal (.cookiemodal)
+    if (moreOpen) {
+        Dialog(onDismissRequest = { moreOpen = false }) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(sheet)
-                    .border(1.dp, line, RoundedCornerShape(12.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .border(1.dp, line, RoundedCornerShape(14.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -429,715 +758,542 @@ fun CookieStackerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "Stack ${activeProvider.label} credentials",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
+                        text = "More options",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = ink,
                     )
                     Box(
                         modifier = Modifier
+                            .size(28.dp)
                             .clip(RoundedCornerShape(7.dp))
-                            .background(if (pasteInput.isNotBlank()) ink else ink.copy(alpha = 0.25f))
-                            .springClick(
-                                enabled = pasteInput.isNotBlank(),
-                                haptic = H.CONFIRM,
-                                shape = RoundedCornerShape(7.dp),
-                            ) {
-                                val res = vm.addCookieBatch(selectedProviderId, pasteInput)
-                                if (res.added > 0 || res.updated > 0) pasteInput = ""
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .background(well)
+                            .border(1.dp, line, RoundedCornerShape(7.dp))
+                            .springClick(haptic = H.LIGHT, shape = RoundedCornerShape(7.dp)) {
+                                moreOpen = false
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = "Save & stack",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = ground,
+                        Icon(
+                            imageVector = Sym.Close,
+                            contentDescription = "Close",
+                            tint = ink,
+                            modifier = Modifier.size(14.dp),
                         )
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 96.dp, max = 180.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(ground)
-                        .border(1.dp, line2, RoundedCornerShape(8.dp))
-                        .padding(10.dp),
-                ) {
-                    if (pasteInput.isEmpty()) {
-                        Text(
-                            text = activeProvider.hint,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp,
-                            color = faint,
-                        )
-                    }
-                    BasicTextField(
-                        value = pasteInput,
-                        onValueChange = { pasteInput = it },
-                        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = ink),
-                        cursorBrush = SolidColor(ink),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = when {
-                            geminiMissingPsidts -> "Missing __Secure-1PSIDTS. Copy the full cURL request for full access."
-                            pasteInput.isNotBlank() -> "Detected $detectedCount credential${if (detectedCount == 1) "" else "s"} ready to parse and stack"
-                            else -> "Accepts raw tokens, cURL dumps, JSON, and bulk line-by-line drops."
-                        },
-                        fontSize = 11.5.sp,
-                        color = if (geminiMissingPsidts) warnColor else faint,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp),
-                    )
-                    SmallQuietButton(
-                        text = "Paste",
-                        ink = ink,
-                        well = well,
-                        line = line,
+                if (provider == "kimi") {
+                    MoreOptionRow(
+                        icon = Sym.Download,
+                        title = "Import",
+                        subtitle = "Load saved Kimi accounts from a JSON backup file",
                         enabled = true,
+                        ink = ink,
+                        dim = dim,
+                        well = well,
+                        line = line,
                         onClick = {
-                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()
-                            if (clip.isNotBlank()) pasteInput = clip else vm.toast("Clipboard is empty")
+                            moreOpen = false
+                            importLauncher.launch(arrayOf("application/json", "text/*"))
                         },
                     )
-                }
-            }
-        }
-
-        // === Case B: Antigravity & Codex (1-click OAuth ONLY — NO manual credentials!) ===
-        if (oauthMeta != null) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(sheet)
-                    .border(1.dp, line, RoundedCornerShape(12.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    BrandMark(
-                        mark = activeProvider.mark,
-                        size = 18.dp,
-                        monochromeTint = brandMonochromeTint(activeProvider.mark, ink),
-                    )
-                    Text(
-                        text = oauthMeta.connectTitle,
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = ink,
-                    )
-                }
-
-                Text(
-                    text = if (activeCount > 0) oauthMeta.stackedHint else oauthMeta.emptyHint,
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                    color = dim,
-                )
-
-                // Primary OAuth buttons (Add another account + Refresh/Test Limits + Sign out all)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (selectedProviderId == "antigravity") {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(if (oauthBusy) ink.copy(alpha = 0.35f) else ink)
-                                .springClick(
-                                    enabled = !oauthBusy,
-                                    haptic = H.CONFIRM,
-                                    shape = RoundedCornerShape(7.dp),
-                                ) {
-                                    vm.startAntigravitySignIn { url -> openExternal(url) }
-                                }
-                                .padding(horizontal = 13.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                text = when {
-                                    oauthBusy -> "Signing in…"
-                                    activeCount > 0 -> "Add Google account"
-                                    else -> "Sign in with Google"
-                                },
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = ground,
-                            )
-                        }
-                    } else if (codexAuthState !is CodexAuthUiState.WaitingForBrowser) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(if (oauthBusy) ink.copy(alpha = 0.35f) else ink)
-                                .springClick(
-                                    enabled = !oauthBusy,
-                                    haptic = H.CONFIRM,
-                                    shape = RoundedCornerShape(7.dp),
-                                ) {
-                                    vm.startCodexSignIn { verifyUrl, userCode ->
-                                        copyToClipboard("device code", userCode)
-                                        openExternal(verifyUrl)
-                                    }
-                                }
-                                .padding(horizontal = 13.dp, vertical = 7.dp),
-                        ) {
-                            Text(
-                                text = when {
-                                    oauthBusy -> "Starting…"
-                                    activeCount > 0 -> "Add ChatGPT account"
-                                    else -> "Sign in with ChatGPT"
-                                },
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = ground,
-                            )
-                        }
-                    }
-
-                    if (activeCount > 0) {
-                        val isTestingThis = testingOAuth == selectedProviderId
-                        SmallQuietButton(
-                            text = if (isTestingThis) "Testing…" else "Test",
-                            ink = ink,
-                            well = well,
-                            line = line,
-                            enabled = !isTestingThis && !oauthBusy,
-                            onClick = { vm.refreshOAuthPool(selectedProviderId) },
-                        )
-                    }
-
-                    if (activeCount > 1) {
-                        SureButton(
-                            label = "Sign out all",
-                            confirmLabel = "Confirm sign out",
-                            ink = errColor,
-                            well = well,
-                            line = line,
-                            onConfirm = { vm.signOutAllOAuth(selectedProviderId) },
-                        )
-                    }
-                }
-
-                // Live Antigravity OAuth progress feedback
-                when (val agState = if (selectedProviderId == "antigravity") agyAuthState else AntigravityAuthUiState.Idle) {
-                    is AntigravityAuthUiState.WaitingForBrowser -> {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(well)
-                                .border(1.dp, line, RoundedCornerShape(8.dp))
-                                .padding(10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = agState.detail,
-                                fontSize = 11.5.sp,
-                                color = dim,
-                                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                SmallQuietButton("Reopen", ink, ground, line, true) { openExternal(agState.authUrl) }
-                                SmallQuietButton("Cancel", ink, ground, line, true) { vm.cancelAntigravitySignIn() }
-                            }
-                        }
-                    }
-                    is AntigravityAuthUiState.Failed -> {
-                        Text(text = agState.message, fontSize = 11.5.sp, color = errColor)
-                    }
-                    else -> {}
-                }
-
-                // Live Codex Device Auth card with userCode + Copy + Check now
-                when (val cxState = if (selectedProviderId == "codex") codexAuthState else CodexAuthUiState.Idle) {
-                    is CodexAuthUiState.WaitingForBrowser -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(well)
-                                .border(1.dp, line, RoundedCornerShape(8.dp))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = cxState.userCode,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = ink,
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    SmallQuietButton("Copy code", ink, ground, line, true) {
-                                        copyToClipboard("ChatGPT code", cxState.userCode)
-                                    }
-                                    SmallQuietButton("Open", ink, ground, line, true) {
-                                        openExternal(cxState.verifyUrl)
-                                    }
-                                    SmallQuietButton("Cancel", ink, ground, line, true) {
-                                        vm.cancelCodexSignIn()
-                                    }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = cxState.detail,
-                                    fontSize = 11.sp,
-                                    color = dim,
-                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                )
-                                SmallQuietButton("Check now", ink, ground, line, true) { vm.pollCodexNow() }
-                            }
-                        }
-                    }
-                    is CodexAuthUiState.Failed -> {
-                        Text(text = cxState.message, fontSize = 11.5.sp, color = errColor)
-                    }
-                    else -> {}
-                }
-            }
-        }
-
-        // === Active Accounts Section Header ===
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "Active accounts",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = ink,
-                )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(well)
-                        .border(1.dp, line, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 7.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = "$activeCount ${activeProvider.label.lowercase()}",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 10.5.sp,
-                        color = dim,
-                    )
-                }
-            }
-
-            if ((selectedProviderId == "kimi" || selectedProviderId == "aistudio") && stackedAccounts.isNotEmpty()) {
-                SmallQuietButton(
-                    text = if (checkingCookies) "Checking…" else "Check",
-                    ink = ink,
-                    well = well,
-                    line = line,
-                    enabled = !checkingCookies,
-                    onClick = {
-                        if (selectedProviderId == "aistudio") vm.checkAiStudioCookies()
-                        else vm.checkKimiCookies()
-                    },
-                )
-            }
-        }
-
-        // === Account List (OAuth Pool vs Stacked Cookie Pool) ===
-        if (activeCount == 0) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(sheet)
-                    .border(1.dp, line, RoundedCornerShape(12.dp))
-                    .padding(22.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = oauthMeta?.emptyText
-                        ?: "No stacked ${activeProvider.label} accounts yet. Credentials you save above appear here.",
-                    fontSize = 12.5.sp,
-                    color = dim,
-                )
-            }
-        } else if (selectedProviderId == "antigravity") {
-            val nowMs = System.currentTimeMillis()
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                agyPool.accounts.forEach { acc ->
-                    val isActive = acc.id == agyPool.activeId
-                    val emailLabel = acc.bundle.email.ifBlank { acc.bundle.projectId.ifBlank { "Google account" } }
-                    val cooldownNotice = when {
-                        (acc.cooldownUntil ?: 0L) > nowMs ->
-                            "Rate-limit cooldown · ${OAuthPools.formatWaitDuration(acc.cooldownUntil!! - nowMs)}"
-                        acc.unsupportedModels.any { it.value > nowMs } -> {
-                            val blockedCount = acc.unsupportedModels.count { it.value > nowMs }
-                            "$blockedCount model${if (blockedCount == 1) "" else "s"} temporarily skipped on this account"
-                        }
-                        else -> null
-                    }
-                    OAuthAccountCard(
-                        mark = "antigravity",
-                        accountLabel = emailLabel,
-                        tier = acc.tierLabel.ifBlank { AntigravityOAuth.planDisplayLabel(acc.plan) },
-                        planOverride = acc.planOverride,
-                        cooldownNotice = cooldownNotice,
-                        modelCount = acc.modelCount.coerceAtLeast(acc.models.size),
-                        models = acc.models,
-                        sourceLabel = "Google OAuth",
-                        windows = acc.windows,
-                        active = isActive,
-                        ready = acc.ready,
-                        note = acc.note,
-                        ink = ink,
-                        ground = ground,
-                        dim = dim,
-                        faint = faint,
-                        line = line,
-                        sheet = sheet,
-                        well = well,
-                        warnColor = warnColor,
-                        errColor = errColor,
-                        onSelectPlan = { overridePlan ->
-                            vm.setAntigravityPlanOverride(acc.id, overridePlan)
-                        },
-                        onUse = { vm.useOAuthAccount("antigravity", acc.id, emailLabel) },
-                        onSignOut = { vm.removeOAuthAccount("antigravity", acc.id, emailLabel) },
-                    )
-                }
-            }
-        } else if (selectedProviderId == "codex") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                codexPool.accounts.forEach { acc ->
-                    val isActive = acc.id == codexPool.activeId
-                    val emailLabel = acc.bundle.email.ifBlank { acc.bundle.accountId.ifBlank { "ChatGPT account" } }
-                    OAuthAccountCard(
-                        mark = "codex",
-                        accountLabel = emailLabel,
-                        tier = acc.planType.replaceFirstChar { it.uppercase() }.ifBlank { "OAuth" },
-                        modelCount = acc.modelCount.coerceAtLeast(acc.models.size),
-                        models = acc.models,
-                        sourceLabel = "ChatGPT OAuth",
-                        windows = acc.windows,
-                        active = isActive,
-                        ready = acc.ready,
-                        note = acc.note,
-                        ink = ink,
-                        ground = ground,
-                        dim = dim,
-                        faint = faint,
-                        line = line,
-                        sheet = sheet,
-                        well = well,
-                        warnColor = warnColor,
-                        errColor = errColor,
-                        onUse = { vm.useOAuthAccount("codex", acc.id, emailLabel) },
-                        onSignOut = { vm.removeOAuthAccount("codex", acc.id, emailLabel) },
-                    )
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(sheet)
-                    .border(1.dp, line, RoundedCornerShape(12.dp)),
-            ) {
-                stackedAccounts.forEachIndexed { idx, acc ->
-                    if (idx > 0) HorizontalDivider(thickness = 1.dp, color = line)
-                    StackedCookieRow(
-                        acc = acc,
+                    MoreOptionRow(
+                        icon = Sym.Upload,
+                        title = "Export",
+                        subtitle = if (kimiAccounts.isEmpty()) "Add an account first to export" else "Save your Kimi accounts to a JSON backup file",
+                        enabled = kimiAccounts.isNotEmpty(),
                         ink = ink,
                         dim = dim,
-                        faint = faint,
                         well = well,
                         line = line,
-                        warnColor = warnColor,
-                        errColor = errColor,
-                        onUse = {
-                            haptics.play(H.SELECTION)
-                            vm.setCookieAccountActive(acc.id, acc.name)
+                        onClick = {
+                            moreOpen = false
+                            exportLauncher.launch("sunless-kimi-accounts.json")
                         },
-                        onRemove = {
-                            haptics.play(H.SELECTION)
-                            vm.removeCookie(acc.id)
+                    )
+                } else {
+                    MoreOptionRow(
+                        icon = Sym.Close,
+                        title = if (confirmSignOutAll) "Confirm sign out all?" else "Sign out all",
+                        subtitle = if (codexAccounts.isEmpty()) {
+                            "No Codex accounts signed in"
+                        } else if (confirmSignOutAll) {
+                            "Tap again to remove all Codex accounts"
+                        } else {
+                            "Remove all Codex accounts from Sunless"
+                        },
+                        enabled = codexAccounts.isNotEmpty() && !codexBusy,
+                        ink = if (confirmSignOutAll) errColor else ink,
+                        dim = dim,
+                        well = well,
+                        line = if (confirmSignOutAll) errColor else line,
+                        onClick = {
+                            if (!confirmSignOutAll) {
+                                confirmSignOutAll = true
+                            } else {
+                                confirmSignOutAll = false
+                                moreOpen = false
+                                vm.signOutAllOAuth("codex")
+                            }
                         },
                     )
                 }
             }
         }
+    }
 
-        Spacer(Modifier.height(24.dp))
+    // Built-in 1-click kimi.ai Google Sign-In WebView dialog
+    if (kimiSignInOpen) {
+        KimiSignInDialog(
+            onDismiss = { kimiSignInOpen = false },
+        )
     }
 }
 
-private val ANTIGRAVITY_PLAN_OPTIONS: List<Pair<String?, String>> = listOf(
-    null to "Auto detect",
-    "free" to "Free",
-    "plus" to "AI Plus",
-    "jio-pro" to "Jio Pro",
-    "ai-pro" to "AI Pro",
-    "ultra" to "AI Ultra",
-)
+@Composable
+private fun CookieGuidePanel(
+    provider: String,
+    steps: List<GuideStepSpec>,
+    ink: Color,
+    dim: Color,
+    line: Color,
+    sheet: Color,
+    well: Color,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.background(sheet),
+    ) {
+        // Panel header (.panelhead.cookieguidehead)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            BrandMark(
+                mark = provider,
+                size = 16.dp,
+                monochromeTint = brandMonochromeTint(provider, ink),
+            )
+            Text(
+                text = if (provider == "codex") "Connect Codex" else "How to connect",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = ink,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(well)
+                    .border(1.dp, line, RoundedCornerShape(7.dp))
+                    .springClick(haptic = H.LIGHT, shape = RoundedCornerShape(7.dp)) { onClose() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Sym.Close,
+                    contentDescription = "Close guide",
+                    tint = ink,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = line)
+
+        // Vertical stepper body (.cstepper)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+        ) {
+            steps.forEachIndexed { idx, step ->
+                val isLast = idx == steps.lastIndex
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // Numbered circle + connecting track line
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxHeight(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(well)
+                                .border(1.dp, line, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "${step.num}",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ink,
+                            )
+                        }
+                        if (!isLast) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .weight(1f)
+                                    .padding(vertical = 4.dp)
+                                    .background(line),
+                            )
+                        }
+                    }
+
+                    // Step text content
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(bottom = if (isLast) 8.dp else 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = step.title,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 17.sp,
+                            color = ink,
+                        )
+                        Text(
+                            text = step.note,
+                            fontSize = 11.5.sp,
+                            fontStyle = FontStyle.Italic,
+                            lineHeight = 15.sp,
+                            color = dim,
+                        )
+                        Text(
+                            text = step.detail,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.5.sp,
+                            color = dim.copy(alpha = 0.85f),
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
-private fun OAuthAccountCard(
+private fun GuideCurvedArrow(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val sx = size.width / 64f
+        val sy = size.height / 30f
+        val stroke = Stroke(
+            width = 1.65.dp.toPx(),
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+        val body = Path().apply {
+            moveTo(4f * sx, 18f * sy)
+            cubicTo(14f * sx, 26f * sy, 28f * sx, 24f * sy, 30f * sx, 12f * sy)
+            cubicTo(31f * sx, 5f * sy, 21f * sx, 5f * sy, 21f * sx, 13f * sy)
+            cubicTo(21f * sx, 22f * sy, 42f * sx, 22f * sy, 57f * sx, 15f * sy)
+        }
+        val head = Path().apply {
+            moveTo(50f * sx, 9f * sy)
+            lineTo(58f * sx, 15f * sy)
+            lineTo(51f * sx, 22f * sy)
+        }
+        drawPath(body, color = color, style = stroke)
+        drawPath(head, color = color, style = stroke)
+    }
+}
+
+@Composable
+private fun ProviderSegButton(
     mark: String,
-    accountLabel: String,
-    tier: String,
-    planOverride: String? = null,
-    cooldownNotice: String? = null,
-    modelCount: Int,
-    models: List<String>,
-    sourceLabel: String,
-    windows: List<QuotaWindow>,
+    label: String,
+    count: Int,
     active: Boolean,
-    ready: Boolean,
-    note: String?,
+    ink: Color,
+    ground: Color,
+    dim: Color,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(7.dp)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(if (active) ink else Color.Transparent)
+            .springClick(haptic = H.SELECTION, shape = shape, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        BrandMark(
+            mark = mark,
+            size = 12.dp,
+            monochromeTint = if (active) ground else brandMonochromeTint(mark, ink),
+        )
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (active) ground else dim,
+        )
+        Text(
+            text = "$count",
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.sp,
+            color = if (active) ground.copy(alpha = 0.72f) else dim.copy(alpha = 0.7f),
+        )
+    }
+}
+
+@Composable
+private fun KimiAccountRow(
+    acc: StackedCookieRecord,
+    busy: Boolean,
     ink: Color,
     ground: Color,
     dim: Color,
     faint: Color,
-    line: Color,
-    sheet: Color,
     well: Color,
+    line: Color,
     warnColor: Color,
     errColor: Color,
-    onSelectPlan: ((String?) -> Unit)? = null,
-    onUse: () -> Unit,
-    onSignOut: () -> Unit,
+    onSignInAgain: () -> Unit,
+    onRemove: () -> Unit,
 ) {
-    var modelsExpanded by remember { mutableStateOf(false) }
-    var planMenuOpen by remember { mutableStateOf(false) }
-    val borderColor = when {
-        !ready -> errColor.copy(alpha = 0.65f)
-        active -> ink
-        else -> line
-    }
+    val needsRelogin = acc.status == "warning"
+    val badgeText = if (needsRelogin) "Sign in again" else "Ready"
+    val badgeColor = if (needsRelogin) warnColor else ink
+    val detail = remember(acc) { formatKimiMeta(acc) }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(sheet)
-            .border(if (active) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            BrandMark(mark = mark, size = 20.dp, monochromeTint = brandMonochromeTint(mark, ink))
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            BrandMark(
+                mark = "kimi",
+                size = 20.dp,
+                monochromeTint = brandMonochromeTint("kimi", ink),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = accountLabel,
-                        modifier = Modifier.weight(1f, fill = false),
+                        text = acc.name,
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (onSelectPlan != null) {
-                        Box {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(well)
-                                    .border(1.dp, if (!planOverride.isNullOrBlank()) ink.copy(alpha = 0.45f) else line, RoundedCornerShape(5.dp))
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        role = Role.Button,
-                                    ) { planMenuOpen = true }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Text(
-                                    text = if (!planOverride.isNullOrBlank()) "$tier · Pin" else tier,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.sp,
-                                    color = ink,
-                                    maxLines = 1,
-                                )
-                                Icon(
-                                    imageVector = Sym.ChevronDown,
-                                    contentDescription = "Change plan tier",
-                                    tint = dim,
-                                    modifier = Modifier.size(9.dp),
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = planMenuOpen,
-                                onDismissRequest = { planMenuOpen = false },
-                                containerColor = sheet,
-                            ) {
-                                ANTIGRAVITY_PLAN_OPTIONS.forEach { (value, label) ->
-                                    val selected = planOverride == value
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(
-                                                modifier = Modifier.widthIn(min = 132.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                            ) {
-                                                Text(
-                                                    text = label,
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                                                    color = if (selected) ink else dim,
-                                                )
-                                                if (selected) {
-                                                    Icon(
-                                                        imageVector = Sym.Check,
-                                                        contentDescription = null,
-                                                        tint = ink,
-                                                        modifier = Modifier.size(13.dp),
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        onClick = {
-                                            planMenuOpen = false
-                                            onSelectPlan(value)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        TagPill(tier, ink, well, line)
-                    }
-                    if (active) {
-                        TagPill("Active", ground, ink, ink)
-                    } else {
-                        TagPill("Standby", dim, well, line)
-                    }
+                    TagPill(acc.plan, dim, well, line)
+                    TagPill(badgeText, badgeColor, well, line)
                 }
                 Text(
                     text = listOfNotNull(
-                        modelCount.takeIf { it > 0 }?.let { "$it models available" },
-                        sourceLabel,
+                        acc.masked,
+                        detail.takeIf { it.isNotBlank() },
+                        formatCompactAgo(acc.updatedAt),
                     ).joinToString(" · "),
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    color = dim,
+                    fontSize = 10.5.sp,
+                    color = faint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-            }
-        }
-
-        if (!cooldownNotice.isNullOrBlank()) {
-            Text(
-                text = cooldownNotice,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                color = warnColor,
-            )
-        }
-
-        if (windows.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                windows.forEach { w ->
-                    QuotaWindowRow(
-                        window = w,
-                        ink = ink,
-                        dim = dim,
-                        faint = faint,
-                        warnColor = warnColor,
-                        errColor = errColor,
+                if (!acc.warning.isNullOrBlank()) {
+                    Text(
+                        text = acc.warning,
+                        fontSize = 11.5.sp,
+                        color = warnColor,
                     )
                 }
             }
-        }
-
-        // Model availability chip strip + toggle
-        if (models.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = if (modelsExpanded) "Hide available models (${models.size})" else "Available models (${models.size})",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.5.sp,
-                    color = dim,
-                    modifier = Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.Button,
-                    ) { modelsExpanded = !modelsExpanded },
-                )
-                if (modelsExpanded) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        models.forEach { mid ->
-                            TagPill(mid, dim, well, line)
-                        }
-                    }
-                }
-            }
-        }
-
-        if (!ready && !note.isNullOrBlank()) {
-            Text(text = note, fontSize = 11.5.sp, color = warnColor)
-        } else if (windows.isEmpty() && !note.isNullOrBlank()) {
-            Text(text = note, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = dim)
         }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!active) {
-                    SmallQuietButton("Use", ink, well, line, true, onClick = onUse)
-                }
-                SureButton(
-                    label = "Sign out",
-                    confirmLabel = "Confirm sign out",
-                    ink = errColor,
-                    well = well,
-                    line = line,
-                    onConfirm = onSignOut,
+            if (needsRelogin) {
+                PrimaryPillButton(
+                    text = "Sign in again",
+                    busy = false,
+                    enabled = !busy,
+                    ink = ink,
+                    ground = ground,
+                    onClick = onSignInAgain,
                 )
             }
+            SureButton(
+                label = "Remove",
+                confirmLabel = "Tap to remove",
+                ink = errColor,
+                well = well,
+                line = line,
+                onConfirm = onRemove,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CodexAccountRow(
+    acc: CodexPoolEntry,
+    isActive: Boolean,
+    nowMs: Long,
+    ink: Color,
+    dim: Color,
+    faint: Color,
+    well: Color,
+    line: Color,
+    warnColor: Color,
+    errColor: Color,
+    onUse: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val cooling = (acc.cooldownUntil ?: 0L) > nowMs
+    val badgeText = when {
+        !acc.ready -> "Issue"
+        cooling -> "Cooldown"
+        isActive -> "Active"
+        else -> "Ready"
+    }
+    val badgeColor = when {
+        !acc.ready -> warnColor
+        cooling -> warnColor
+        else -> ink
+    }
+    val emailLabel = acc.bundle.email.ifBlank { acc.bundle.accountId.ifBlank { "ChatGPT account" } }
+    val cooldownNote = if (cooling) {
+        "Cooldown · ${OAuthPools.formatWaitDuration((acc.cooldownUntil ?: nowMs) - nowMs)}"
+    } else {
+        null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            BrandMark(
+                mark = "codex",
+                size = 20.dp,
+                monochromeTint = brandMonochromeTint("codex", ink),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = emailLabel,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    acc.tier?.takeIf { it.isNotBlank() }?.let { tier ->
+                        TagPill(tier, dim, well, line)
+                    }
+                    TagPill(badgeText, badgeColor, well, line)
+                }
+
+                if (acc.windows.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        acc.windows.forEach { w ->
+                            QuotaWindowRow(
+                                window = w,
+                                ink = ink,
+                                dim = dim,
+                                faint = faint,
+                                warnColor = warnColor,
+                                errColor = errColor,
+                            )
+                        }
+                    }
+                } else if (!acc.quotaDetail.isNullOrBlank()) {
+                    Text(
+                        text = acc.quotaDetail,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = dim,
+                    )
+                }
+
+                if (cooldownNote != null) {
+                    Text(text = cooldownNote, fontSize = 11.5.sp, color = warnColor)
+                }
+                if (!acc.note.isNullOrBlank()) {
+                    Text(
+                        text = acc.note,
+                        fontSize = 11.5.sp,
+                        color = if (!acc.ready) warnColor else dim,
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!isActive) {
+                QuietPillButton(
+                    text = "Use",
+                    busy = false,
+                    enabled = true,
+                    ink = ink,
+                    well = well,
+                    line = line,
+                    onClick = onUse,
+                )
+            }
+            SureButton(
+                label = "Remove",
+                confirmLabel = "Tap to remove",
+                ink = errColor,
+                well = well,
+                line = line,
+                onConfirm = onRemove,
+            )
         }
     }
 }
@@ -1170,10 +1326,9 @@ private fun QuotaWindowRow(
             fontFamily = FontFamily.Monospace,
             fontSize = 11.sp,
             color = dim,
-            modifier = Modifier.width(74.dp),
+            modifier = Modifier.width(66.dp),
             maxLines = 1,
         )
-        // 14-cell segmented quota meter matching Desktop QuotaMeters
         Row(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -1183,9 +1338,7 @@ private fun QuotaWindowRow(
                     modifier = Modifier
                         .size(width = 6.dp, height = 10.dp)
                         .clip(RoundedCornerShape(1.5.dp))
-                        .background(
-                            if (i < litCells) toneColor else ink.copy(alpha = 0.14f),
-                        ),
+                        .background(if (i < litCells) toneColor else ink.copy(alpha = 0.14f)),
                 )
             }
         }
@@ -1201,117 +1354,175 @@ private fun QuotaWindowRow(
 }
 
 @Composable
-private fun StackedCookieRow(
-    acc: StackedCookieRecord,
-    ink: Color,
+private fun EmptySectionCard(
+    text: String,
     dim: Color,
-    faint: Color,
-    well: Color,
+    sheet: Color,
     line: Color,
-    warnColor: Color,
-    errColor: Color,
-    onUse: () -> Unit,
-    onRemove: () -> Unit,
 ) {
-    val detail = remember(acc) { formatCookieMeta(acc) }
-    val statusText = when {
-        acc.status == "warning" -> "Check"
-        acc.active && acc.provider == "aistudio" -> "Active"
-        else -> "Stacked"
-    }
-    val statusColor = if (acc.status == "warning") warnColor else ink
-    val tierBadge = acc.meta["tier_label"]?.takeIf { it.isNotBlank() } ?: acc.plan
-    val cooldown = remember(acc.id, acc.updatedAt) {
-        if (acc.provider == "aistudio") app.sunless.mobile.engine.AiStudioEngine.getAccountCooldown(acc.id) else null
-    }
-
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .clip(RoundedCornerShape(12.dp))
+            .background(sheet.copy(alpha = 0.88f))
+            .border(1.dp, line, RoundedCornerShape(12.dp))
+            .padding(20.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        BrandMark(
-            mark = acc.provider,
-            size = 18.dp,
-            monochromeTint = brandMonochromeTint(acc.provider, ink),
-        )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = acc.name,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.Medium,
-                color = ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                TagPill(tierBadge, dim, well, line)
-                TagPill(statusText, statusColor, well, line)
-            }
-            Text(
-                text = listOfNotNull(
-                    if (acc.provider == "aistudio") null else acc.masked,
-                    detail.takeIf { it.isNotBlank() },
-                    formatCompactAgo(acc.updatedAt),
-                ).joinToString(" · "),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.5.sp,
-                color = faint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (cooldown != null) {
-                val minsLeft = ((cooldown.untilMs - System.currentTimeMillis()) / 60_000L).coerceAtLeast(1L)
-                Text(text = "Cooldown · ${minsLeft}m left (${cooldown.reason})", fontSize = 11.sp, color = warnColor)
-            } else if (!acc.warning.isNullOrBlank()) {
-                Text(text = acc.warning, fontSize = 11.sp, color = warnColor)
-            }
-        }
-        if (acc.provider == "aistudio" && !acc.active) {
-            SmallQuietButton(
-                text = "Use",
-                ink = ink,
-                well = well,
-                line = line,
-                enabled = true,
-                onClick = onUse,
-            )
-        }
-        SureButton(
-            label = "Remove",
-            confirmLabel = "Confirm",
-            ink = errColor,
-            well = well,
-            line = line,
-            onConfirm = onRemove,
+        Text(
+            text = text,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+            color = dim,
         )
     }
 }
 
-private fun formatCookieMeta(acc: StackedCookieRecord): String {
-    val m = acc.meta
-    val parts = mutableListOf<String>()
-    val exp = m["exp"]?.toLongOrNull() ?: 0L
-    if (exp > 0L) {
-        val dateStr = runCatching {
-            SimpleDateFormat("MMM d", Locale.US).format(Date(exp * 1000L))
-        }.getOrNull()
-        if (!dateStr.isNullOrBlank()) parts.add("exp $dateStr")
+@Composable
+private fun GearIconButton(
+    active: Boolean,
+    ink: Color,
+    ground: Color,
+    well: Color,
+    line: Color,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(shape)
+            .background(if (active) ink else well)
+            .border(1.dp, if (active) ink else line, shape)
+            .springClick(haptic = H.LIGHT, shape = shape, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Sym.Gear,
+            contentDescription = "More options",
+            tint = if (active) ground else ink,
+            modifier = Modifier.size(15.dp),
+        )
     }
-    if (acc.provider == "aistudio") {
-        m["authuser"]?.let { parts.add("u/$it") }
-        m["model_count"]?.let { parts.add("$it models") }
-        if (m["has_psidts"] != null) parts.add(if (m["has_psidts"] == "true") "1PSIDTS ok" else "1PSIDTS optional")
+}
+
+@Composable
+private fun MoreOptionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    ink: Color,
+    dim: Color,
+    well: Color,
+    line: Color,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(well)
+            .border(1.dp, line, shape)
+            .springClick(enabled = enabled, haptic = H.LIGHT, shape = shape, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) ink else ink.copy(alpha = 0.35f),
+            modifier = Modifier.size(16.dp),
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) ink else ink.copy(alpha = 0.35f),
+            )
+            Text(
+                text = subtitle,
+                fontSize = 11.5.sp,
+                lineHeight = 15.sp,
+                color = if (enabled) dim else dim.copy(alpha = 0.45f),
+            )
+        }
     }
-    if (acc.provider == "gemini" && m["kind"] != "api_key" && m["has_psidts"] != null) {
-        parts.add(if (m["has_psidts"] == "true") "1PSIDTS ok" else "1PSIDTS missing")
+}
+
+@Composable
+private fun PrimaryPillButton(
+    text: String,
+    busy: Boolean,
+    enabled: Boolean,
+    ink: Color,
+    ground: Color,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(8.dp)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(if (enabled) ink else ink.copy(alpha = 0.35f))
+            .springClick(enabled = enabled, haptic = H.CONFIRM, shape = shape, onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                strokeWidth = 1.6.dp,
+                color = ground,
+            )
+        }
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = ground,
+        )
     }
-    return parts.joinToString(" · ")
+}
+
+@Composable
+private fun QuietPillButton(
+    text: String,
+    busy: Boolean,
+    enabled: Boolean,
+    ink: Color,
+    well: Color,
+    line: Color,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(8.dp)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(well)
+            .border(1.dp, line, shape)
+            .springClick(enabled = enabled, haptic = H.SELECTION, shape = shape, onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(11.dp),
+                strokeWidth = 1.5.dp,
+                color = ink,
+            )
+        }
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (enabled) ink else ink.copy(alpha = 0.38f),
+        )
+    }
 }
 
 @Composable
@@ -1339,32 +1550,6 @@ private fun TagPill(
 }
 
 @Composable
-private fun SmallQuietButton(
-    text: String,
-    ink: Color,
-    well: Color,
-    line: Color,
-    enabled: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
-            .background(well)
-            .border(1.dp, line, RoundedCornerShape(7.dp))
-            .springClick(enabled = enabled, haptic = H.SELECTION, shape = RoundedCornerShape(7.dp), onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-    ) {
-        Text(
-            text = text,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = if (enabled) ink else ink.copy(alpha = 0.35f),
-        )
-    }
-}
-
-@Composable
 private fun SureButton(
     label: String,
     confirmLabel: String,
@@ -1374,11 +1559,18 @@ private fun SureButton(
     onConfirm: () -> Unit,
 ) {
     var armed by remember { mutableStateOf(false) }
+    LaunchedEffect(armed) {
+        if (armed) {
+            delay(3200L)
+            armed = false
+        }
+    }
+    val shape = RoundedCornerShape(8.dp)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
+            .clip(shape)
             .background(if (armed) ink.copy(alpha = 0.14f) else well)
-            .border(1.dp, if (armed) ink else line, RoundedCornerShape(7.dp))
+            .border(1.dp, if (armed) ink else line, shape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1391,13 +1583,29 @@ private fun SureButton(
                     onConfirm()
                 }
             }
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 11.dp, vertical = 7.dp),
     ) {
         Text(
             text = if (armed) confirmLabel else label,
-            fontSize = 11.5.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
             color = ink,
         )
     }
+}
+
+private fun formatKimiMeta(acc: StackedCookieRecord): String {
+    val m = acc.meta
+    val parts = mutableListOf<String>()
+    val modelCount = m["model_count"]?.toIntOrNull() ?: 0
+    if (modelCount > 0) parts.add("$modelCount models")
+    m["email"]?.takeIf { it.isNotBlank() }?.let { parts.add(it) }
+    val exp = m["exp"]?.toLongOrNull() ?: 0L
+    if (exp > 0L) {
+        val dateStr = runCatching {
+            SimpleDateFormat("MMM d", Locale.US).format(Date(exp * 1000L))
+        }.getOrNull()
+        if (!dateStr.isNullOrBlank()) parts.add("exp $dateStr")
+    }
+    return parts.joinToString(" · ")
 }
