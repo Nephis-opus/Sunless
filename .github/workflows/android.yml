@@ -40,7 +40,7 @@ jobs:
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses >/dev/null 2>&1 || true
-          "$SDKM" "platform-tools" "platforms;android-37" "build-tools;37.0.0"
+          "$SDKM" "platform-tools" "platforms;android-37.0" "build-tools;37.0.0"
 
       - name: Setup persistent release keystore
         id: keystore
