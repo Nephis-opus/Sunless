@@ -252,8 +252,8 @@ fun SingularityWebShell(
     activeTab: String = "orbit:discover",
 ) {
     val ctx = LocalContext.current
-    val settings = LocalS.current
-    val themeName = if (settings.isDark) "dark" else "light"
+    val appSettings = LocalS.current
+    val themeName = if (appSettings.isDark) "dark" else "light"
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var loginRequest by remember { mutableStateOf<Pair<Boolean, (String?) -> Unit>?>(null) }
     var filePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
@@ -330,11 +330,11 @@ fun SingularityWebShell(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
-                    setBackgroundColor(if (settings.isDark) AndroidColor.parseColor("#080807") else AndroidColor.parseColor("#F5F4F0"))
+                    setBackgroundColor(if (appSettings.isDark) AndroidColor.parseColor("#080807") else AndroidColor.parseColor("#F5F4F0"))
                     WebView.setWebContentsDebuggingEnabled(true)
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    settings.apply {
+                    this.settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
                         mediaPlaybackRequiresUserGesture = false

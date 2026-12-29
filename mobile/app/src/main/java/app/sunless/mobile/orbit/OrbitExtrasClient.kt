@@ -492,7 +492,7 @@ object OrbitExtrasClient {
         val localByUpstream = client.store.getSessions().associateBy { it.upstreamChatId }
         for (item in rawChats) {
             val c = item as? JsonObject ?: continue
-            val cid = c.longVal("id", "chat_id", "chatId")
+            val cid = c.longVal("id", "chat_id", "chatId") ?: 0L
             if (cid <= 0L) continue
             chatIds.add(cid)
             localByUpstream[cid]?.let { sessions.add(it) }
