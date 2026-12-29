@@ -80,10 +80,20 @@ function reveal(change: () => void, at?: { x: number; y: number }) {
 const failure = (t: string) => /\b(fail(ed|s)?|error|could ?n[o']t|cannot|can't|not found|denied|refused|unable|timed out|crash)/i.test(t)
 
 export function App() {
-  const [theme, setThemeState] = useState<'dark' | 'light'>(saved('theme', 'dark'))
+  const isAndroidShell =
+    typeof window !== 'undefined' &&
+    (((window as unknown as { hs?: { platform?: string } }).hs?.platform === 'android') ||
+      document.documentElement.dataset.platform === 'android')
+  const [theme, setThemeState] = useState<'dark' | 'light'>(() => {
+    if (isAndroidShell) {
+      const initTheme = (window as unknown as { __hsInitialTheme?: string }).__hsInitialTheme
+      if (initTheme === 'light' || initTheme === 'dark') return initTheme
+    }
+    return saved('theme', 'dark')
+  })
   const [zoom, setZoom] = useState({ level: 2.5, defaultLevel: 2.5 })
   const look: Look = 'sunless'
-  const [ready, setReady] = useState<boolean>(() => saved('ready', false))
+  const [ready, setReady] = useState<boolean>(() => isAndroidShell || saved('ready', false))
   const [tourOpen, setTourOpen] = useState(false)
   const [arriving, setArriving] = useState(false)
   const [view, setView] = useState<View>(() => {
@@ -196,8 +206,12 @@ export function App() {
   }, [theme])
   useLayoutEffect(() => { document.documentElement.dataset.look = look; keep('look', look) }, [look])
   useLayoutEffect(() => {
+    if (isAndroidShell) {
+      document.documentElement.dataset.platform = 'android'
+      return
+    }
     document.documentElement.dataset.platform = /^Win/.test(navigator.platform) ? 'win32' : /Mac/.test(navigator.platform) ? 'darwin' : 'linux'
-  }, [])
+  }, [isAndroidShell])
 
   const searchButton = useRef<HTMLButtonElement>(null)
   const listed = useRef(new Set<string>())
@@ -330,7 +344,11 @@ export function App() {
   }
 
   useEffect(() => {
-    const win = window as unknown as { __hsNavigate?: (target: string) => void }
+    const win = window as unknown as {
+      __hsNavigate?: (target: string) => void
+      __hsBack?: () => boolean
+      __hsSetTheme?: (t: 'dark' | 'light') => void
+    }
     win.__hsNavigate = (target: string) => {
       const t = String(target || '').trim()
       if (!t) return
@@ -360,8 +378,36 @@ export function App() {
         setView({ name: t } as View)
       }
     }
-    return () => { delete win.__hsNavigate }
-  }, [clearCollabUnread])
+    win.__hsBack = () => {
+      if (palette) {
+        setPalette(false)
+        return true
+      }
+      if (collabChatOpen) {
+        setCollabChatOpen(false)
+        return true
+      }
+      if (view.name === 'orbit' || view.name === 'creator') {
+        const ev = new CustomEvent('sunless:nav', { detail: { dir: 'back' }, cancelable: true })
+        const notHandled = window.dispatchEvent(ev)
+        if (!notHandled) return true
+      }
+      return false
+    }
+    win.__hsSetTheme = (t: 'dark' | 'light') => {
+      if (t === 'dark' || t === 'light') setThemeState(t)
+    }
+    return () => {
+      delete win.__hsNavigate
+      delete win.__hsBack
+      delete win.__hsSetTheme
+    }
+  }, [clearCollabUnread, palette, collabChatOpen, view.name])
+
+  useEffect(() => {
+    if (!isAndroidShell) return
+    void desk.call('orbit:counts', orbitCounts).catch(() => {})
+  }, [isAndroidShell, orbitCounts])
   const lastSel = useRef<DOMRect | null>(null)
   const selRoomPos = view.name === 'room' ? `${rooms.findIndex((r) => r.id === view.id)}:${showArchived ? archived.findIndex((r) => r.id === view.id) : -1}` : ''
   const selKey = loaded && ready ? `${view.name}:${view.name === 'orbit' ? orbitTab : view.name === 'creator' ? creatorTab : view.name === 'room' ? view.id : ''}:${selRoomPos}:${needs > 0}:${showArchived}:${look}` : ''
@@ -587,11 +633,11 @@ export function App() {
 
   // Auto-launch the interactive tour once after onboarding finishes (replayable from Settings or Ctrl+K).
   useEffect(() => {
-    if (!loaded || !ready) return
+    if (!loaded || !ready || isAndroidShell) return
     if (saved<boolean>('tour.v1', false)) return
     const t = setTimeout(() => setTourOpen(true), 420)
     return () => clearTimeout(t)
-  }, [loaded, ready])
+  }, [loaded, ready, isAndroidShell])
 
   const closeTour = useCallback(() => {
     keep('tour.v1', true)

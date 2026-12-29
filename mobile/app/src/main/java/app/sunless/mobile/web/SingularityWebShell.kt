@@ -2,8 +2,12 @@ package app.sunless.mobile.web
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.net.Uri
+import android.os.Message
+import android.util.Base64
 import android.util.Log
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -15,9 +19,9 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +32,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -35,12 +40,14 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,15 +63,33 @@ import app.sunless.mobile.data.Net
 import app.sunless.mobile.orbit.JANITOR_WEB_URL
 import app.sunless.mobile.orbit.ORBIT_INPAGE_SESSION_PROBE
 import app.sunless.mobile.orbit.orbitJson
+import app.sunless.mobile.orbit.parseJanitorSessionInput
 import app.sunless.mobile.ui.MainViewModel
+import app.sunless.mobile.ui.components.LocalS
 import app.sunless.mobile.ui.components.Sym
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.serializer
 import okhttp3.Request
 import java.io.ByteArrayInputStream
+import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 private const val LOCAL_ORIGIN = "https://singularity.local"
+private const val ORBIT_CHROME_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+private val JANITOR_HOST_RE = Regex("(?:^|\\.)(?:janitorai\\.com|jani\\.com)$", RegexOption.IGNORE_CASE)
+private val JANITOR_COOKIE_ORIGINS = listOf(
+    "https://janitorai.com",
+    "https://www.janitorai.com",
+    "https://jani.com",
+    "https://www.jani.com",
+)
 
 /**
  * Injected synchronously into <head> of index.html BEFORE Vite's module script runs,
@@ -75,6 +100,9 @@ private const val HS_BRIDGE_HEAD_SCRIPT = """
 (function() {
   document.documentElement.setAttribute('data-platform', 'android');
   document.documentElement.setAttribute('data-layout', 'phone');
+  if (window.__hsInitialTheme) {
+    document.documentElement.setAttribute('data-theme', window.__hsInitialTheme);
+  }
   var pending = Object.create(null);
   var listeners = Object.create(null);
   var seq = 0;
@@ -141,6 +169,82 @@ private const val HS_BRIDGE_HEAD_SCRIPT = """
 </script>
 """
 
+/** Surgically clears ONLY JanitorAI / jani.com cookies (preserving Kimi & Google account chooser). */
+private fun clearJanitorCookiesOnly() {
+    runCatching {
+        val cm = CookieManager.getInstance()
+        val domainMap = listOf(
+            "https://janitorai.com" to listOf(null, ".janitorai.com", "janitorai.com", "www.janitorai.com"),
+            "https://www.janitorai.com" to listOf(null, ".janitorai.com", "www.janitorai.com"),
+            "https://jani.com" to listOf(null, ".jani.com", "jani.com", "www.jani.com"),
+            "https://www.jani.com" to listOf(null, ".jani.com", "www.jani.com"),
+        )
+        for ((origin, domains) in domainMap) {
+            val raw = cm.getCookie(origin).orEmpty()
+            for (part in raw.split(';')) {
+                val eq = part.indexOf('=')
+                if (eq <= 0) continue
+                val name = part.substring(0, eq).trim()
+                if (name.isEmpty()) continue
+                // Keep Cloudflare cf_clearance so Turnstile doesn't force extra challenges
+                if (name.equals("cf_clearance", ignoreCase = true)) continue
+                for (dom in domains) {
+                    val domPart = if (dom != null) "; Domain=$dom" else ""
+                    cm.setCookie(origin, "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/$domPart; Secure")
+                    cm.setCookie(origin, "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/$domPart")
+                }
+            }
+        }
+        cm.flush()
+    }
+}
+
+/**
+ * Extracts Supabase chunked auth-token cookies from CookieManager as a fallback alongside localStorage,
+ * matching PC desktop/electron/main.ts `extractFromAuthWindow`.
+ */
+private fun extractSupabaseCookieSession(url: String): String? {
+    val cm = CookieManager.getInstance()
+    val rawHeader = runCatching { cm.getCookie(url) }.getOrNull().orEmpty()
+    if (rawHeader.isBlank()) return null
+    val chunks = rawHeader.split(';')
+        .mapNotNull { part ->
+            val eq = part.indexOf('=')
+            if (eq <= 0) return@mapNotNull null
+            val name = part.substring(0, eq).trim()
+            val value = part.substring(eq + 1).trim()
+            if (name.contains("auth-token", ignoreCase = true) &&
+                !name.contains("verifier", ignoreCase = true) &&
+                !name.contains("flow", ignoreCase = true) &&
+                value.isNotEmpty()
+            ) {
+                name to value
+            } else {
+                null
+            }
+        }
+        .sortedBy { it.first }
+    if (chunks.isEmpty()) return null
+    var joined = runCatching { URLDecoder.decode(chunks.joinToString("") { it.second }, "UTF-8") }
+        .getOrDefault(chunks.joinToString("") { it.second })
+    if (joined.startsWith("base64-")) {
+        val b64 = joined.removePrefix("base64-").replace('-', '+').replace('_', '/')
+        joined = runCatching {
+            String(Base64.decode(b64, Base64.DEFAULT), StandardCharsets.UTF_8)
+        }.getOrDefault(joined)
+    }
+    return joined.takeIf { it.isNotBlank() }
+}
+
+private fun isFreshValidJanitorSession(raw: String): Boolean {
+    val parsed = parseJanitorSessionInput(raw) ?: return false
+    if (parsed.accessToken.isBlank()) return false
+    val nowSec = System.currentTimeMillis() / 1000L
+    // Reject already-expired or <60s remaining leftover tokens (matches PC main.ts guardrail)
+    if (parsed.expiresAtSec > 0L && parsed.expiresAtSec <= nowSec + 60L) return false
+    return true
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun SingularityWebShell(
@@ -148,10 +252,13 @@ fun SingularityWebShell(
     activeTab: String = "orbit:discover",
 ) {
     val ctx = LocalContext.current
+    val settings = LocalS.current
+    val themeName = if (settings.isDark) "dark" else "light"
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var loginRequest by remember { mutableStateOf<Pair<Boolean, (String?) -> Unit>?>(null) }
     var filePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val initialTab = remember { activeTab }
+    val initialTheme = remember { themeName }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
@@ -166,7 +273,13 @@ fun SingularityWebShell(
             context = ctx.applicationContext,
             vm = vm,
             webViewProvider = { webViewRef },
-            onRequestOrbitLogin = { fresh, cb -> loginRequest = fresh to cb },
+            onRequestOrbitLogin = { fresh, cb ->
+                if (loginRequest != null) {
+                    cb(null)
+                } else {
+                    loginRequest = fresh to cb
+                }
+            },
         )
     }
 
@@ -176,14 +289,28 @@ fun SingularityWebShell(
         wv.evaluateJavascript("window.__hsNavigate && window.__hsNavigate($tabJs);", null)
     }
 
+    LaunchedEffect(themeName, webViewRef) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val tJs = orbitJson.encodeToString(String.serializer(), themeName)
+        wv.evaluateJavascript("window.__hsSetTheme && window.__hsSetTheme($tJs);", null)
+    }
+
     DisposableEffect(bridge) {
         onDispose { bridge.dispose() }
     }
 
     BackHandler(enabled = loginRequest == null) {
-        webViewRef?.evaluateJavascript("window.__hsBack ? window.__hsBack() : false;") { res ->
-            if (res != "true" && webViewRef?.canGoBack() == true) {
-                webViewRef?.goBack()
+        val wv = webViewRef
+        if (wv == null) {
+            vm.setTab("room")
+            return@BackHandler
+        }
+        wv.evaluateJavascript("window.__hsBack ? window.__hsBack() : false;") { res ->
+            if (res == "true") return@evaluateJavascript
+            if (activeTab != "orbit:discover" && activeTab.startsWith("orbit:")) {
+                vm.setTab("orbit:discover")
+            } else {
+                vm.setTab("room")
             }
         }
     }
@@ -191,7 +318,7 @@ fun SingularityWebShell(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF080807))
+            .background(MaterialTheme.colorScheme.background)
             .navigationBarsPadding()
             .imePadding(),
     ) {
@@ -203,7 +330,7 @@ fun SingularityWebShell(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
-                    setBackgroundColor(AndroidColor.parseColor("#080807"))
+                    setBackgroundColor(if (settings.isDark) AndroidColor.parseColor("#080807") else AndroidColor.parseColor("#F5F4F0"))
                     WebView.setWebContentsDebuggingEnabled(true)
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -215,11 +342,12 @@ fun SingularityWebShell(
                         allowContentAccess = true
                         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                         textZoom = 100
+                        userAgentString = ORBIT_CHROME_UA
                     }
                     addJavascriptInterface(bridge, "__androidHs")
                     webChromeClient = object : WebChromeClient() {
                         override fun onConsoleMessage(cm: ConsoleMessage): Boolean {
-                            Log.i("SingularityWeb", "${cm.messageLevel()}: ${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")
+                            Log.i("SunlessWeb", "${cm.messageLevel()}: ${cm.message()} (${cm.sourceId()}:${cm.lineNumber()})")
                             return true
                         }
 
@@ -240,7 +368,11 @@ fun SingularityWebShell(
                             }
                         }
                     }
-                    webViewClient = SingularityAssetWebViewClient(context.applicationContext, initialTab)
+                    webViewClient = SingularityAssetWebViewClient(
+                        appCtx = context.applicationContext,
+                        initialTab = initialTab,
+                        initialTheme = initialTheme,
+                    )
                     webViewRef = this
                     loadUrl("$LOCAL_ORIGIN/index.html")
                 }
@@ -266,19 +398,35 @@ fun SingularityWebShell(
 private class SingularityAssetWebViewClient(
     private val appCtx: Context,
     private val initialTab: String,
+    private val initialTheme: String,
 ) : WebViewClient() {
+
+    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+        val uri = request?.url ?: return false
+        val host = uri.host?.lowercase().orEmpty()
+        if (host == "singularity.local") return false
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme == "http" || scheme == "https") {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                appCtx.startActivity(intent)
+            }
+            return true
+        }
+        return true
+    }
 
     override fun onPageFinished(view: WebView, url: String?) {
         super.onPageFinished(view, url)
         view.evaluateJavascript(
-            "(function(){var r=document.getElementById('root');return 'rootLen='+(r?r.innerHTML.length:-1)+' w='+window.innerWidth+' h='+window.innerHeight+' hs='+(!!window.hs);})()",
+            "(function(){var r=document.getElementById('root');return 'rootLen='+(r?r.innerHTML.length:-1)+' w='+window.innerWidth+' h='+window.innerHeight+' hs='+(!!window.hs)+' plat='+document.documentElement.dataset.platform;})()",
         ) { info ->
-            Log.i("SingularityWeb", "onPageFinished url=$url $info")
+            Log.i("SunlessWeb", "onPageFinished url=$url $info")
         }
     }
 
     override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
-        Log.e("SingularityWeb", "onRenderProcessGone didCrash=${detail.didCrash()}")
+        Log.e("SunlessWeb", "onRenderProcessGone didCrash=${detail.didCrash()}")
         return true
     }
 
@@ -286,7 +434,7 @@ private class SingularityAssetWebViewClient(
         val uri = request.url ?: return null
         val host = uri.host?.lowercase().orEmpty()
 
-        // 1) Serve local built desktop/dist bundle + LoreGate Anime proxy + Bio assets
+        // 1) Serve local built desktop/out/renderer bundle + LoreGate Anime proxy
         if (host == "singularity.local") {
             val path = uri.path.orEmpty()
             if (path.startsWith("/__loregate/")) {
@@ -326,7 +474,7 @@ private class SingularityAssetWebViewClient(
     }
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-        Log.e("SingularityWeb", "WebResourceError ${error.errorCode} ${error.description} url=${request.url}")
+        Log.e("SunlessWeb", "WebResourceError ${error.errorCode} ${error.description} url=${request.url}")
     }
 
     private fun serveLocalAsset(uri: Uri): WebResourceResponse {
@@ -342,7 +490,8 @@ private class SingularityAssetWebViewClient(
                     )
                     .replace(" crossorigin ", " ")
                     .replace(" crossorigin>", ">")
-                val tabInitScript = "<script>window.__hsInitialTab=${orbitJson.encodeToString(String.serializer(), initialTab)};</script>"
+                val tabInitScript =
+                    "<script>window.__hsInitialTab=${orbitJson.encodeToString(String.serializer(), initialTab)};window.__hsInitialTheme=${orbitJson.encodeToString(String.serializer(), initialTheme)};</script>"
                 val injected = if (html.contains("<head>")) {
                     html.replaceFirst("<head>", "<head>\n$tabInitScript\n$HS_BRIDGE_HEAD_SCRIPT")
                 } else {
@@ -375,7 +524,7 @@ private class SingularityAssetWebViewClient(
                 )
             }
         } catch (t: Throwable) {
-            Log.w("SingularityWeb", "Asset miss: $assetPath (${t.message})")
+            Log.w("SunlessWeb", "Asset miss: $assetPath (${t.message})")
             if (!rawPath.contains(".")) {
                 return serveLocalAsset(Uri.parse("$LOCAL_ORIGIN/index.html"))
             }
@@ -387,7 +536,7 @@ private class SingularityAssetWebViewClient(
         return runCatching {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+                .header("User-Agent", ORBIT_CHROME_UA)
                 .build()
             val resp = Net.client.newCall(req).execute()
             if (!resp.isSuccessful) {
@@ -437,44 +586,100 @@ private class SingularityAssetWebViewClient(
 }
 
 @SuppressLint("SetJavaScriptEnabled")
+private fun configureOrbitLoginWebView(wv: WebView) {
+    wv.settings.apply {
+        javaScriptEnabled = true
+        domStorageEnabled = true
+        databaseEnabled = true
+        useWideViewPort = true
+        loadWithOverviewMode = true
+        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        javaScriptCanOpenWindowsAutomatically = true
+        setSupportMultipleWindows(true)
+        userAgentString = ORBIT_CHROME_UA
+    }
+    CookieManager.getInstance().apply {
+        setAcceptCookie(true)
+        setAcceptThirdPartyCookies(wv, true)
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun OrbitWebLoginOverlay(
     freshAccount: Boolean,
     onCaptured: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var wvRef by remember { mutableStateOf<WebView?>(null) }
-    var done by remember { mutableStateOf(false) }
+    val mainWvRef = remember { AtomicReference<WebView?>(null) }
+    val popupWvRef = remember { AtomicReference<WebView?>(null) }
+    val capturedRef = remember { AtomicBoolean(false) }
+    val clearedStorageRef = remember { AtomicBoolean(!freshAccount) }
+    var loadProgress by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(wvRef) {
-        val wv = wvRef ?: return@LaunchedEffect
-        if (freshAccount) delay(1500)
-        while (!done) {
-            delay(1600)
+    fun tryAcceptSession(raw: String) {
+        if (capturedRef.get()) return
+        if (!isFreshValidJanitorSession(raw)) return
+        if (capturedRef.compareAndSet(false, true)) {
+            onCaptured(raw)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (freshAccount) {
+            withContext(Dispatchers.IO) { clearJanitorCookiesOnly() }
+        }
+        mainWvRef.get()?.loadUrl("$JANITOR_WEB_URL/login")
+
+        while (isActive && !capturedRef.get()) {
+            delay(900L)
+            if (capturedRef.get()) break
+            val wv = mainWvRef.get() ?: continue
+            val curUrl = wv.url.orEmpty()
+            val host = runCatching { Uri.parse(curUrl).host.orEmpty() }.getOrDefault("")
+            if (!JANITOR_HOST_RE.containsMatchIn(host)) continue
+
+            // 1. Probe localStorage (ORBIT_INPAGE_SESSION_PROBE)
             wv.evaluateJavascript(ORBIT_INPAGE_SESSION_PROBE) { raw ->
-                if (!done && raw != null && raw != "null" && raw.length > 40) {
+                if (!capturedRef.get() && raw != null && raw != "null" && raw.length > 40) {
                     val unquoted = runCatching {
                         orbitJson.decodeFromString(String.serializer(), raw)
                     }.getOrDefault(raw)
-                    if (unquoted.contains("access_token")) {
-                        done = true
-                        onCaptured(unquoted)
-                    }
+                    tryAcceptSession(unquoted)
+                }
+            }
+
+            // 2. Fallback: chunked Supabase auth-token cookies from CookieManager
+            if (!capturedRef.get()) {
+                val fromCookie = withContext(Dispatchers.IO) { extractSupabaseCookieSession(curUrl) }
+                if (fromCookie != null) {
+                    tryAcceptSession(fromCookie)
                 }
             }
         }
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching { popupWvRef.getAndSet(null)?.apply { stopLoading(); destroy() } }
+            runCatching { mainWvRef.getAndSet(null)?.apply { stopLoading(); destroy() } }
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xFF080807))
                 .statusBarsPadding()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .imePadding(),
         ) {
             Row(
                 modifier = Modifier
@@ -487,28 +692,111 @@ private fun OrbitWebLoginOverlay(
                     IconButton(onClick = onDismiss) {
                         Icon(Sym.Close, contentDescription = "Close", tint = Color(0xFFF2F0EA))
                     }
-                    Text("Sign in to JanitorAI", color = Color(0xFFF2F0EA), style = MaterialTheme.typography.titleMedium)
+                    Text("Sign in with JanitorAI", color = Color(0xFFF2F0EA), style = MaterialTheme.typography.titleMedium)
+                }
+                IconButton(onClick = { mainWvRef.get()?.reload() }) {
+                    Icon(Sym.Refresh, contentDescription = "Reload", tint = Color(0xFFF2F0EA))
                 }
             }
-            HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF222220))
+            if (loadProgress in 1..99) {
+                LinearProgressIndicator(
+                    progress = { loadProgress / 100f },
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                    color = Color(0xFFF2F0EA),
+                    trackColor = Color(0xFF222220),
+                )
+            } else {
+                HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF222220))
+            }
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 factory = { ctx ->
-                    WebView(ctx).apply {
+                    val frame = FrameLayout(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT,
                         )
-                        val cm = CookieManager.getInstance()
-                        cm.setAcceptCookie(true)
-                        cm.setAcceptThirdPartyCookies(this, true)
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                        webViewClient = WebViewClient()
-                        wvRef = this
-                        loadUrl(JANITOR_WEB_URL)
                     }
+                    val mainWv = WebView(ctx).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        configureOrbitLoginWebView(this)
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                                val s = request?.url?.scheme?.lowercase().orEmpty()
+                                return s != "https" && s != "http" && s != "about"
+                            }
+
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                super.onPageStarted(view, url, favicon)
+                                val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
+                                if (JANITOR_HOST_RE.containsMatchIn(host) && clearedStorageRef.compareAndSet(false, true)) {
+                                    view?.evaluateJavascript("try{localStorage.clear();sessionStorage.clear();}catch(e){}", null)
+                                }
+                            }
+                        }
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                loadProgress = newProgress
+                            }
+
+                            override fun onCreateWindow(
+                                view: WebView?,
+                                isDialog: Boolean,
+                                isUserGesture: Boolean,
+                                resultMsg: Message?,
+                            ): Boolean {
+                                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                                popupWvRef.getAndSet(null)?.let { old ->
+                                    frame.removeView(old)
+                                    old.destroy()
+                                }
+                                val child = WebView(ctx).apply {
+                                    layoutParams = FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                    )
+                                    configureOrbitLoginWebView(this)
+                                    webViewClient = object : WebViewClient() {
+                                        override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                                            val s = req?.url?.scheme?.lowercase().orEmpty()
+                                            return s != "https" && s != "http" && s != "about"
+                                        }
+                                    }
+                                    webChromeClient = object : WebChromeClient() {
+                                        override fun onProgressChanged(v: WebView?, p: Int) {
+                                            loadProgress = p
+                                        }
+                                        override fun onCloseWindow(window: WebView?) {
+                                            val w = window ?: return
+                                            frame.removeView(w)
+                                            if (popupWvRef.get() === w) popupWvRef.set(null)
+                                            w.destroy()
+                                        }
+                                    }
+                                }
+                                popupWvRef.set(child)
+                                frame.addView(child)
+                                transport.webView = child
+                                resultMsg.sendToTarget()
+                                return true
+                            }
+
+                            override fun onCloseWindow(window: WebView?) {
+                                val w = window ?: return
+                                if (w !== mainWvRef.get()) {
+                                    frame.removeView(w)
+                                    if (popupWvRef.get() === w) popupWvRef.set(null)
+                                    w.destroy()
+                                }
+                            }
+                        }
+                    }
+                    mainWvRef.set(mainWv)
+                    frame.addView(mainWv)
+                    frame
                 },
             )
         }

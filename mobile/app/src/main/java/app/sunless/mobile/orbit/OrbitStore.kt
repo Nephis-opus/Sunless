@@ -33,6 +33,7 @@ class OrbitStore {
     private var followingIds = ArrayList<String>()
     private var personas = ArrayList<OrbitPersona>()
     private var personaGroups = ArrayList<OrbitPersonaGroup>()
+    private var libraryFolders = ArrayList<OrbitLibraryFolder>()
     private var activePersonaId: String = "default"
     private val sessions = LinkedHashMap<String, OrbitChatSession>()
     private val messagesCache = HashMap<String, List<OrbitChatMessage>>()
@@ -94,6 +95,7 @@ class OrbitStore {
         followingIds.clear()
         personas.clear()
         personaGroups.clear()
+        libraryFolders.clear()
         sessions.clear()
         messagesCache.clear()
 
@@ -121,6 +123,10 @@ class OrbitStore {
         runCatching {
             val f = File(dir, "persona_groups.json")
             if (f.exists()) personaGroups.addAll(orbitJson.decodeFromString(ListSerializer(OrbitPersonaGroup.serializer()), f.readText()))
+        }
+        runCatching {
+            val f = File(dir, "library_folders.json")
+            if (f.exists()) libraryFolders.addAll(orbitJson.decodeFromString(ListSerializer(OrbitLibraryFolder.serializer()), f.readText()))
         }
         if (personas.isEmpty()) {
             personas.add(DEFAULT_PERSONA.copy(updatedAt = System.currentTimeMillis()))
@@ -364,6 +370,87 @@ class OrbitStore {
     fun getPersonas(): List<OrbitPersona> = synchronized(lock) { personas.toList() }
 
     fun getPersonaGroups(): List<OrbitPersonaGroup> = synchronized(lock) { personaGroups.toList() }
+
+    fun upsertPersonaGroup(group: OrbitPersonaGroup) = synchronized(lock) {
+        val idx = personaGroups.indexOfFirst { it.id == group.id }
+        if (idx >= 0) personaGroups[idx] = group else personaGroups.add(group)
+        writeTextAtomic(
+            File(accountDir(), "persona_groups.json"),
+            orbitJson.encodeToString(ListSerializer(OrbitPersonaGroup.serializer()), personaGroups),
+        )
+    }
+
+    fun removePersonaGroup(groupId: String) = synchronized(lock) {
+        personaGroups.removeAll { it.id == groupId }
+        for (i in personas.indices) {
+            if (personas[i].groupId == groupId) {
+                personas[i] = personas[i].copy(groupId = null)
+            }
+        }
+        writeTextAtomic(
+            File(accountDir(), "persona_groups.json"),
+            orbitJson.encodeToString(ListSerializer(OrbitPersonaGroup.serializer()), personaGroups),
+        )
+        writeTextAtomic(
+            File(accountDir(), "personas.json"),
+            orbitJson.encodeToString(ListSerializer(OrbitPersona.serializer()), personas),
+        )
+    }
+
+    // ---- Library Folders ----
+
+    fun listLibraryFolders(): List<OrbitLibraryFolder> = synchronized(lock) { libraryFolders.toList() }
+
+    private fun persistLibraryFoldersLocked() {
+        writeTextAtomic(
+            File(accountDir(), "library_folders.json"),
+            orbitJson.encodeToString(ListSerializer(OrbitLibraryFolder.serializer()), libraryFolders),
+        )
+    }
+
+    fun createLibraryFolder(name: String): OrbitLibraryFolder = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        val folder = OrbitLibraryFolder(
+            id = "lf_${java.util.UUID.randomUUID().toString().take(10)}",
+            name = name.trim().ifBlank { "New folder" }.take(64),
+            botIds = emptyList(),
+            createdAt = now,
+            updatedAt = now,
+        )
+        libraryFolders.add(folder)
+        persistLibraryFoldersLocked()
+        folder
+    }
+
+    fun renameLibraryFolder(folderId: String, name: String): List<OrbitLibraryFolder> = synchronized(lock) {
+        val clean = name.trim().take(64)
+        if (clean.isNotEmpty()) {
+            val idx = libraryFolders.indexOfFirst { it.id == folderId }
+            if (idx >= 0) {
+                libraryFolders[idx] = libraryFolders[idx].copy(name = clean, updatedAt = System.currentTimeMillis())
+                persistLibraryFoldersLocked()
+            }
+        }
+        libraryFolders.toList()
+    }
+
+    fun deleteLibraryFolder(folderId: String): List<OrbitLibraryFolder> = synchronized(lock) {
+        if (libraryFolders.removeAll { it.id == folderId }) {
+            persistLibraryFoldersLocked()
+        }
+        libraryFolders.toList()
+    }
+
+    fun toggleBotInLibraryFolder(folderId: String, botId: String): List<OrbitLibraryFolder> = synchronized(lock) {
+        val idx = libraryFolders.indexOfFirst { it.id == folderId }
+        if (idx >= 0 && botId.isNotBlank()) {
+            val cur = libraryFolders[idx]
+            val nextIds = if (botId in cur.botIds) cur.botIds.filterNot { it == botId } else cur.botIds + botId
+            libraryFolders[idx] = cur.copy(botIds = nextIds, updatedAt = System.currentTimeMillis())
+            persistLibraryFoldersLocked()
+        }
+        libraryFolders.toList()
+    }
 
     fun replaceSyncedPersonas(synced: List<OrbitPersona>, groups: List<OrbitPersonaGroup>) = synchronized(lock) {
         personaGroups.clear()

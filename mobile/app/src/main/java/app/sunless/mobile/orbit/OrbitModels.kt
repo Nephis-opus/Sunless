@@ -165,6 +165,15 @@ data class OrbitChatMessage(
 }
 
 @Serializable
+data class OrbitLibraryFolder(
+    val id: String,
+    val name: String,
+    val botIds: List<String> = emptyList(),
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+)
+
+@Serializable
 data class OrbitChatSettings(
     val agentId: String = "",
     val model: String = "",
@@ -174,6 +183,7 @@ data class OrbitChatSettings(
     val systemPreset: String = "Default", // Default | Concise | Literary | Custom
     val customSystemPrompt: String = "",
     val memorySummary: String = "",
+    val lastSummarizedMsgId: String = "",
     val authorsNote: String = "",
     val syncUpstream: Boolean = true,
 )

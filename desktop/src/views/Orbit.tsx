@@ -500,7 +500,11 @@ export function OrbitView({
     return Boolean(acct?.connected && !acct?.expired)
   }
 
-  const accessProvider: AccessProvider = accessStatus?.provider ?? 'cloudflare'
+  const isAndroidShell =
+    typeof window !== 'undefined' &&
+    (((window as unknown as { hs?: { platform?: string } }).hs?.platform === 'android') ||
+      document.documentElement.dataset.platform === 'android')
+  const accessProvider: AccessProvider = isAndroidShell ? 'tailscale' : (accessStatus?.provider ?? 'cloudflare')
   const isTailscaleProvider = accessProvider === 'tailscale'
   const accessReady = Boolean(
     accessStatus && accessStatus.installed && (!isTailscaleProvider || accessStatus.loggedIn),
@@ -1122,8 +1126,10 @@ export function OrbitView({
           break
       }
     }
-    void desk.call('discord:presence', { details, state }).catch(() => {})
-  }, [currentRoute, tab, discoverMode, sessions, pendingOpenScript?.name, editSession?.botName])
+    if (!isAndroidShell) {
+      void desk.call('discord:presence', { details, state }).catch(() => {})
+    }
+  }, [isAndroidShell, currentRoute, tab, discoverMode, sessions, pendingOpenScript?.name, editSession?.botName])
 
   const looksLikeBotRef = (val: string) =>
     looksLikeInviteCode(val) ||
@@ -1820,6 +1826,7 @@ export function OrbitView({
                         </span>
                       )}
 
+                      {!isAndroidShell && (
                       <div className="orbit-gate-paste-wrap">
                         <button
                           type="button"
@@ -1878,6 +1885,7 @@ export function OrbitView({
                           </div>
                         )}
                       </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -1915,6 +1923,7 @@ export function OrbitView({
 
                   {!accessReady && (
                     <>
+                      {!isAndroidShell && (
                       <div className="seg" role="group" aria-label="Tunnel provider" style={{ alignSelf: 'flex-start' }}>
                         <button
                           type="button"
@@ -1933,6 +1942,7 @@ export function OrbitView({
                           Tailscale
                         </button>
                       </div>
+                      )}
 
                       <button
                         type="button"

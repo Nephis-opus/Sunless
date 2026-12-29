@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.sunless.mobile.data.CatalogDefaults
 import app.sunless.mobile.data.Ledger
 import app.sunless.mobile.data.RoomMeta
@@ -705,6 +706,7 @@ fun SidebarPanel(
         Spacer(Modifier.height(6.dp))
 
         if (inOrbitSpace) {
+            val orbitCounts by vm.orbitCounts.collectAsStateWithLifecycle()
             val orbitItems = listOf(
                 Triple("orbit:discover", "Discover", Sym.Globe),
                 Triple("orbit:chats", "Chats", Sym.Chat),
@@ -715,6 +717,22 @@ fun SidebarPanel(
                 Triple("orbit:options", "Settings", Sym.Tune),
             )
             for ((tabId, lbl, ico) in orbitItems) {
+                val countKey = when (tabId) {
+                    "orbit:chats" -> "chats"
+                    "orbit:following" -> "following"
+                    "orbit:library" -> "library"
+                    "orbit:personas" -> "personas"
+                    else -> null
+                }
+                val countVal = countKey?.let { k ->
+                    orbitCounts[k] ?: when (k) {
+                        "chats" -> vm.orbit.store.getSessions().size
+                        "following" -> vm.orbit.store.getFollowingIds().size
+                        "library" -> vm.orbit.store.getSavedIds().size
+                        "personas" -> vm.orbit.store.getPersonas().size
+                        else -> 0
+                    }
+                }
                 SidebarNavRow(
                     icon = ico,
                     label = lbl,
@@ -724,6 +742,7 @@ fun SidebarPanel(
                     faint = faint,
                     well = well,
                     line = line,
+                    trailingText = countVal?.takeIf { it > 0 }?.toString(),
                     onClick = {
                         haptics.play(H.SELECTION)
                         onNavigateTab(tabId)

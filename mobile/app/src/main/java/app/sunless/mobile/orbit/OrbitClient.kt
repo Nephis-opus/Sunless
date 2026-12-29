@@ -220,6 +220,14 @@ class OrbitClient(val store: OrbitStore) {
                     .header("Origin", mirror.origin)
                     .header("Referer", "${mirror.origin}/")
                 extraHeaders.forEach { (k, v) -> if (v.isNotBlank()) builder.header(k, v) }
+                if (!extraHeaders.keys.any { it.equals("Cookie", ignoreCase = true) }) {
+                    val webCookie = runCatching {
+                        android.webkit.CookieManager.getInstance().getCookie(mirror.origin)
+                    }.getOrNull().orEmpty()
+                    if (webCookie.isNotBlank()) {
+                        builder.header("Cookie", webCookie)
+                    }
+                }
                 if (!tok.isNullOrBlank()) {
                     builder.header("Authorization", "Bearer $tok")
                 }

@@ -585,11 +585,39 @@ html[data-platform="android"] .sb-space-slider .sb-space-thumb {
   width: calc(100% / 2) !important;
 }
 
-/* Disable Koi Pond canvas on mobile for smoothness and battery */
-html[data-platform="android"] .koi-pond,
-html[data-platform="android"] .orbit-chat-koi,
-html[data-platform="android"] canvas[data-koi] {
+/* Hide Music Mania indicator & desktop-only paste/F12 hints on Android */
+html[data-platform="android"] .orbit-card-stat-item.is-music {
   display: none !important;
+}
+
+/* Orbit Entry Gate & Syncing Overlay on phone viewports */
+html[data-platform="android"] .orbit-gate-page {
+  padding: 16px 14px 36px !important;
+}
+
+html[data-platform="android"] .orbit-gate {
+  max-width: 100% !important;
+  gap: 14px !important;
+}
+
+html[data-platform="android"] .orbit-gate-card {
+  padding: 16px 14px !important;
+}
+
+html[data-platform="android"] .orbit-sync-card {
+  width: calc(100vw - 32px) !important;
+  max-width: 360px !important;
+  padding: 20px 18px !important;
+}
+
+/* Floating Room Chats dock fits comfortably on phones */
+html[data-platform="android"] .collab-chat-panel {
+  left: 8px !important;
+  right: 8px !important;
+  bottom: 8px !important;
+  width: auto !important;
+  max-width: calc(100vw - 16px) !important;
+  max-height: 75vh !important;
 }
 
 /* Full-screen Orbit / LoreGate shell inside native Android WebView */

@@ -134,6 +134,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _kimiLiveError = MutableStateFlow<String?>(null)
     val kimiLiveError: StateFlow<String?> = _kimiLiveError.asStateFlow()
 
+    private val _orbitCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val orbitCounts: StateFlow<Map<String, Int>> = _orbitCounts.asStateFlow()
+
+    fun updateOrbitCounts(counts: Map<String, Int>) {
+        _orbitCounts.value = counts
+    }
+
     private val _testingOAuthProvider = MutableStateFlow<String?>(null)
     val testingOAuthProvider: StateFlow<String?> = _testingOAuthProvider.asStateFlow()
 

@@ -1,6 +1,8 @@
 package app.sunless.mobile.web
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
@@ -9,16 +11,22 @@ import app.sunless.mobile.BuildConfig
 import app.sunless.mobile.data.Access
 import app.sunless.mobile.data.AgentConfig
 import app.sunless.mobile.data.CatalogDefaults
+import app.sunless.mobile.data.Connector
 import app.sunless.mobile.data.ConnectorKind
+import app.sunless.mobile.data.ModelCatalog
 import app.sunless.mobile.data.RoomEvent
 import app.sunless.mobile.data.Store
 import app.sunless.mobile.collab.CollabManager
+import app.sunless.mobile.engine.KimiEngine
+import app.sunless.mobile.engine.TailscaleFunnelManager
 import app.sunless.mobile.orbit.LoregateAnimeClient
 import app.sunless.mobile.orbit.OrbitCard
 import app.sunless.mobile.orbit.OrbitChatEngine
 import app.sunless.mobile.orbit.OrbitChatMessage
 import app.sunless.mobile.orbit.OrbitChatSession
 import app.sunless.mobile.orbit.OrbitChatSettings
+import app.sunless.mobile.orbit.OrbitExtrasClient
+import app.sunless.mobile.orbit.OrbitLibraryFolder
 import app.sunless.mobile.orbit.OrbitPersona
 import app.sunless.mobile.orbit.OrbitSearchParams
 import app.sunless.mobile.data.Net
@@ -37,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.serializer
@@ -45,17 +54,20 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 class AndroidHsBridge(
     private val context: Context,
@@ -67,6 +79,7 @@ class AndroidHsBridge(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pendingResults = ConcurrentHashMap<String, String>()
     private var orbitStreamJob: Job? = null
+    private val accountSwitchInFlight = AtomicBoolean(false)
     private val coversCache = ConcurrentHashMap<String, Pair<JsonObject, Long>>()
     val collabManager = CollabManager(
         context = context.applicationContext,
@@ -83,6 +96,12 @@ class AndroidHsBridge(
     )
 
     init {
+        TailscaleFunnelManager.refreshStatus(context)
+        scope.launch {
+            TailscaleFunnelManager.state.collect {
+                emit("access", buildAccessStatusJson())
+            }
+        }
         // Push live room updates to the web UI whenever Store.rooms changes
         scope.launch {
             Store.rooms.flow.collect {
@@ -220,12 +239,96 @@ class AndroidHsBridge(
 
             "skills", "packs", "notices", "search" -> JsonArray(emptyList())
 
-            "remote:status", "access:status" -> buildJsonObject {
-                put("on", false)
-                put("running", false)
-                put("token", false)
-                put("paired", false)
-                put("code", "")
+            "remote:status", "access:status" -> {
+                TailscaleFunnelManager.refreshStatus(context)
+                buildAccessStatusJson()
+            }
+
+            "access:provider" -> {
+                // Android exclusively uses bundled userspace Tailscale Funnel (no cloudflared on Android)
+                TailscaleFunnelManager.refreshStatus(context)
+                buildAccessStatusJson()
+            }
+
+            "access:install" -> {
+                TailscaleFunnelManager.refreshStatus(context)
+                buildAccessStatusJson()
+            }
+
+            "access:login" -> {
+                val port = Store.settings.value.gatewayPort.coerceIn(1024, 65535)
+                TailscaleFunnelManager.refreshStatus(context)
+                val cur = TailscaleFunnelManager.state.value
+                if (cur.state != "online" && cur.state != "starting" && cur.state != "needs_login") {
+                    TailscaleFunnelManager.start(context, port)
+                }
+                // Wait briefly for authUrl or online state, then launch Tailscale auth URL in browser
+                var waited = 0
+                while (waited < 7000) {
+                    val st = TailscaleFunnelManager.state.value
+                    if (st.state == "online" || st.authUrl.isNotBlank() || st.state == "error") break
+                    delay(250L)
+                    waited += 250
+                }
+                val finalSt = TailscaleFunnelManager.state.value
+                if (finalSt.authUrl.isNotBlank() && finalSt.state != "online") {
+                    mainHandler.post {
+                        runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(finalSt.authUrl))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        }
+                    }
+                }
+                buildAccessStatusJson()
+            }
+
+            "access:start" -> {
+                val port = Store.settings.value.gatewayPort.coerceIn(1024, 65535)
+                TailscaleFunnelManager.refreshStatus(context)
+                val cur = TailscaleFunnelManager.state.value
+                if (cur.state != "online" && cur.state != "starting") {
+                    TailscaleFunnelManager.start(context, port)
+                }
+                var waited = 0
+                while (waited < 5000) {
+                    val st = TailscaleFunnelManager.state.value
+                    if (st.state == "online" || st.authUrl.isNotBlank() || st.state == "error") break
+                    delay(250L)
+                    waited += 250
+                }
+                val finalSt = TailscaleFunnelManager.state.value
+                if (finalSt.authUrl.isNotBlank() && finalSt.state != "online") {
+                    mainHandler.post {
+                        runCatching {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(finalSt.authUrl))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(intent)
+                        }
+                    }
+                }
+                buildAccessStatusJson()
+            }
+
+            "discord:presence" -> JsonPrimitive(true)
+
+            "zoom:get", "zoom:reset", "zoom:set", "zoom:step" -> buildJsonObject {
+                put("level", 2.5)
+                put("defaultLevel", 2.5)
+            }
+
+            "orbit:counts" -> {
+                val obj = args.getOrNull(0) as? JsonObject
+                if (obj != null) {
+                    val counts = mapOf(
+                        "chats" to obj.intVal("chats"),
+                        "following" to obj.intVal("following"),
+                        "library" to obj.intVal("library"),
+                        "personas" to obj.intVal("personas"),
+                    )
+                    vm.updateOrbitCounts(counts)
+                }
+                JsonPrimitive(true)
             }
 
             // ---- Rooms ----
@@ -294,94 +397,235 @@ class AndroidHsBridge(
                 JsonPrimitive(true)
             }
 
-            // ---- Orbit Accounts ----
+            // ---- Orbit Accounts (with PC-parity concurrency locks, stream abort, & Syncing Orbit progress) ----
             "orbit:account:status" -> buildOrbitAccountStatusJson()
 
             "orbit:accounts:list" -> buildOrbitSavedAccountsJson()
 
             "orbit:account:connect" -> {
-                val raw = args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty()
-                val res = vm.orbit.client.addOrUpdateAccount(raw, source = "pasted")
-                if (res.isSuccess) {
-                    emitLoginProgress(true, "Syncing Orbit…", 10, reset = true)
-                    runCatching {
-                        vm.orbit.client.syncAccountState { label, pct ->
-                            emitLoginProgress(true, label, pct)
-                        }
-                    }
-                    emitLoginProgress(false, "Ready", 100)
-                    buildJsonObject {
-                        put("ok", true)
-                        put("status", buildOrbitAccountStatusJson())
-                        put("accounts", buildOrbitSavedAccountsJson())
-                    }
-                } else {
+                val raw = args.getOrNull(0)?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (raw.isEmpty()) {
                     buildJsonObject {
                         put("ok", false)
                         put("status", buildOrbitAccountStatusJson())
                         put("accounts", buildOrbitSavedAccountsJson())
-                        put("error", res.exceptionOrNull()?.message ?: "Invalid session")
+                        put("error", "Paste a JanitorAI session JSON or token first.")
+                    }
+                } else if (!accountSwitchInFlight.compareAndSet(false, true)) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("status", buildOrbitAccountStatusJson())
+                        put("accounts", buildOrbitSavedAccountsJson())
+                        put("error", "An account switch is already in progress.")
+                    }
+                } else {
+                    try {
+                        abortActiveOrbitChat()
+                        emitLoginProgress(true, "Connecting JanitorAI session…", 5, reset = true)
+                        val res = vm.orbit.client.addOrUpdateAccount(raw, source = "pasted")
+                        if (res.isSuccess) {
+                            runCatching { vm.orbit.client.hydrateActiveAccountProfile() }
+                            runCatching {
+                                vm.orbit.client.syncAccountState { label, pct ->
+                                    emitLoginProgress(true, label, pct)
+                                }
+                            }
+                            emitLoginProgress(true, "Opening Orbit…", 100)
+                            buildJsonObject {
+                                put("ok", true)
+                                put("status", buildOrbitAccountStatusJson())
+                                put("accounts", buildOrbitSavedAccountsJson())
+                            }
+                        } else {
+                            emitLoginProgress(false, "", 0)
+                            buildJsonObject {
+                                put("ok", false)
+                                put("status", buildOrbitAccountStatusJson())
+                                put("accounts", buildOrbitSavedAccountsJson())
+                                put("error", res.exceptionOrNull()?.message ?: "Invalid session")
+                            }
+                        }
+                    } catch (e: Throwable) {
+                        emitLoginProgress(false, "", 0)
+                        buildJsonObject {
+                            put("ok", false)
+                            put("status", buildOrbitAccountStatusJson())
+                            put("accounts", buildOrbitSavedAccountsJson())
+                            put("error", e.message ?: "Failed to connect session.")
+                        }
+                    } finally {
+                        accountSwitchInFlight.set(false)
                     }
                 }
             }
 
             "orbit:account:switch" -> {
-                val uid = args.getOrNull(0)?.jsonPrimitive?.contentOrNull
-                vm.orbit.client.switchAccount(uid)
-                buildJsonObject {
-                    put("ok", true)
-                    put("status", buildOrbitAccountStatusJson())
-                    put("accounts", buildOrbitSavedAccountsJson())
+                val uid = args.getOrNull(0)?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (uid.isEmpty()) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("status", buildOrbitAccountStatusJson())
+                        put("accounts", buildOrbitSavedAccountsJson())
+                        put("error", "Missing account id.")
+                    }
+                } else if (!accountSwitchInFlight.compareAndSet(false, true)) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("status", buildOrbitAccountStatusJson())
+                        put("accounts", buildOrbitSavedAccountsJson())
+                        put("error", "Account switch already in progress.")
+                    }
+                } else {
+                    try {
+                        abortActiveOrbitChat()
+                        emitLoginProgress(true, "Switching Orbit account…", 5, reset = true)
+                        vm.orbit.client.switchAccount(uid)
+                        val freshTok = runCatching { vm.orbit.client.ensureFreshToken() }.getOrNull()
+                        val st = buildOrbitAccountStatusJson()
+                        val isExpired = st["expired"]?.jsonPrimitive?.booleanOrNull == true
+                        if (freshTok.isNullOrBlank() || isExpired) {
+                            emitLoginProgress(false, "", 0)
+                            buildJsonObject {
+                                put("ok", false)
+                                put("needsReconnect", true)
+                                put("status", st)
+                                put("accounts", buildOrbitSavedAccountsJson())
+                                put("error", "Saved session expired. Sign in again to reconnect.")
+                            }
+                        } else {
+                            runCatching { vm.orbit.client.hydrateActiveAccountProfile() }
+                            runCatching {
+                                vm.orbit.client.syncAccountState { label, pct ->
+                                    emitLoginProgress(true, label, pct)
+                                }
+                            }
+                            emitLoginProgress(true, "Opening Orbit…", 100)
+                            buildJsonObject {
+                                put("ok", true)
+                                put("status", buildOrbitAccountStatusJson())
+                                put("accounts", buildOrbitSavedAccountsJson())
+                            }
+                        }
+                    } catch (e: Throwable) {
+                        emitLoginProgress(false, "", 0)
+                        buildJsonObject {
+                            put("ok", false)
+                            put("status", buildOrbitAccountStatusJson())
+                            put("accounts", buildOrbitSavedAccountsJson())
+                            put("error", e.message ?: "Account switch failed.")
+                        }
+                    } finally {
+                        accountSwitchInFlight.set(false)
+                    }
                 }
             }
 
             "orbit:account:remove" -> {
-                val uid = args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty()
-                vm.orbit.client.removeAccount(uid)
-                buildJsonObject {
-                    put("ok", true)
-                    put("status", buildOrbitAccountStatusJson())
-                    put("accounts", buildOrbitSavedAccountsJson())
+                val uid = args.getOrNull(0)?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (!accountSwitchInFlight.compareAndSet(false, true)) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("wasActive", false)
+                        put("status", buildOrbitAccountStatusJson())
+                        put("accounts", buildOrbitSavedAccountsJson())
+                        put("error", "Wait for the current account switch to finish.")
+                    }
+                } else {
+                    try {
+                        val wasActive = uid.isNotEmpty() && uid == vm.orbit.client.getActiveAccount()?.userId
+                        if (wasActive) abortActiveOrbitChat()
+                        vm.orbit.client.removeAccount(uid)
+                        buildJsonObject {
+                            put("ok", true)
+                            put("wasActive", wasActive)
+                            put("status", buildOrbitAccountStatusJson())
+                            put("accounts", buildOrbitSavedAccountsJson())
+                        }
+                    } finally {
+                        accountSwitchInFlight.set(false)
+                    }
                 }
             }
 
             "orbit:account:disconnect" -> {
+                abortActiveOrbitChat()
                 vm.orbit.client.switchAccount(null)
                 buildOrbitAccountStatusJson()
             }
 
             "orbit:account:login" -> {
-                val opts = args.getOrNull(0) as? JsonObject
-                val fresh = opts?.boolVal("freshAccount") ?: true
-                val deferred = CompletableDeferred<String?>()
-                mainHandler.post {
-                    onRequestOrbitLogin(fresh) { raw -> deferred.complete(raw) }
-                }
-                val raw = deferred.await()
-                if (!raw.isNullOrBlank()) {
-                    val res = vm.orbit.client.addOrUpdateAccount(raw, source = "webview")
-                    if (res.isSuccess) {
-                        emitLoginProgress(true, "Syncing Orbit…", 10, reset = true)
-                        runCatching {
-                            vm.orbit.client.syncAccountState { label, pct ->
-                                emitLoginProgress(true, label, pct)
-                            }
-                        }
-                        emitLoginProgress(false, "Ready", 100)
-                    }
-                    buildJsonObject {
-                        put("ok", res.isSuccess)
-                        put("status", buildOrbitAccountStatusJson())
-                        put("accounts", buildOrbitSavedAccountsJson())
-                        put("canceled", false)
-                        if (res.isFailure) put("error", res.exceptionOrNull()?.message ?: "Login failed")
-                    }
-                } else {
+                if (accountSwitchInFlight.get()) {
                     buildJsonObject {
                         put("ok", false)
                         put("status", buildOrbitAccountStatusJson())
                         put("accounts", buildOrbitSavedAccountsJson())
-                        put("canceled", true)
+                        put("error", "An account switch is already in progress.")
+                    }
+                } else {
+                    val opts = args.getOrNull(0) as? JsonObject
+                    val fresh = opts?.boolVal("freshAccount") ?: true
+                    val deferred = CompletableDeferred<String?>()
+                    mainHandler.post {
+                        onRequestOrbitLogin(fresh) { raw -> deferred.complete(raw) }
+                    }
+                    val raw = deferred.await()
+                    if (!raw.isNullOrBlank()) {
+                        if (!accountSwitchInFlight.compareAndSet(false, true)) {
+                            buildJsonObject {
+                                put("ok", false)
+                                put("status", buildOrbitAccountStatusJson())
+                                put("accounts", buildOrbitSavedAccountsJson())
+                                put("error", "An account switch is already in progress.")
+                            }
+                        } else {
+                            try {
+                                abortActiveOrbitChat()
+                                emitLoginProgress(true, "Connecting JanitorAI session…", 5, reset = true)
+                                val res = vm.orbit.client.addOrUpdateAccount(raw, source = "webview")
+                                if (res.isSuccess) {
+                                    runCatching { vm.orbit.client.hydrateActiveAccountProfile() }
+                                    runCatching {
+                                        vm.orbit.client.syncAccountState { label, pct ->
+                                            emitLoginProgress(true, label, pct)
+                                        }
+                                    }
+                                    emitLoginProgress(true, "Opening Orbit…", 100)
+                                    buildJsonObject {
+                                        put("ok", true)
+                                        put("status", buildOrbitAccountStatusJson())
+                                        put("accounts", buildOrbitSavedAccountsJson())
+                                        put("canceled", false)
+                                    }
+                                } else {
+                                    emitLoginProgress(false, "", 0)
+                                    buildJsonObject {
+                                        put("ok", false)
+                                        put("status", buildOrbitAccountStatusJson())
+                                        put("accounts", buildOrbitSavedAccountsJson())
+                                        put("canceled", false)
+                                        put("error", res.exceptionOrNull()?.message ?: "Login failed")
+                                    }
+                                }
+                            } catch (e: Throwable) {
+                                emitLoginProgress(false, "", 0)
+                                buildJsonObject {
+                                    put("ok", false)
+                                    put("status", buildOrbitAccountStatusJson())
+                                    put("accounts", buildOrbitSavedAccountsJson())
+                                    put("canceled", false)
+                                    put("error", e.message ?: "Login sync failed")
+                                }
+                            } finally {
+                                accountSwitchInFlight.set(false)
+                            }
+                        }
+                    } else {
+                        buildJsonObject {
+                            put("ok", false)
+                            put("status", buildOrbitAccountStatusJson())
+                            put("accounts", buildOrbitSavedAccountsJson())
+                            put("canceled", true)
+                        }
                     }
                 }
             }
@@ -400,7 +644,24 @@ class AndroidHsBridge(
                 }
             }
 
-            "orbit:access:ensure" -> JsonNull
+            "orbit:access:ensure" -> {
+                TailscaleFunnelManager.refreshStatus(context)
+                val ts = TailscaleFunnelManager.state.value
+                var action = "none"
+                if (ts.installed && ts.hasSavedIdentity && ts.state == "offline") {
+                    val port = Store.settings.value.gatewayPort.coerceIn(1024, 65535)
+                    TailscaleFunnelManager.start(context, port)
+                    action = "starting"
+                } else if (ts.state == "online") {
+                    action = "online"
+                } else if (!ts.hasSavedIdentity) {
+                    action = "needs_login"
+                }
+                buildJsonObject {
+                    put("action", action)
+                    put("status", buildAccessStatusJson())
+                }
+            }
 
             // ---- Orbit Read / Discover / Library / Following / Reviews ----
             "orbit:tags" -> {
@@ -443,9 +704,229 @@ class AndroidHsBridge(
             }
 
             "orbit:bot" -> {
-                val botId = args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty()
-                val card = vm.orbit.client.fetchBotDetails(botId)
+                val botId = args.getOrNull(0)?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val card = if (botId.startsWith("datacat:", ignoreCase = true)) {
+                    vm.orbit.store.getCard(botId)
+                } else {
+                    vm.orbit.client.fetchBotDetails(botId)
+                }
                 if (card != null) orbitJson.encodeToJsonElement(OrbitCard.serializer(), card) else JsonNull
+            }
+
+            "orbit:creators:search" -> {
+                val p = args.getOrNull(0) as? JsonObject
+                OrbitExtrasClient.searchCreators(
+                    client = vm.orbit.client,
+                    q = p?.str("q", "search").orEmpty(),
+                    page = p?.intVal("page")?.takeIf { it > 0 } ?: 1,
+                    mode = p?.str("mode").orEmpty().ifBlank { "foryou" },
+                )
+            }
+
+            "orbit:notifications" -> {
+                val p = args.getOrNull(0) as? JsonObject
+                OrbitExtrasClient.fetchNotifications(
+                    client = vm.orbit.client,
+                    limit = p?.intVal("limit")?.takeIf { it > 0 } ?: 15,
+                    offset = p?.intVal("offset") ?: 0,
+                    archived = p?.boolVal("archived") ?: false,
+                )
+            }
+            "orbit:notifications:readAll" -> OrbitExtrasClient.markAllNotificationsRead(vm.orbit.client)
+            "orbit:notifications:archiveAll" -> OrbitExtrasClient.archiveAllNotifications(vm.orbit.client)
+
+            "orbit:archive:list" -> OrbitExtrasClient.fetchDatacatArchive(args.getOrNull(0) as? JsonObject)
+
+            "orbit:datacat:pullCard" -> {
+                val botId = args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty()
+                val opts = args.getOrNull(1) as? JsonObject
+                OrbitExtrasClient.pullDatacatCard(
+                    client = vm.orbit.client,
+                    rawInput = botId,
+                    namespace = opts?.boolVal("namespace") ?: false,
+                    preview = opts?.get("preview") as? JsonObject,
+                )
+            }
+
+            "orbit:block:get" -> {
+                val list = OrbitExtrasClient.getBlockList(vm.orbit.client)
+                if (list == null) {
+                    buildJsonObject {
+                        put("ok", false)
+                        put("error", "Could not read block list from JanitorAI.")
+                    }
+                } else {
+                    buildJsonObject {
+                        put("ok", true)
+                        put("blockList", list)
+                    }
+                }
+            }
+            "orbit:block:update" -> OrbitExtrasClient.updateBlockList(
+                vm.orbit.client,
+                (args.getOrNull(0) as? JsonObject) ?: JsonObject(emptyMap()),
+            )
+            "orbit:block:status" -> OrbitExtrasClient.getCreatorBlockStatus(
+                vm.orbit.client,
+                args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "orbit:block:set" -> OrbitExtrasClient.setCreatorBlocked(
+                vm.orbit.client,
+                args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                args.getOrNull(1)?.jsonPrimitive?.booleanOrNull == true,
+            )
+
+            "orbit:chats:folders" -> OrbitExtrasClient.listChatFolders(vm.orbit.client)
+            "orbit:chats:folder:create" -> OrbitExtrasClient.createChatFolder(
+                vm.orbit.client,
+                args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "orbit:chats:folder:rename" -> OrbitExtrasClient.renameChatFolder(
+                vm.orbit.client,
+                args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                args.getOrNull(1)?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "orbit:chats:folder:delete" -> OrbitExtrasClient.deleteChatFolder(
+                vm.orbit.client,
+                args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "orbit:chats:folder:items" -> OrbitExtrasClient.listChatFolderItems(
+                vm.orbit.client,
+                args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                args.getOrNull(1)?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 1,
+                args.getOrNull(2)?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 20,
+            )
+            "orbit:chats:folder:addChats" -> OrbitExtrasClient.addChatsToFolder(
+                vm.orbit.client,
+                args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                (args.getOrNull(1) as? JsonArray)?.mapNotNull { it.jsonPrimitive.longOrNull }.orEmpty(),
+            )
+            "orbit:chats:folder:removeChat" -> OrbitExtrasClient.removeChatFromFolder(
+                vm.orbit.client,
+                args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                args.getOrNull(1)?.jsonPrimitive?.longOrNull ?: 0L,
+            )
+
+            "orbit:library:folders" -> orbitJson.encodeToJsonElement(
+                ListSerializer(OrbitLibraryFolder.serializer()),
+                vm.orbit.store.listLibraryFolders(),
+            )
+            "orbit:library:folder:create" -> {
+                val created = vm.orbit.store.createLibraryFolder(args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty())
+                buildJsonObject {
+                    put("ok", true)
+                    put("folder", orbitJson.encodeToJsonElement(OrbitLibraryFolder.serializer(), created))
+                    put("folders", orbitJson.encodeToJsonElement(ListSerializer(OrbitLibraryFolder.serializer()), vm.orbit.store.listLibraryFolders()))
+                }
+            }
+            "orbit:library:folder:rename" -> {
+                val list = vm.orbit.store.renameLibraryFolder(
+                    args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    args.getOrNull(1)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                )
+                orbitJson.encodeToJsonElement(ListSerializer(OrbitLibraryFolder.serializer()), list)
+            }
+            "orbit:library:folder:delete" -> {
+                val list = vm.orbit.store.deleteLibraryFolder(args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty())
+                orbitJson.encodeToJsonElement(ListSerializer(OrbitLibraryFolder.serializer()), list)
+            }
+            "orbit:library:folder:toggleBot" -> {
+                val list = vm.orbit.store.toggleBotInLibraryFolder(
+                    args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    args.getOrNull(1)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                )
+                orbitJson.encodeToJsonElement(ListSerializer(OrbitLibraryFolder.serializer()), list)
+            }
+
+            "orbit:persona:group:create" -> OrbitExtrasClient.createPersonaGroup(
+                vm.orbit.client,
+                args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                args.getOrNull(1)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                args.getOrNull(2)?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "orbit:persona:group:rename" -> OrbitExtrasClient.renamePersonaGroup(
+                vm.orbit.client,
+                args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                args.getOrNull(1)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                args.getOrNull(2)?.jsonPrimitive?.contentOrNull.orEmpty(),
+                args.getOrNull(3)?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "orbit:persona:group:delete" -> OrbitExtrasClient.deletePersonaGroup(
+                vm.orbit.client,
+                args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+            "orbit:persona:uploadImage" -> {
+                val p = (args.getOrNull(0) as? JsonObject) ?: JsonObject(emptyMap())
+                OrbitExtrasClient.uploadPersonaImage(
+                    client = vm.orbit.client,
+                    base64 = p.str("base64"),
+                    filename = p.str("filename"),
+                    mimeType = p.str("mimeType"),
+                )
+            }
+
+            "orbit:review:gif" -> OrbitExtrasClient.resolveReviewGif(
+                vm.orbit.client,
+                args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "gif" },
+                args.getOrNull(1)?.jsonPrimitive?.contentOrNull.orEmpty(),
+            )
+
+            // ---- Custom OpenAI-compatible Proxies ----
+            "proxy:list" -> buildCustomProxiesJson()
+            "proxy:save" -> {
+                val p = (args.getOrNull(0) as? JsonObject) ?: JsonObject(emptyMap())
+                val name = p.str("name").trim().take(64)
+                val baseUrl = p.str("baseUrl").trim().trimEnd('/')
+                val model = p.str("model").trim().take(160)
+                if (!baseUrl.startsWith("http://", true) && !baseUrl.startsWith("https://", true)) {
+                    buildJsonObject { put("ok", false); put("error", "Enter a valid http:// or https:// base URL.") }
+                } else if (model.isEmpty()) {
+                    buildJsonObject { put("ok", false); put("error", "Enter or pick a model ID.") }
+                } else {
+                    val rawId = p.str("id").trim().replace(Regex("[^a-zA-Z0-9_-]"), "")
+                    val id = rawId.ifBlank { "px_${UUID.randomUUID().toString().take(8)}" }
+                    val nextConn = Connector(
+                        id = id,
+                        name = name.ifBlank { model },
+                        kind = ConnectorKind.OPENAI,
+                        baseUrl = baseUrl,
+                        model = model,
+                        mark = "server",
+                        good = "Custom OpenAI-compatible proxy",
+                    )
+                    vm.updateSettings { s ->
+                        val cur = s.connectors.toMutableList()
+                        val idx = cur.indexOfFirst { it.id == id }
+                        if (idx >= 0) cur[idx] = nextConn else cur.add(nextConn)
+                        s.copy(connectors = cur)
+                    }
+                    if (p.boolVal("clearKey")) {
+                        Store.vault.set("conn:$id", "")
+                    } else {
+                        val key = p.str("apiKey").trim()
+                        if (key.isNotEmpty()) Store.vault.set("conn:$id", key)
+                    }
+                    val list = buildCustomProxiesJson()
+                    emit("proxy:updated", list)
+                    buildJsonObject { put("ok", true); put("id", id); put("proxies", list) }
+                }
+            }
+            "proxy:delete" -> {
+                val cleanId = args.getOrNull(0)?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (cleanId.isNotEmpty()) {
+                    vm.updateSettings { s -> s.copy(connectors = s.connectors.filterNot { it.kind == ConnectorKind.OPENAI && it.id == cleanId }) }
+                    Store.vault.set("conn:$cleanId", "")
+                }
+                val list = buildCustomProxiesJson()
+                emit("proxy:updated", list)
+                buildJsonObject { put("ok", cleanId.isNotEmpty()); put("proxies", list) }
+            }
+            "proxy:models" -> {
+                val p = (args.getOrNull(0) as? JsonObject) ?: JsonObject(emptyMap())
+                val id = p.str("id").trim()
+                val savedKey = if (id.isNotEmpty()) Store.vault.get("conn:$id") else ""
+                val key = p.str("apiKey").trim().ifBlank { savedKey }
+                OrbitExtrasClient.fetchOpenAiProxyModels(p.str("baseUrl"), key)
             }
 
             "orbit:characters" -> {
@@ -558,20 +1039,18 @@ class AndroidHsBridge(
             "orbit:character:create", "orbit:character:update", "orbit:character:delete",
             "orbit:character:draft:save", "orbit:character:edit:save", "orbit:character:edit:load",
             "orbit:character:settings", "orbit:character:uploadImage", "orbit:character:parsePng",
-            "orbit:persona:uploadImage",
             "orbit:templates:save", "orbit:templates:delete", "orbit:template:doc:read",
             "orbit:template:doc:write", "orbit:template:doc:delete", "orbit:template:search-creators",
             "orbit:template:resolve-creator", "orbit:template:open-folder", "orbit:template:import-folder",
             "orbit:template:extract", "orbit:template:regenerate-doc",
             "orbit:bio:save", "orbit:bio:delete", "orbit:bio:save-asset", "orbit:bio:uploadMedia",
-            "orbit:bio:export-png", "orbit:strip:save",
+            "orbit:bio:export-png", "orbit:bio:ready", "orbit:strip:save",
             "orbit:webp:convert", "orbit:webp:pickDir", "orbit:webp:reveal",
             "orbit:media:list", "orbit:media:folder:create", "orbit:media:folder:rename",
             "orbit:media:folder:delete", "orbit:media:file:update", "orbit:media:file:delete", "orbit:media:upload",
-            "orbit:archive:list" ->
+            "orbit:music:search", "orbit:music:match", "orbit:soundcloud:resolve", "orbit:soundcloud:audio",
+            "orbit:leaderboard", "orbit:leaderboard:rank" ->
                 buildJsonObject { put("ok", false); put("mobileDisabled", true); put("error", "Available on Sunless Desktop.") }
-            "orbit:block:get" -> buildJsonObject { put("ok", true); put("bots", JsonArray(emptyList())); put("creators", JsonArray(emptyList())); put("keywords", JsonArray(emptyList())); put("tags", JsonArray(emptyList())) }
-            "orbit:block:update" -> buildJsonObject { put("ok", false); put("error", "Block list sync coming in next Android update.") }
 
             // ---- LoreGate: ANIME ONLY (Wiki & Spotify disabled on mobile) ----
             "loregate:discover" -> LoregateAnimeClient.fetchDiscover(
@@ -745,6 +1224,26 @@ class AndroidHsBridge(
                 orbitJson.encodeToJsonElement(ListSerializer(OrbitCard.serializer()), list)
             }
 
+            "orbit:library:syncDetailed" -> {
+                val res = vm.orbit.client.syncFavorites()
+                val list = res.getOrDefault(vm.orbit.store.getSavedCards())
+                buildJsonObject {
+                    put("ok", res.isSuccess)
+                    put("items", orbitJson.encodeToJsonElement(ListSerializer(OrbitCard.serializer()), list))
+                    if (res.isFailure) put("error", res.exceptionOrNull()?.message ?: "Library sync failed")
+                }
+            }
+
+            "orbit:characters:syncDetailed" -> {
+                val res = vm.orbit.client.syncMyCharacters()
+                val list = res.getOrDefault(vm.orbit.store.getMyCharCards())
+                buildJsonObject {
+                    put("ok", res.isSuccess)
+                    put("items", orbitJson.encodeToJsonElement(ListSerializer(OrbitCard.serializer()), list))
+                    if (res.isFailure) put("error", res.exceptionOrNull()?.message ?: "Characters sync failed")
+                }
+            }
+
             "orbit:save" -> {
                 val botId = args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty()
                 val card = vm.orbit.store.getCard(botId) ?: vm.orbit.client.fetchBotDetails(botId)
@@ -752,10 +1251,31 @@ class AndroidHsBridge(
                 orbitJson.encodeToJsonElement(ListSerializer(String.serializer()), vm.orbit.store.getSavedIds())
             }
 
+            "orbit:saveDetailed" -> {
+                val botId = args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty()
+                val card = vm.orbit.store.getCard(botId) ?: vm.orbit.client.fetchBotDetails(botId)
+                val ok = if (card != null) vm.orbit.client.saveFavorite(card) else false
+                buildJsonObject {
+                    put("ok", ok)
+                    put("ids", orbitJson.encodeToJsonElement(ListSerializer(String.serializer()), vm.orbit.store.getSavedIds()))
+                    put("items", orbitJson.encodeToJsonElement(ListSerializer(OrbitCard.serializer()), vm.orbit.store.getSavedCards()))
+                }
+            }
+
             "orbit:unsave" -> {
                 val botId = args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty()
                 if (botId.isNotBlank()) vm.orbit.client.removeFavorite(botId)
                 orbitJson.encodeToJsonElement(ListSerializer(String.serializer()), vm.orbit.store.getSavedIds())
+            }
+
+            "orbit:unsaveDetailed" -> {
+                val botId = args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty()
+                val ok = if (botId.isNotBlank()) vm.orbit.client.removeFavorite(botId) else false
+                buildJsonObject {
+                    put("ok", ok)
+                    put("ids", orbitJson.encodeToJsonElement(ListSerializer(String.serializer()), vm.orbit.store.getSavedIds()))
+                    put("items", orbitJson.encodeToJsonElement(ListSerializer(OrbitCard.serializer()), vm.orbit.store.getSavedCards()))
+                }
             }
 
             "orbit:following" -> buildJsonObject {
@@ -1005,20 +1525,130 @@ class AndroidHsBridge(
             }
 
             "orbit:chat:stop" -> {
-                orbitStreamJob?.cancel()
-                orbitStreamJob = null
+                abortActiveOrbitChat()
                 JsonPrimitive(true)
             }
 
-            "orbit:models" -> buildJsonArray {
-                CatalogDefaults.builtinAgents.forEach { ag ->
-                    ag.models.forEach { m ->
+            "orbit:chat:summarize" -> {
+                val sid = args.getOrNull(0)?.jsonPrimitive?.contentOrNull.orEmpty()
+                val overrideModel = args.getOrNull(1)?.jsonPrimitive?.contentOrNull.orEmpty()
+                val session = vm.orbit.store.getSession(sid)
+                if (session == null) {
+                    buildJsonObject { put("ok", false); put("error", "Orbit chat session not found") }
+                } else {
+                    var msgs = vm.orbit.store.getMessages(sid)
+                    if (msgs.isEmpty() && session.upstreamChatId != null) {
+                        msgs = vm.orbit.client.hydrateSessionUpstream(session)
+                    }
+                    val card = vm.orbit.store.getCard(session.botId)
+                    val persona = vm.orbit.store.getPersonas().firstOrNull { it.id == session.personaId }
+                        ?: vm.orbit.store.getActivePersona()
+                    val t0 = System.currentTimeMillis()
+                    val sumRes = OrbitChatEngine.summarizeSession(
+                        card = card,
+                        persona = persona,
+                        session = session,
+                        history = msgs,
+                        prefs = vm.orbit.client.getPrefs(),
+                        overrideModel = overrideModel,
+                        onDelta = { partial ->
+                            emit(
+                                "orbit:chat:summary",
+                                buildJsonObject {
+                                    put("sessionId", sid)
+                                    put("kind", "delta")
+                                    put("content", partial)
+                                },
+                            )
+                        },
+                    )
+                    if (sumRes.isSuccess) {
+                        val (summary, lastId) = sumRes.getOrThrow()
+                        val updated = session.copy(
+                            summary = summary,
+                            settings = session.settings.copy(
+                                memorySummary = summary,
+                                lastSummarizedMsgId = lastId,
+                            ),
+                            updatedAt = System.currentTimeMillis(),
+                        )
+                        vm.orbit.store.upsertSession(updated)
+                        emit(
+                            "orbit:chat:summary",
+                            buildJsonObject {
+                                put("sessionId", sid)
+                                put("kind", "done")
+                                put("summary", summary)
+                                put("lastMsgId", lastId)
+                            },
+                        )
+                        buildJsonObject {
+                            put("ok", true)
+                            put("summary", summary)
+                            put("lastMsgId", lastId)
+                            put("upToDate", false)
+                            putJsonObject("timing") {
+                                put("totalMs", System.currentTimeMillis() - t0)
+                                put("msgCount", msgs.size)
+                            }
+                        }
+                    } else {
+                        buildJsonObject {
+                            put("ok", false)
+                            put("error", sumRes.exceptionOrNull()?.message ?: "Summarization failed")
+                        }
+                    }
+                }
+            }
+
+            "orbit:models" -> {
+                val kimiSpecs = vm.kimiLiveModels.value.ifEmpty {
+                    runCatching {
+                        KimiEngine.fetchLiveModelSpecs(Store.cookies.credentials("kimi").firstOrNull()?.token)
+                    }.getOrDefault(emptyList())
+                }
+                val codexPool = vm.codexPool.value
+                val kimiReady = Store.cookies.credentials("kimi").isNotEmpty()
+                val codexReady = codexPool.accounts.isNotEmpty() || Store.vault.has("codex-oauth")
+                val seen = LinkedHashSet<String>()
+                buildJsonArray {
+                    if (kimiReady || kimiSpecs.isNotEmpty()) {
+                        for (spec in kimiSpecs) {
+                            if (!seen.add(spec.id.lowercase())) continue
+                            add(
+                                buildJsonObject {
+                                    put("id", spec.id)
+                                    put("label", spec.name)
+                                    put("provider", "Kimi")
+                                    put("agentId", "kimi-oauth")
+                                    put("ready", kimiReady)
+                                },
+                            )
+                        }
+                    }
+                    val codexSpecs = ModelCatalog.MODEL_CATALOG.filter { it.provider == "codex" }
+                    for (spec in codexSpecs) {
+                        if (!seen.add(spec.id.lowercase())) continue
                         add(
                             buildJsonObject {
-                                put("id", m)
-                                put("label", m)
-                                put("provider", ag.name)
-                                put("agentId", ag.id)
+                                put("id", spec.id)
+                                put("label", spec.name)
+                                put("provider", "ChatGPT / Codex")
+                                put("agentId", "codex-oauth")
+                                put("ready", codexReady)
+                            },
+                        )
+                    }
+                    for (c in Store.settings.value.connectors.filter { it.kind == ConnectorKind.OPENAI }) {
+                        val mid = c.model.trim()
+                        if (mid.isEmpty() || !seen.add("proxy:${c.id}:${mid.lowercase()}")) continue
+                        add(
+                            buildJsonObject {
+                                put("id", mid)
+                                put("label", "${c.name.ifBlank { mid }} ($mid)")
+                                put("provider", "Custom Proxy")
+                                put("agentId", c.id)
+                                put("ready", true)
                             },
                         )
                     }
@@ -1043,6 +1673,45 @@ class AndroidHsBridge(
             else -> {
                 if (channel.endsWith(":list") || channel.endsWith("s")) JsonArray(emptyList()) else JsonNull
             }
+        }
+    }
+
+    private fun abortActiveOrbitChat() {
+        orbitStreamJob?.cancel()
+        orbitStreamJob = null
+    }
+
+    private fun buildAccessStatusJson(): JsonObject {
+        val ts = TailscaleFunnelManager.state.value
+        val online = ts.state == "online"
+        return buildJsonObject {
+            put("provider", "tailscale")
+            put("installed", ts.installed)
+            put("loggedIn", ts.hasSavedIdentity || online)
+            put("state", ts.state)
+            put("on", online)
+            put("running", online || ts.state == "starting")
+            put("port", ts.port)
+            if (ts.publicUrl.isNotBlank()) put("publicUrl", ts.publicUrl)
+            if (ts.endpointUrl.isNotBlank()) put("endpointUrl", ts.endpointUrl)
+            if (ts.authUrl.isNotBlank()) put("authUrl", ts.authUrl)
+            if (ts.nodeName.isNotBlank()) put("nodeName", ts.nodeName)
+            if (ts.error.isNotBlank()) put("error", ts.error)
+        }
+    }
+
+    private fun buildCustomProxiesJson(): JsonArray = buildJsonArray {
+        for (c in Store.settings.value.connectors.filter { it.kind == ConnectorKind.OPENAI }) {
+            add(
+                buildJsonObject {
+                    put("id", c.id)
+                    put("name", c.name.ifBlank { c.model.ifBlank { "Custom Proxy" } })
+                    put("baseUrl", c.baseUrl)
+                    put("model", c.model)
+                    put("hasKey", Store.vault.get("conn:${c.id}").isNotBlank() || Store.vault.get(c.id).isNotBlank())
+                    put("enabled", true)
+                },
+            )
         }
     }
 
