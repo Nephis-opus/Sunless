@@ -131,6 +131,7 @@ fun RevealSidebarScaffold(
     isRightOpen: Boolean = false,
     onRightOpenChange: (Boolean) -> Unit = {},
     rightLayer: (@Composable () -> Unit)? = null,
+    edgeSwipeOnly: Boolean = false,
 ) {
     val density = LocalDensity.current
     val calm = LocalCalm.current
@@ -181,6 +182,8 @@ fun RevealSidebarScaffold(
         val currentOnRightOpenChange by rememberUpdatedState(onRightOpenChange)
         val currentSettleSpec by rememberUpdatedState(settleSpec)
         val currentWidthPx by rememberUpdatedState(widthPx)
+        val currentEdgeSwipeOnly by rememberUpdatedState(edgeSwipeOnly)
+        val edgeZonePx = with(density) { 28.dp.toPx() }
 
         fun settleTo(target: Float, initialVelocity: Float = 0f) {
             targetPx.floatValue = target
@@ -426,10 +429,12 @@ fun RevealSidebarScaffold(
                                     break
                                 }
                                 if (abs(totalX) > touchSlop && abs(totalX) > abs(totalY)) {
+                                    val fromLeftEdge = down.position.x <= edgeZonePx
+                                    val allowOpenLeft = totalX > 0f && (!currentEdgeSwipeOnly || fromLeftEdge)
                                     val allowClaim = currentIsOpen ||
                                         (currentRightActive && currentIsRightOpen) ||
                                         abs(livePx.floatValue) > 0f ||
-                                        totalX > 0f ||
+                                        allowOpenLeft ||
                                         (currentRightActive && totalX < 0f)
                                     if (!allowClaim) {
                                         break

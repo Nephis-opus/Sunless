@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.sunless.mobile.data.Net
 import app.sunless.mobile.orbit.JANITOR_WEB_URL
 import app.sunless.mobile.orbit.ORBIT_INPAGE_SESSION_PROBE
@@ -259,6 +260,7 @@ fun SingularityWebShell(
     var filePathCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     val initialTab = remember { activeTab }
     val initialTheme = remember { themeName }
+    val orbitAction by vm.orbitActionEvent.collectAsStateWithLifecycle()
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
@@ -293,6 +295,14 @@ fun SingularityWebShell(
         val wv = webViewRef ?: return@LaunchedEffect
         val tJs = orbitJson.encodeToString(String.serializer(), themeName)
         wv.evaluateJavascript("window.__hsSetTheme && window.__hsSetTheme($tJs);", null)
+    }
+
+    LaunchedEffect(orbitAction, webViewRef) {
+        val evt = orbitAction ?: return@LaunchedEffect
+        val wv = webViewRef ?: return@LaunchedEffect
+        vm.consumeOrbitAction(evt.first)
+        val actJs = orbitJson.encodeToString(String.serializer(), evt.second)
+        wv.evaluateJavascript("window.__hsOrbitAction && window.__hsOrbitAction($actJs);", null)
     }
 
     DisposableEffect(bridge) {
@@ -331,6 +341,9 @@ fun SingularityWebShell(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                     )
                     setBackgroundColor(if (appSettings.isDark) AndroidColor.parseColor("#080807") else AndroidColor.parseColor("#F5F4F0"))
+                    isVerticalScrollBarEnabled = false
+                    isHorizontalScrollBarEnabled = false
+                    overScrollMode = WebView.OVER_SCROLL_NEVER
                     WebView.setWebContentsDebuggingEnabled(true)
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -372,6 +385,7 @@ fun SingularityWebShell(
                         appCtx = context.applicationContext,
                         initialTab = initialTab,
                         initialTheme = initialTheme,
+                        onPageReady = { bridge.emitCurrentAccessStatus() },
                     )
                     webViewRef = this
                     loadUrl("$LOCAL_ORIGIN/index.html")
@@ -399,6 +413,7 @@ private class SingularityAssetWebViewClient(
     private val appCtx: Context,
     private val initialTab: String,
     private val initialTheme: String,
+    private val onPageReady: () -> Unit = {},
 ) : WebViewClient() {
 
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -418,6 +433,7 @@ private class SingularityAssetWebViewClient(
 
     override fun onPageFinished(view: WebView, url: String?) {
         super.onPageFinished(view, url)
+        onPageReady()
         view.evaluateJavascript(
             "(function(){var r=document.getElementById('root');return 'rootLen='+(r?r.innerHTML.length:-1)+' w='+window.innerWidth+' h='+window.innerHeight+' hs='+(!!window.hs)+' plat='+document.documentElement.dataset.platform;})()",
         ) { info ->

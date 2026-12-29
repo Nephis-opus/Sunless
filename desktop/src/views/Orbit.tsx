@@ -212,6 +212,12 @@ export function OrbitView({
   const [jumpInput, setJumpInput] = useState('')
   const [resolving, setResolving] = useState(false)
   const [topbarRefreshing, setTopbarRefreshing] = useState(false)
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false)
+  const pageBodyRef = useRef<HTMLDivElement>(null)
+  const handleTopbarRefreshRef = useRef<() => Promise<void>>(async () => {})
+  const [ptrPullPx, setPtrPullPx] = useState(0)
+  const [ptrPhase, setPtrPhase] = useState<'idle' | 'pulling' | 'ready' | 'refreshing' | 'settling'>('idle')
+  const ptrRefreshingRef = useRef(false)
   const [creatorRefreshSeq, setCreatorRefreshSeq] = useState(0)
   const [creatorHasCustom, setCreatorHasCustom] = useState(false)
   const [creatorCustomMode, setCreatorCustomMode] = useState(true)
@@ -523,9 +529,21 @@ export function OrbitView({
     const off = desk.on('access', (s) => {
       if (active && s) setAccessStatus(s as AccessStatus)
     })
+    const resync = () => {
+      if (document.visibilityState === 'hidden') return
+      void (desk.call('access:status') as Promise<AccessStatus>)
+        .then((st) => {
+          if (active && st) setAccessStatus(st)
+        })
+        .catch(() => {})
+    }
+    window.addEventListener('focus', resync)
+    document.addEventListener('visibilitychange', resync)
     return () => {
       active = false
       off?.()
+      window.removeEventListener('focus', resync)
+      document.removeEventListener('visibilitychange', resync)
     }
   }, [])
 
@@ -1716,10 +1734,180 @@ export function OrbitView({
     }
   }, [currentRoute.kind, tab, accountChecked, accessChecked, isAuthed, accessReady])
 
+  // Native Android SectionTopBar hooks (Search icon & Notifications bell)
+  useEffect(() => {
+    if (!isAndroidShell) return
+    const w = window as unknown as { __hsOrbitAction?: (action: string) => void }
+    w.__hsOrbitAction = (action: string) => {
+      if (action === 'search') {
+        window.dispatchEvent(new CustomEvent('orbit:close-overlays'))
+        setMobileSearchOpen((prev) => {
+          const next = !prev
+          if (next) {
+            requestAnimationFrame(() => {
+              discoverSearchRef.current?.focus()
+              discoverSearchRef.current?.select()
+            })
+          }
+          return next
+        })
+      } else if (action === 'notifs') {
+        setMobileSearchOpen(false)
+        window.dispatchEvent(new CustomEvent('orbit:toggle-notifs'))
+      } else if (action === 'close-overlays') {
+        setMobileSearchOpen(false)
+        window.dispatchEvent(new CustomEvent('orbit:close-overlays'))
+      }
+    }
+    return () => {
+      delete w.__hsOrbitAction
+    }
+  }, [isAndroidShell])
+
+  useEffect(() => {
+    if (!isAndroidShell) return
+    setMobileSearchOpen(false)
+    window.dispatchEvent(new CustomEvent('orbit:close-overlays'))
+  }, [isAndroidShell, tab, currentRoute.kind])
+
+  // Chrome-mobile style Pull-to-Refresh with spring physics on Android Orbit scroll views
+  useEffect(() => {
+    if (!isAndroidShell || currentRoute.kind === 'chat') {
+      setPtrPullPx(0)
+      setPtrPhase('idle')
+      return
+    }
+    const el = pageBodyRef.current
+    if (!el) return
+
+    let tracking = false
+    let startX = 0
+    let startY = 0
+    let pulling = false
+    let hapticFired = false
+    let currentPull = 0
+    let settleTimer: number | null = null
+
+    const clearSettle = () => {
+      if (settleTimer !== null) {
+        window.clearTimeout(settleTimer)
+        settleTimer = null
+      }
+    }
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (ptrRefreshingRef.current || e.touches.length !== 1) return
+      if (el.scrollTop > 1) return
+      // Don't arm pull-to-refresh inside open modals or bottom sheets
+      const target = e.target as HTMLElement | null
+      if (target?.closest('.orbit-modal, .orbit-modal-backdrop, .orbit-notif-pop, .orbit-mychats-rail')) return
+      const t = e.touches[0]
+      startX = t.clientX
+      startY = t.clientY
+      tracking = true
+      pulling = false
+      hapticFired = false
+      currentPull = 0
+    }
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!tracking || ptrRefreshingRef.current || e.touches.length !== 1) return
+      if (el.scrollTop > 1) {
+        tracking = false
+        if (pulling) {
+          pulling = false
+          setPtrPullPx(0)
+          setPtrPhase('idle')
+        }
+        return
+      }
+      const t = e.touches[0]
+      const dx = t.clientX - startX
+      const dy = t.clientY - startY
+
+      if (!pulling) {
+        if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy)) {
+          tracking = false
+          return
+        }
+        if (dy < 10) return
+        if (dy < Math.abs(dx) * 1.25) return
+        pulling = true
+        clearSettle()
+      }
+
+      if (dy <= 0) {
+        currentPull = 0
+        setPtrPullPx(0)
+        setPtrPhase('idle')
+        return
+      }
+
+      e.preventDefault()
+      const damped = Math.min(98, Math.pow(dy, 0.84) * 1.48)
+      currentPull = damped
+      setPtrPullPx(damped)
+      if (damped >= 60) {
+        setPtrPhase('ready')
+        if (!hapticFired) {
+          hapticFired = true
+          try {
+            const bridge = (window as unknown as { __androidHs?: { haptic?: () => void } }).__androidHs
+            if (bridge?.haptic) bridge.haptic()
+            else navigator.vibrate?.(10)
+          } catch {}
+        }
+      } else {
+        setPtrPhase('pulling')
+        hapticFired = false
+      }
+    }
+
+    const onTouchEnd = () => {
+      if (!tracking && !pulling) return
+      tracking = false
+      if (!pulling) return
+      pulling = false
+
+      if (currentPull >= 60) {
+        ptrRefreshingRef.current = true
+        setPtrPhase('refreshing')
+        setPtrPullPx(54)
+        void Promise.all([
+          handleTopbarRefreshRef.current().catch(() => {}),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 560)),
+        ]).finally(() => {
+          ptrRefreshingRef.current = false
+          setPtrPhase('settling')
+          setPtrPullPx(0)
+          clearSettle()
+          settleTimer = window.setTimeout(() => setPtrPhase('idle'), 280)
+        })
+      } else {
+        setPtrPhase('settling')
+        setPtrPullPx(0)
+        clearSettle()
+        settleTimer = window.setTimeout(() => setPtrPhase('idle'), 260)
+      }
+    }
+
+    el.addEventListener('touchstart', onTouchStart, { passive: true })
+    el.addEventListener('touchmove', onTouchMove, { passive: false })
+    el.addEventListener('touchend', onTouchEnd, { passive: true })
+    el.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    return () => {
+      clearSettle()
+      el.removeEventListener('touchstart', onTouchStart)
+      el.removeEventListener('touchmove', onTouchMove)
+      el.removeEventListener('touchend', onTouchEnd)
+      el.removeEventListener('touchcancel', onTouchEnd)
+    }
+  }, [isAndroidShell, currentRoute.kind, tab, accountChecked, accessChecked, isAuthed, accessReady])
+
   const needsAuthAndTunnel = !(currentRoute.kind === 'tab' && (tab === 'loregate' || tab === 'bio-editor' || tab === 'leaderboard'))
 
   if (needsAuthAndTunnel && (!accountChecked || !accessChecked)) {
-    const showTopbarSkeleton = isRouteWithTopbar(currentRoute.kind, tab)
+    const showTopbarSkeleton = isRouteWithTopbar(currentRoute.kind, tab) && !isAndroidShell
     return (
       <div className={`page orbit-page${showTopbarSkeleton ? ' has-topbar' : ''}`}>
         {showTopbarSkeleton && (
@@ -2172,11 +2360,124 @@ export function OrbitView({
       setTopbarRefreshing(false)
     }
   }
+  handleTopbarRefreshRef.current = handleTopbarRefresh
+
+  const ptrProgress = Math.min(1, ptrPullPx / 60)
 
   return (
     <div className={`page orbit-page${currentRoute.kind === 'chat' ? ' in-chat' : ''}${tab === 'options' && currentRoute.kind === 'tab' ? ' in-options' : ''}${tab === 'loregate' && currentRoute.kind === 'tab' ? ' in-loregate' : ''}${hasOrbitTopbar ? ' has-topbar' : ''}`}>
       {tab === 'options' && currentRoute.kind === 'tab' && <JellyfishFlock className="orbit-options-flock" />}
-      {hasOrbitTopbar && (
+      {isAndroidShell && isAuthed && (
+        <div className="orbit-android-notifs-host">
+          <OrbitNotifsButton
+            accountId={account?.userId}
+            onOpenBotId={openBotId}
+            onOpenCreator={openCreator}
+          />
+        </div>
+      )}
+      {isAndroidShell && hasOrbitTopbar && mobileSearchOpen && (
+        <div className="orbit-mobile-search-bar">
+          <div className="loregate-search-box">
+            <IconSearch />
+            <input
+              ref={discoverSearchRef}
+              type="text"
+              value={topbarVal}
+              onChange={(e) => {
+                if (topbarIsDiscover) {
+                  setQ(e.target.value)
+                  setPage(1)
+                } else if (topbarIsCharacters) {
+                  setMyCharFilter(e.target.value)
+                } else if (topbarIsLeaderboard) {
+                  setLeaderboardFilter(e.target.value)
+                } else {
+                  setJumpInput(e.target.value)
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setMobileSearchOpen(false)
+                  return
+                }
+                if (topbarIsCharacters || topbarIsLeaderboard || e.key !== 'Enter' || !topbarVal.trim()) return
+                if (topbarIsDiscover && !looksLikeBotRef(q)) return
+                void handleResolve(topbarIsDiscover ? q : undefined)
+              }}
+              placeholder={
+                topbarIsDiscover
+                  ? discoverMode === 'creators'
+                    ? 'Search creators or paste link'
+                    : discoverMode === 'archive'
+                      ? 'Search Datacat archive…'
+                      : 'Search characters or paste link…'
+                  : 'Paste character URL or UUID…'
+              }
+              aria-label="Search Orbit"
+            />
+            {topbarVal && (
+              <button
+                type="button"
+                className="loregate-search-clear"
+                onClick={() => {
+                  if (topbarIsDiscover) {
+                    setQ('')
+                    setPage(1)
+                  } else if (topbarIsCharacters) {
+                    setMyCharFilter('')
+                  } else if (topbarIsLeaderboard) {
+                    setLeaderboardFilter('')
+                  } else {
+                    setJumpInput('')
+                  }
+                }}
+                aria-label="Clear search"
+              >
+                ×
+              </button>
+            )}
+          </div>
+          {!topbarIsCharacters && !topbarIsLeaderboard && (topbarIsDiscover ? looksLikeBotRef(q) : Boolean(jumpInput.trim())) && (
+            <button
+              type="button"
+              className="btn small"
+              disabled={resolving}
+              onClick={() => void handleResolve(topbarIsDiscover ? q : undefined)}
+            >
+              {resolving ? <Loader size={12} /> : 'Open'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="orbit-mobile-search-close"
+            onClick={() => setMobileSearchOpen(false)}
+            aria-label="Close search"
+          >
+            ×
+          </button>
+        </div>
+      )}
+      {isAndroidShell && currentRoute.kind !== 'chat' && ptrPhase !== 'idle' && (
+        <div
+          className={`orbit-ptr-wrap${ptrPhase === 'settling' || ptrPhase === 'refreshing' ? ' spring' : ''}`}
+          style={{
+            transform: `translate3d(-50%, ${ptrPhase === 'settling' ? -46 : Math.round(ptrPullPx - 36)}px, 0) scale(${ptrPhase === 'settling' ? 0.72 : 0.75 + ptrProgress * 0.25})`,
+            opacity: ptrPhase === 'settling' ? 0 : Math.min(1, ptrProgress * 1.15),
+          }}
+          aria-hidden="true"
+        >
+          <div className={`orbit-ptr-pill${ptrPhase === 'refreshing' ? ' spinning' : ''}${ptrPhase === 'ready' ? ' ready' : ''}`}>
+            <span
+              className="orbit-ptr-icon"
+              style={ptrPhase === 'refreshing' ? undefined : { transform: `rotate(${Math.round(ptrPullPx * 4.5)}deg)` }}
+            >
+              <IconReload />
+            </span>
+          </div>
+        </div>
+      )}
+      {hasOrbitTopbar && !isAndroidShell && (
         <header className="orbit-discover-topbar">
           {currentRoute.kind === 'creator' && (
             <button
@@ -2339,7 +2640,7 @@ export function OrbitView({
           </button>
         </header>
       )}
-      <div className="pagebody wide orbit-wide">
+      <div className="pagebody wide orbit-wide" ref={pageBodyRef}>
         {currentRoute.kind === 'chat' ? (
           <OrbitChatView
             sessionId={currentRoute.sessionId}
@@ -2395,7 +2696,34 @@ export function OrbitView({
             say={say}
           />
         ) : currentRoute.kind === 'creator' ? (
-          <OrbitCreatorView
+          <>
+            {isAndroidShell && (
+              <div className="orbit-mobile-creator-bar">
+                <button type="button" className="orbit-mobile-back-btn" onClick={popRoute}>
+                  <IconBack />
+                  <span>Back</span>
+                </button>
+                {creatorHasCustom && (
+                  <div className="seg" aria-label="Profile view mode">
+                    <button
+                      type="button"
+                      className={creatorCustomMode ? 'on' : ''}
+                      onClick={() => setCreatorCustomMode(true)}
+                    >
+                      Custom
+                    </button>
+                    <button
+                      type="button"
+                      className={!creatorCustomMode ? 'on' : ''}
+                      onClick={() => setCreatorCustomMode(false)}
+                    >
+                      Default
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            <OrbitCreatorView
             creatorId={currentRoute.creatorId}
             savedIds={savedSet}
             following={followingSet.has(currentRoute.creatorId)}
@@ -2413,6 +2741,7 @@ export function OrbitView({
             onToggleFollow={toggleFollow}
             say={say}
           />
+          </>
         ) : tab === 'create' ? (
           <OrbitCreateCharacterView
             account={account}
@@ -2571,7 +2900,11 @@ export function OrbitView({
             </header>
             )}
 
-            {accessStatus && accessStatus.state !== 'online' && !accessBannerDismissed && (
+            {accessStatus &&
+              accessStatus.state !== 'online' &&
+              (accessStatus.state as string) !== 'starting' &&
+              (!isAndroidShell || !accessStatus.loggedIn || accessStatus.state === 'error') &&
+              !accessBannerDismissed && (
               <div
                 className="orbit-surface"
                 style={{

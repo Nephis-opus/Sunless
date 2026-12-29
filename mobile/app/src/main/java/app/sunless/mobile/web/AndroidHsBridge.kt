@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.HapticFeedbackConstants
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import app.sunless.mobile.BuildConfig
@@ -17,6 +18,7 @@ import app.sunless.mobile.data.ModelCatalog
 import app.sunless.mobile.data.RoomEvent
 import app.sunless.mobile.data.Store
 import app.sunless.mobile.collab.CollabManager
+import app.sunless.mobile.engine.GatewayService
 import app.sunless.mobile.engine.KimiEngine
 import app.sunless.mobile.engine.TailscaleFunnelManager
 import app.sunless.mobile.orbit.LoregateAnimeClient
@@ -58,6 +60,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -135,6 +138,20 @@ class AndroidHsBridge(
         val valJson = orbitJson.encodeToString(JsonElement.serializer(), payload)
         mainHandler.post {
             webViewProvider()?.evaluateJavascript("window.__hsEmit && window.__hsEmit($chJson, $valJson);", null)
+        }
+    }
+
+    fun emitCurrentAccessStatus() {
+        TailscaleFunnelManager.refreshStatus(context)
+        emit("access", buildAccessStatusJson())
+    }
+
+    @JavascriptInterface
+    fun haptic() {
+        mainHandler.post {
+            runCatching {
+                webViewProvider()?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            }
         }
     }
 
@@ -260,7 +277,7 @@ class AndroidHsBridge(
                 TailscaleFunnelManager.refreshStatus(context)
                 val cur = TailscaleFunnelManager.state.value
                 if (cur.state != "online" && cur.state != "starting" && cur.state != "needs_login") {
-                    TailscaleFunnelManager.start(context, port)
+                    GatewayService.startFunnel(context, port)
                 }
                 // Wait briefly for authUrl or online state, then launch Tailscale auth URL in browser
                 var waited = 0
@@ -288,7 +305,7 @@ class AndroidHsBridge(
                 TailscaleFunnelManager.refreshStatus(context)
                 val cur = TailscaleFunnelManager.state.value
                 if (cur.state != "online" && cur.state != "starting") {
-                    TailscaleFunnelManager.start(context, port)
+                    GatewayService.startFunnel(context, port)
                 }
                 var waited = 0
                 while (waited < 5000) {
@@ -315,6 +332,12 @@ class AndroidHsBridge(
             "zoom:get", "zoom:reset", "zoom:set", "zoom:step" -> buildJsonObject {
                 put("level", 2.5)
                 put("defaultLevel", 2.5)
+            }
+
+            "orbit:notifs:badge" -> {
+                val count = args.getOrNull(0)?.jsonPrimitive?.intOrNull ?: 0
+                vm.updateOrbitUnreadNotifs(count)
+                JsonPrimitive(true)
             }
 
             "orbit:counts" -> {
@@ -650,10 +673,12 @@ class AndroidHsBridge(
                 var action = "none"
                 if (ts.installed && ts.hasSavedIdentity && ts.state == "offline") {
                     val port = Store.settings.value.gatewayPort.coerceIn(1024, 65535)
-                    TailscaleFunnelManager.start(context, port)
+                    GatewayService.startFunnel(context, port)
                     action = "starting"
                 } else if (ts.state == "online") {
                     action = "online"
+                } else if (ts.state == "starting") {
+                    action = "starting"
                 } else if (!ts.hasSavedIdentity) {
                     action = "needs_login"
                 }

@@ -9,6 +9,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -20,12 +22,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -42,7 +48,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.sunless.mobile.data.Access
 import app.sunless.mobile.data.CatalogDefaults
@@ -57,6 +66,7 @@ import app.sunless.mobile.ui.components.LocalS
 import app.sunless.mobile.ui.components.LocalShared
 import app.sunless.mobile.ui.components.LocalVm
 import app.sunless.mobile.ui.components.OrionToastPill
+import app.sunless.mobile.ui.components.Sym
 import app.sunless.mobile.ui.components.ThemeRevealController
 import app.sunless.mobile.ui.components.ThemeRevealHost
 import app.sunless.mobile.ui.screens.AccessScreen
@@ -88,6 +98,7 @@ fun RootShell(vm: MainViewModel) {
     val vaultVer by vm.vaultVersion.collectAsStateWithLifecycle()
     val eventsVersion by vm.eventsVersion.collectAsStateWithLifecycle()
     val checkingAllAgents by vm.checkingAllAgents.collectAsStateWithLifecycle()
+    val orbitUnreadNotifs by vm.orbitUnreadNotifs.collectAsStateWithLifecycle()
 
     val haptics = remember(context) { Haptics(context) }
     haptics.enabled = settings.hapticsEnabled
@@ -313,6 +324,9 @@ fun RootShell(vm: MainViewModel) {
                                                 .background(MaterialTheme.colorScheme.background),
                                         ) {
                                             if (activeTab != "room") {
+                                                val isOrbitTab = activeTab.startsWith("orbit:")
+                                                val ink = MaterialTheme.colorScheme.onBackground
+                                                val ground = MaterialTheme.colorScheme.background
                                                 SectionTopBar(
                                                     title = sectionTitleForTab(activeTab),
                                                     showMenuButton = !wide,
@@ -327,7 +341,68 @@ fun RootShell(vm: MainViewModel) {
                                                         sidebarOpen = false
                                                         rightPanelOpen = false
                                                     },
-                                                    rightAction = null,
+                                                    rightAction = if (isOrbitTab) {
+                                                        {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                            ) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .size(38.dp)
+                                                                        .clip(RoundedCornerShape(10.dp))
+                                                                        .clickable(role = Role.Button) {
+                                                                            haptics.play(H.SELECTION)
+                                                                            vm.triggerOrbitAction("search")
+                                                                        },
+                                                                    contentAlignment = Alignment.Center,
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Sym.Search,
+                                                                        contentDescription = "Search Orbit",
+                                                                        tint = ink,
+                                                                        modifier = Modifier.size(19.dp),
+                                                                    )
+                                                                }
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .size(38.dp)
+                                                                        .clip(RoundedCornerShape(10.dp))
+                                                                        .clickable(role = Role.Button) {
+                                                                            haptics.play(H.SELECTION)
+                                                                            vm.triggerOrbitAction("notifs")
+                                                                        },
+                                                                    contentAlignment = Alignment.Center,
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Sym.Bell,
+                                                                        contentDescription = "Notifications",
+                                                                        tint = ink,
+                                                                        modifier = Modifier.size(19.dp),
+                                                                    )
+                                                                    if (orbitUnreadNotifs > 0) {
+                                                                        Box(
+                                                                            modifier = Modifier
+                                                                                .align(Alignment.TopEnd)
+                                                                                .padding(top = 5.dp, end = 4.dp)
+                                                                                .clip(CircleShape)
+                                                                                .background(ink)
+                                                                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                                                                            contentAlignment = Alignment.Center,
+                                                                        ) {
+                                                                            Text(
+                                                                                text = if (orbitUnreadNotifs > 99) "99+" else orbitUnreadNotifs.toString(),
+                                                                                color = ground,
+                                                                                fontSize = 8.5.sp,
+                                                                                fontWeight = FontWeight.Bold,
+                                                                                lineHeight = 9.sp,
+                                                                            )
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    } else null,
                                                 )
                                             }
 
@@ -454,6 +529,7 @@ fun RootShell(vm: MainViewModel) {
                                                 .fillMaxSize()
                                                 .padding(inner),
                                         ) {
+                                            val isWebSpaceTabRoot = activeTab == "loregate" || activeTab.startsWith("orbit:") || activeTab == "collab:chat"
                                             RevealSidebarScaffold(
                                                 isOpen = sidebarOpen,
                                                 onOpenChange = { open ->
@@ -474,6 +550,7 @@ fun RootShell(vm: MainViewModel) {
                                                         visible = rightPanelOpen,
                                                     )
                                                 },
+                                                edgeSwipeOnly = isWebSpaceTabRoot,
                                             )
                                         }
                                     }

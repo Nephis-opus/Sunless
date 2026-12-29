@@ -141,6 +141,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _orbitCounts.value = counts
     }
 
+    private val _orbitUnreadNotifs = MutableStateFlow(0)
+    val orbitUnreadNotifs: StateFlow<Int> = _orbitUnreadNotifs.asStateFlow()
+
+    fun updateOrbitUnreadNotifs(count: Int) {
+        _orbitUnreadNotifs.value = count.coerceAtLeast(0)
+    }
+
+    private val _orbitActionEvent = MutableStateFlow<Pair<Long, String>?>(null)
+    val orbitActionEvent: StateFlow<Pair<Long, String>?> = _orbitActionEvent.asStateFlow()
+
+    fun triggerOrbitAction(action: String) {
+        _orbitActionEvent.value = System.nanoTime() to action
+    }
+
+    fun consumeOrbitAction(id: Long) {
+        if (_orbitActionEvent.value?.first == id) {
+            _orbitActionEvent.value = null
+        }
+    }
+
     private val _testingOAuthProvider = MutableStateFlow<String?>(null)
     val testingOAuthProvider: StateFlow<String?> = _testingOAuthProvider.asStateFlow()
 

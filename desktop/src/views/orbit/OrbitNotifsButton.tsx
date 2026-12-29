@@ -43,6 +43,11 @@ export function OrbitNotifsButton({
   const btnRef = useRef<HTMLButtonElement>(null)
   const popRef = useRef<HTMLDivElement>(null)
 
+  const isAndroid =
+    typeof window !== 'undefined' &&
+    (((window as unknown as { hs?: { platform?: string } }).hs?.platform === 'android') ||
+      document.documentElement.dataset.platform === 'android')
+
   const load = useCallback(async (offset = 0, append = false) => {
     if (!accountId) return
     if (append) setLoadingMore(true)
@@ -83,22 +88,53 @@ export function OrbitNotifsButton({
     return () => clearInterval(timer)
   }, [accountId, load])
 
+  useEffect(() => {
+    if (!isAndroid) return
+    void desk.call('orbit:notifs:badge', unreadCount).catch(() => {})
+  }, [isAndroid, unreadCount])
+
   const measure = useCallback(() => {
     const el = btnRef.current
-    if (!el) return
-    const r = el.getBoundingClientRect()
     const width = Math.min(368, window.innerWidth - 16)
+    if (!el || isAndroid) {
+      const r = el?.getBoundingClientRect()
+      if (!r || (r.width === 0 && r.height === 0) || isAndroid) {
+        setPos({ top: 8, left: Math.max(8, window.innerWidth - width - 8), width })
+        return
+      }
+      const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8))
+      setPos({ top: r.bottom + 8, left, width })
+      return
+    }
+    const r = el.getBoundingClientRect()
     const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8))
     setPos({ top: r.bottom + 8, left, width })
-  }, [])
+  }, [isAndroid])
 
   useLayoutEffect(() => {
     if (open) measure()
   }, [open, measure])
 
   useEffect(() => {
+    const onToggle = () => {
+      setOpen((prev) => {
+        const next = !prev
+        if (next) void load(0, false)
+        return next
+      })
+    }
+    const onClose = () => setOpen(false)
+    window.addEventListener('orbit:toggle-notifs', onToggle)
+    window.addEventListener('orbit:close-overlays', onClose)
+    return () => {
+      window.removeEventListener('orbit:toggle-notifs', onToggle)
+      window.removeEventListener('orbit:close-overlays', onClose)
+    }
+  }, [load])
+
+  useEffect(() => {
     if (!open) return
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: Event) => {
       const t = e.target as Node | null
       if (btnRef.current?.contains(t) || popRef.current?.contains(t)) return
       setOpen(false)
@@ -111,11 +147,11 @@ export function OrbitNotifsButton({
         btnRef.current?.focus()
       }
     }
-    window.addEventListener('mousedown', onDown, true)
+    window.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('resize', measure)
     return () => {
-      window.removeEventListener('mousedown', onDown, true)
+      window.removeEventListener('pointerdown', onDown, true)
       window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('resize', measure)
     }

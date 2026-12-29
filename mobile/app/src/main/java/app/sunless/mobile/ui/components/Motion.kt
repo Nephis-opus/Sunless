@@ -986,6 +986,22 @@ object Sym {
         }
     }
 
+    val Bell: ImageVector by lazy {
+        vec("Bell") {
+            stroke {
+                moveTo(18f, 8.5f)
+                curveTo(18f, 5.19f, 15.31f, 2.5f, 12f, 2.5f)
+                curveTo(8.69f, 2.5f, 6f, 5.19f, 6f, 8.5f)
+                curveTo(6f, 14.5f, 3.5f, 16.5f, 3.5f, 16.5f)
+                lineTo(20.5f, 16.5f)
+                curveTo(20.5f, 16.5f, 18f, 14.5f, 18f, 8.5f)
+                moveTo(10.2f, 19.5f)
+                curveTo(10.6f, 20.3f, 11.25f, 20.8f, 12f, 20.8f)
+                curveTo(12.75f, 20.8f, 13.4f, 20.3f, 13.8f, 19.5f)
+            }
+        }
+    }
+
     val Flows: ImageVector by lazy {
         vec("Flows") {
             stroke {
