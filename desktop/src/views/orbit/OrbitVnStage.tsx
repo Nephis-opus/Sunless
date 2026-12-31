@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   OrbitCard,
   OrbitChatMessage,
@@ -45,8 +45,6 @@ interface OrbitVnStageProps {
   liveMsg: { id: string; content: string; reasoning: string } | null
   streaming: boolean
   rpgState: OrbitRpgState
-  input: string
-  setInput: (val: string) => void
   activeIntent: OrbitRpgIntentId | null
   setActiveIntent: (v: OrbitRpgIntentId | null) => void
   onSend: (text?: string) => void
@@ -89,6 +87,57 @@ function IconEyeOff() {
   )
 }
 
+const OrbitVnComposerInput = memo(function OrbitVnComposerInput({
+  streaming,
+  onSend,
+  onStop,
+}: {
+  streaming: boolean
+  onSend: (text: string) => void
+  onStop: () => void
+}) {
+  const [value, setValue] = useState('')
+  const submit = () => {
+    if (streaming) return
+    const current = value
+    setValue('')
+    onSend(current)
+  }
+
+  return (
+    <>
+      <textarea
+        className="orbit-vn-input"
+        rows={1}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        placeholder={streaming ? 'Streaming scene…' : 'Write a reply, or press Enter to continue…'}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault()
+            submit()
+          }
+        }}
+      />
+
+      {streaming ? (
+        <button type="button" className="orbit-vn-send-btn is-stop" onClick={onStop} title="Stop">
+          ■
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="orbit-vn-send-btn"
+          onClick={submit}
+          title={value.trim() ? 'Send' : 'Continue scene'}
+        >
+          <IconUp />
+        </button>
+      )}
+    </>
+  )
+})
+
 export function OrbitVnStage({
   session,
   card,
@@ -99,8 +148,6 @@ export function OrbitVnStage({
   liveMsg,
   streaming,
   rpgState,
-  input,
-  setInput,
   activeIntent,
   setActiveIntent,
   onSend,
@@ -802,34 +849,7 @@ export function OrbitVnStage({
               </button>
             )}
 
-            <textarea
-              className="orbit-vn-input"
-              rows={1}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder={streaming ? 'Streaming scene…' : 'Write a reply, or press Enter to continue…'}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  if (!streaming) onSend()
-                }
-              }}
-            />
-
-            {streaming ? (
-              <button type="button" className="orbit-vn-send-btn is-stop" onClick={onStop} title="Stop">
-                ■
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="orbit-vn-send-btn"
-                onClick={() => onSend()}
-                title={input.trim() ? 'Send' : 'Continue scene'}
-              >
-                <IconUp />
-              </button>
-            )}
+            <OrbitVnComposerInput streaming={streaming} onSend={onSend} onStop={onStop} />
           </div>
         </div>
       </section>

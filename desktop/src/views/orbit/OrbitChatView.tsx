@@ -1,4 +1,4 @@
-import { Fragment, type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type CSSProperties, type ReactNode, forwardRef, memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   DEFAULT_ORBIT_CHAT_SETTINGS,
   ORBIT_RP_DEFAULTS_KEY,
@@ -189,18 +189,17 @@ function renderRpSegments(segments: OrbitRpSegment[], keyPrefix: string): ReactN
   })
 }
 
-function OrbitRpProse({ text, stripImages = false }: { text: string; stripImages?: boolean }) {
-  const cleaned = stripWebSearchCitations(String(text || ''))
-  const source = stripImages ? stripOrbitEmbeddedImages(cleaned) : cleaned
-  const blocks = source.split(/\n{2,}/).filter((b) => b.trim().length > 0)
-  return (
-    <div className="orbit-rp-prose">
-      {blocks.map((block, bIdx) => (
-        <p key={bIdx}>{renderRpSegments(parseOrbitRpInline(block), `b-${bIdx}`)}</p>
-      ))}
-    </div>
-  )
-}
+const OrbitRpProse = memo(function OrbitRpProse({ text, stripImages = false }: { text: string; stripImages?: boolean }) {
+  const rendered = useMemo(() => {
+    const cleaned = stripWebSearchCitations(String(text || ''))
+    const source = stripImages ? stripOrbitEmbeddedImages(cleaned) : cleaned
+    const blocks = source.split(/\n{2,}/).filter((b) => b.trim().length > 0)
+    return blocks.map((block, bIdx) => (
+      <p key={bIdx}>{renderRpSegments(parseOrbitRpInline(block), `b-${bIdx}`)}</p>
+    ))
+  }, [text, stripImages])
+  return <div className="orbit-rp-prose">{rendered}</div>
+})
 
 const THINK_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 
@@ -222,11 +221,12 @@ function renderReasoningLines(raw: string) {
   })
 }
 
-function OrbitReasoningBlock({ text, live = false }: { text: string; live?: boolean }) {
+const OrbitReasoningBlock = memo(function OrbitReasoningBlock({ text, live = false }: { text: string; live?: boolean }) {
   const [open, setOpen] = useState(live)
   const [frame, setFrame] = useState(0)
   const scrollRef = useRef<HTMLDivElement>(null)
   const userScrolledUpRef = useRef(false)
+  const renderedLines = useMemo(() => renderReasoningLines(text), [text])
 
   useEffect(() => {
     if (!live) return
@@ -270,12 +270,85 @@ function OrbitReasoningBlock({ text, live = false }: { text: string; live?: bool
           className="orbit-think-scroll"
           onScroll={handleScroll}
         >
-          {renderReasoningLines(text)}
+          {renderedLines}
         </div>
       </div>
     </details>
   )
+})
+
+interface OrbitComposerHandle {
+  clear: () => void
+  focus: () => void
 }
+
+const OrbitComposerTextarea = memo(
+  forwardRef<
+    OrbitComposerHandle,
+    {
+      resetKey?: string
+      draftRef: { current: string }
+      onHasDraftChange: (hasDraft: boolean) => void
+      onSubmit: () => void
+    }
+  >(function OrbitComposerTextarea({ resetKey, draftRef, onHasDraftChange, onSubmit }, ref) {
+    const [value, setValue] = useState('')
+    const elRef = useRef<HTMLTextAreaElement>(null)
+    const onSubmitRef = useRef(onSubmit)
+    const onHasDraftRef = useRef(onHasDraftChange)
+    onSubmitRef.current = onSubmit
+    onHasDraftRef.current = onHasDraftChange
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        clear: () => {
+          draftRef.current = ''
+          setValue('')
+          onHasDraftRef.current(false)
+        },
+        focus: () => {
+          elRef.current?.focus()
+        },
+      }),
+      [draftRef],
+    )
+
+    useLayoutEffect(() => {
+      const el = elRef.current
+      if (!el) return
+      el.style.height = 'auto'
+      const maxH = 240
+      el.style.height = `${Math.min(el.scrollHeight, maxH)}px`
+      el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden'
+    }, [value, resetKey])
+
+    return (
+      <textarea
+        ref={elRef}
+        rows={1}
+        value={value}
+        onChange={(e) => {
+          const next = e.target.value
+          const prevNonEmpty = draftRef.current.trim().length > 0
+          const nextNonEmpty = next.trim().length > 0
+          draftRef.current = next
+          setValue(next)
+          if (nextNonEmpty !== prevNonEmpty) {
+            onHasDraftRef.current(nextNonEmpty)
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault()
+            onSubmitRef.current()
+          }
+        }}
+        placeholder="Enter to send. Shift+Enter for linebreak."
+      />
+    )
+  }),
+)
 
 function StudioSlider({
   label,
@@ -410,7 +483,9 @@ export function OrbitChatView({
   const agents = useApp((s) => s.agents)
   const [models, setModels] = useState<GatewayModel[]>([])
   const [modelSearch, setModelSearch] = useState('')
-  const [input, setInput] = useState('')
+  const [hasDraft, setHasDraft] = useState(false)
+  const draftRef = useRef('')
+  const composerRef = useRef<OrbitComposerHandle | null>(null)
   const [streaming, setStreaming] = useState(false)
   const [retryingId, setRetryingId] = useState<string | null>(null)
   const [liveMsg, setLiveMsg] = useState<{ id: string; content: string; reasoning: string } | null>(null)
@@ -469,7 +544,6 @@ export function OrbitChatView({
   } | null>(null)
 
   const streamEndRef = useRef<HTMLDivElement>(null)
-  const textareaRef = useRef<HTMLTextAreaElement>(null)
   const bgFileInputRef = useRef<HTMLInputElement>(null)
   const presetWrapRef = useRef<HTMLDivElement>(null)
   const settingsTimerRef = useRef<number | null>(null)
@@ -684,15 +758,6 @@ export function OrbitChatView({
     }
   }, [messages.length, liveMsg?.content, session?.settings.enableAutoscroll])
 
-  useLayoutEffect(() => {
-    const el = textareaRef.current
-    if (!el) return
-    el.style.height = 'auto'
-    const maxH = 240
-    el.style.height = `${Math.min(el.scrollHeight, maxH)}px`
-    el.style.overflowY = el.scrollHeight > maxH ? 'auto' : 'hidden'
-  }, [input, loading, session?.id])
-
   const activePersona = useMemo(
     () =>
       compact
@@ -870,12 +935,25 @@ export function OrbitChatView({
 
   const handleSend = async (explicitText?: string) => {
     if (!session || streaming) return
-    const text = (explicitText !== undefined ? explicitText : input).trim()
+    const text = (explicitText !== undefined ? explicitText : draftRef.current).trim()
     if (!text && !(session.rpg?.enabled && (session.rpg.presentation ?? 'stage') === 'stage')) return
-    if (explicitText === undefined) setInput('')
+    if (explicitText === undefined) {
+      draftRef.current = ''
+      setHasDraft(false)
+      composerRef.current?.clear()
+    }
     setShowQuickTray(null)
     await sendCustomTurn(text)
   }
+
+  const handleHasDraftChange = useCallback((next: boolean) => {
+    setHasDraft(next)
+  }, [])
+
+  const renderVnMessageProse = useCallback(
+    (txt: string) => <OrbitRpProse text={txt} stripImages={true} />,
+    [],
+  )
 
   const handleRegenerate = async () => {
     if (!session || streaming) return
@@ -2266,8 +2344,6 @@ export function OrbitChatView({
           liveMsg={liveMsg}
           streaming={streaming}
           rpgState={rpgState}
-          input={input}
-          setInput={setInput}
           activeIntent={activeIntent}
           setActiveIntent={setActiveIntent}
           onSend={(txt) => void handleSend(txt)}
@@ -2302,7 +2378,7 @@ export function OrbitChatView({
           }}
           syncingTurnId={syncingRpgMsgId}
           onRollCheck={(msgId, check) => void handleRollPendingCheck(msgId, check)}
-          renderMessageProse={(txt) => <OrbitRpProse text={txt} stripImages={true} />}
+          renderMessageProse={renderVnMessageProse}
         />
       ) : (
       <>
@@ -2836,7 +2912,7 @@ export function OrbitChatView({
 
       {/* Bottom Docked RP Composer */}
       <footer className="orbit-chat-dock">
-        {isRpg && rpgConfig?.showActionChips && rpgState && rpgState.choices.length > 0 && !input.trim() && !streaming && (
+        {isRpg && rpgConfig?.showActionChips && rpgState && rpgState.choices.length > 0 && !hasDraft && !streaming && (
           <div className="orbit-rpg-chips" aria-label="Suggested actions">
             {rpgState.choices.map((ch, i) => (
               <button
@@ -2917,18 +2993,12 @@ export function OrbitChatView({
         )}
 
         <div className="composer orbit-rp-composer">
-          <textarea
-            ref={textareaRef}
-            rows={1}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                void handleSend()
-              }
-            }}
-            placeholder="Enter to send. Shift+Enter for linebreak."
+          <OrbitComposerTextarea
+            ref={composerRef}
+            resetKey={session.id}
+            draftRef={draftRef}
+            onHasDraftChange={handleHasDraftChange}
+            onSubmit={() => void handleSend()}
           />
           <div className="cbar">
             <Menu
@@ -3098,7 +3168,7 @@ export function OrbitChatView({
                 <IconStop />
               </button>
             ) : (
-              <button type="button" className="send" disabled={!input.trim()} onClick={() => void handleSend()} aria-label="Send">
+              <button type="button" className="send" disabled={!hasDraft} onClick={() => void handleSend()} aria-label="Send">
                 <IconUp /><span>Send</span>
               </button>
             )}

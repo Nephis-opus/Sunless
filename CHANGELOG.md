@@ -2,6 +2,13 @@
 
 All notable changes to **Sunless** (`app.sunless.desktop`).
 
+## [0.1.9] - 2026-12-31
+
+### Fixed
+- **Orbit typing lag**: isolated Log mode (`OrbitComposerTextarea`) and VN Stage (`OrbitVnComposerInput`) typing state so keystrokes no longer re-render `OrbitChatView`, the message list, `OrbitRpgDrawer`, or `OrbitVnStage`. Memoized `OrbitRpProse` and `OrbitReasoningBlock`, stabilized `renderVnMessageProse`, and switched inline image checks in `parseOrbitRpInline` to sticky regexes without `text.slice(i)` allocations.
+- **Koi ripple snap**: removed instant `f.heading` / `f.vx` / `f.vy` mutation in `scatterKoiFrom()` so ripples no longer whip a fish's articulated spine in one frame. Koi now bank smoothly toward `fleeAngle` with eased speed.
+- **Living Koi Pond hunger decay**: tuned `GRACE_HOURS` (`12` → `1`), `DECAY_SPAN_HOURS` (`156` → `28`, ~3.1%/hr), and `DIGEST_HOURS` (`18` → `4`, 25%/hr) so hunger and bloat visibly move across normal sessions.
+
 ## [0.1.8] - 2026-12-31
 
 ### Added

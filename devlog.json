@@ -1,5 +1,13 @@
 [
   {
+    "id": "v0-1-9-patch",
+    "date": "2026-12-31",
+    "tag": "fix",
+    "version": "0.1.9",
+    "title": "0.1.8 Patch: Orbit Typing Lag & Koi Pond Fixes",
+    "body": "Quick patch for v0.1.8 fixing three reported issues.\n\n• Orbit typing lag fixed: isolated Log and VN Stage composer typing state so keystrokes no longer re-render the entire chat tree, memoized RP prose and reasoning blocks, and removed per-tag substring slicing in inline image parsing.\n• Koi ripple snap fixed: clicking in front of swimming koi no longer flips their spine in a single frame; they now bank smoothly away with eased speed.\n• Living Koi Pond hunger tuned: lowered grace period from 12h to 1h, decay span from 156h to 28h (~3.1%/hr), and overfeed digestion from 18h to 4h (25%/hr)."
+  },
+  {
     "id": "v0-1-8-update",
     "date": "2026-12-31",
     "tag": "update",

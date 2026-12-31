@@ -2271,6 +2271,9 @@ function isSafeEmbeddedImgUrl(raw: string): boolean {
 
 const MD_IMG_RE = /!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g
 const HTML_IMG_RE = /<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>/gi
+const MD_IMG_STICKY_RE = /!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/y
+const HTML_IMG_STICKY_RE = /<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>/iy
+const HTML_IMG_PREFIX_RE = /<img\b/iy
 
 /** Extracts all safe embedded Markdown `![alt](url)` and HTML `<img src="url">` images from a greeting/message. */
 export function extractOrbitEmbeddedImages(text: string): Array<{ url: string; alt: string }> {
@@ -2347,8 +2350,8 @@ export function parseOrbitRpInline(text: string, depth = 0): OrbitRpSegment[] {
   while (i < text.length) {
     // 0. Embedded Markdown image: ![alt](url)
     if (text[i] === '!' && text[i + 1] === '[') {
-      const rest = text.slice(i)
-      const mdMatch = rest.match(/^!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/)
+      MD_IMG_STICKY_RE.lastIndex = i
+      const mdMatch = MD_IMG_STICKY_RE.exec(text)
       if (mdMatch && isSafeEmbeddedImgUrl(mdMatch[2])) {
         flush()
         out.push({ kind: 'image', alt: mdMatch[1].trim(), url: mdMatch[2].trim() })
@@ -2358,16 +2361,19 @@ export function parseOrbitRpInline(text: string, depth = 0): OrbitRpSegment[] {
     }
 
     // 0b. Embedded HTML <img src="...">
-    if (text[i] === '<' && /^<img\b/i.test(text.slice(i, i + 5))) {
-      const rest = text.slice(i)
-      const htmlMatch = rest.match(/^<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>/i)
-      const url = htmlMatch ? (htmlMatch[1] || htmlMatch[2] || htmlMatch[3] || '').trim() : ''
-      if (htmlMatch && isSafeEmbeddedImgUrl(url)) {
-        const altMatch = htmlMatch[0].match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
-        flush()
-        out.push({ kind: 'image', alt: (altMatch?.[1] || altMatch?.[2] || '').trim(), url })
-        i += htmlMatch[0].length
-        continue
+    if (text[i] === '<') {
+      HTML_IMG_PREFIX_RE.lastIndex = i
+      if (HTML_IMG_PREFIX_RE.test(text)) {
+        HTML_IMG_STICKY_RE.lastIndex = i
+        const htmlMatch = HTML_IMG_STICKY_RE.exec(text)
+        const url = htmlMatch ? (htmlMatch[1] || htmlMatch[2] || htmlMatch[3] || '').trim() : ''
+        if (htmlMatch && isSafeEmbeddedImgUrl(url)) {
+          const altMatch = htmlMatch[0].match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+          flush()
+          out.push({ kind: 'image', alt: (altMatch?.[1] || altMatch?.[2] || '').trim(), url })
+          i += htmlMatch[0].length
+          continue
+        }
       }
     }
 

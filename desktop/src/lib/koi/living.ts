@@ -56,9 +56,9 @@ export const POND_FEED_EVENT = 'sl:koi-feed'
 export const POND_DEATH_EVENT = 'sl:koi-death'
 
 const HOUR_MS = 60 * 60 * 1000
-const GRACE_HOURS = 12       // 0..12h unfed stays full & happy
-const DECAY_SPAN_HOURS = 156 // ~6.5 more days to drift down to minimum vitality
-const DIGEST_HOURS = 18      // 18h without feeding digests 100% overfeed back to normal
+const GRACE_HOURS = 1        // 0..1h unfed stays full & happy
+const DECAY_SPAN_HOURS = 28  // ~28h after grace to drift down to minimum vitality (~3.1%/hr)
+const DIGEST_HOURS = 4       // 4h without feeding digests 100% overfeed back to normal (25%/hr)
 const FULL_THRESHOLD = 0.96  // feeding past this starts adding fat/overfeed
 
 function defaultState(now = Date.now()): PondState {

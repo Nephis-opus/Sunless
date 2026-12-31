@@ -14,6 +14,8 @@ export interface Koi extends Creature {
   phase: number;
   variety: number;
   personality: KoiPersonality;
+  fleeAngle: number | null;
+  startlePower: number;
 }
 
 const PERSONALITIES: readonly KoiPersonality[] = ["greedy", "lazy", "shy", "bold"];
@@ -282,18 +284,26 @@ function scatterKoiFrom(
 ): void {
   const overfeed = isLiving(flock) ? getLiving(flock).stats.overfeed : 0;
   const heaviness = lerp(1, 0.35, overfeed);
+  const strengthScale = power / 140;
   for (const f of flock.creatures) {
     const dx = f.x - x;
     const dy = f.y - y;
-    const d = Math.hypot(dx, dy) || 1;
+    const d = Math.hypot(dx, dy);
     if (d > radius) continue;
     const strength = 1 - d / radius;
     const shyMult = f.personality === "shy" ? 1.5 : f.personality === "bold" ? 0.6 : 1;
-    const kick = strength * power * shyMult * heaviness;
-    f.vx += (dx / d) * kick;
-    f.vy += (dy / d) * kick;
-    f.heading = Math.atan2(f.vy, f.vx);
-    f.startledUntil = flock.time + rand(minStartle, maxStartle);
+    const scare = clamp(strength * strengthScale * shyMult * heaviness, 0, 1.35);
+    if (scare < 0.08) continue;
+    // Pick a smooth escape heading without snapping f.heading or f.vx/vy in place
+    // (snapping heading whips the entire articulated spine in a single frame).
+    const away =
+      d < 6
+        ? f.heading + (Math.random() < 0.5 ? -1 : 1) * Math.PI * 0.6
+        : Math.atan2(dy, dx);
+    f.fleeAngle = away;
+    f.startlePower = Math.max(f.startlePower, scare);
+    const dur = rand(minStartle, maxStartle) * lerp(0.55, 1.15, clamp(scare, 0, 1));
+    f.startledUntil = Math.max(f.startledUntil, flock.time + dur);
   }
 }
 
@@ -398,9 +408,13 @@ export const koi: Animal<Koi> = {
     phase: rand(0, TAU),
     variety: (c.id - 1 + Math.floor(hash3(c.id, 13, 5) * 3)) % VARIETIES.length,
     personality: PERSONALITIES[Math.floor(hash3(c.id, 29, 7) * PERSONALITIES.length) % PERSONALITIES.length],
+    fleeAngle: null,
+    startlePower: 0,
   }),
 
   enter(f) {
+    f.fleeAngle = null;
+    f.startlePower = 0;
     const seg = f.span / (NODES - 1);
     for (let k = 0; k < NODES; k++) {
       f.nodes[k * 2] = f.x - Math.cos(f.heading) * seg * k;
@@ -498,10 +512,16 @@ export const koi: Animal<Koi> = {
     const meal = nearestFood(f, flock, foodReach);
     const hunger = meal ? 0.25 + 0.75 * pull : 0;
     const startled = livingOn && t < f.startledUntil;
+    if (!startled) {
+      f.fleeAngle = null;
+      f.startlePower = Math.max(0, f.startlePower - dt * 2.5);
+    }
 
-    let want = meal
-      ? Math.atan2(meal.y - f.y, meal.x - f.x)
-      : flock.heading + f.bias * k.spread + k.meander * 0.6 * Math.sin(t * 0.35 + f.id * 1.7);
+    let want = startled && f.fleeAngle !== null
+      ? f.fleeAngle
+      : meal
+        ? Math.atan2(meal.y - f.y, meal.x - f.x)
+        : flock.heading + f.bias * k.spread + k.meander * 0.6 * Math.sin(t * 0.35 + f.id * 1.7);
 
     // Living mode: curious koi gently gather around a still cursor
     if (livingOn && rt && !meal && !startled && rt.cursorInside && rt.cursorIdle > 1.0) {
@@ -522,7 +542,9 @@ export const koi: Animal<Koi> = {
     }
     const overfeed = livingOn && rt ? rt.stats.overfeed : 0;
     const turnSlow = lerp(1, 0.38, overfeed);
-    const turn = lerp(0.9 * k.grip, 2.6, hunger) * (startled ? 1.5 : 1) * turnSlow * dt;
+    const baseTurn = lerp(0.9 * k.grip, 2.6, hunger);
+    const turnRate = startled ? Math.max(baseTurn * 1.6, lerp(3.4, 5.2, clamp(f.startlePower, 0, 1))) : baseTurn;
+    const turn = turnRate * turnSlow * dt;
     f.heading += clamp(angleDiff(f.heading, want), -turn, turn);
     const pMult = !livingOn
       ? 1
@@ -534,7 +556,15 @@ export const koi: Animal<Koi> = {
             ? 1.08
             : 1;
     const surgeDrag = lerp(1, 0.62, overfeed);
-    const speed = flock.cruise(f) * pMult * lerp(0.85 + 0.25 * Math.sin(t * 0.5 + f.id), (startled ? 2.1 : 1.8) * surgeDrag, startled ? 1 : hunger);
+    const cruiseBase = 0.85 + 0.25 * Math.sin(t * 0.5 + f.id);
+    const boost = startled
+      ? lerp(1, 2.05, clamp(f.startlePower, 0, 1)) * surgeDrag
+      : 1.8 * surgeDrag;
+    const targetSpeed = flock.cruise(f) * pMult * lerp(cruiseBase, boost, startled ? 1 : hunger);
+    const prevSpeed = Math.hypot(f.vx, f.vy);
+    const speed = prevSpeed > 0.01
+      ? lerp(prevSpeed, targetSpeed, 1 - Math.exp(-dt * (startled ? 6.5 : 3.5)))
+      : targetSpeed;
     f.vx = Math.cos(f.heading) * speed;
     f.vy = Math.sin(f.heading) * speed;
     f.x += f.vx * dt;
