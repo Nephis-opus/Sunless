@@ -29,6 +29,7 @@ const EVENTS = new Set([
   'orbit:edit-session',
   'orbit:bot-updated',
   'orbit:characters:exportProgress',
+  'orbit:scripts:exportProgress',
   'orbit:create-section',
   'orbit:creator-tab',
   'orbit:scripts',

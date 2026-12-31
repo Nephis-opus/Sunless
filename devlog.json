@@ -1,5 +1,13 @@
 [
   {
+    "id": "v0-1-10-patch",
+    "date": "2027-01-01",
+    "tag": "update",
+    "version": "0.1.10",
+    "title": "Bulk Script & Lorebook Export and LoreGate Cleanup",
+    "body": "Follow-up patch adding bulk export for Scripts & Lorebooks and removing the 18+ section from LoreGate.\n\n• Download all Scripts & Lorebooks: added Download all in the Scripts & Lorebooks left rail (matching My Characters), saving lorebooks as SillyTavern World Info JSON in lorebooks/ and scripts as JSON in scripts/ with live progress, hydration, pacing, collision-safe filenames, and account-switch protection.\n• Removed LoreGate 18+ / HStream section: removed the hero Anime | 18+ toggle, adultMode state, HStream search/episode/stream handlers, unused /loregate/mp4 proxy route, and adult discover mode."
+  },
+  {
     "id": "v0-1-9-patch",
     "date": "2026-12-31",
     "tag": "fix",

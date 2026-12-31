@@ -251,7 +251,6 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('loregate:section-changed', { detail: leftSection }))
   }, [leftSection])
-  const [adultMode, setAdultMode] = useState(false)
   const [continueList, setContinueList] = useState<ContinueWatchingItem[]>(() => loadContinueWatching())
   const lastContinueSaveRef = useRef(0)
 
@@ -352,7 +351,7 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
     setSearchLoading(true)
     setSearchOpen(true)
     try {
-      const res = (await desk.call('loregate:ani:search', q, adultMode ? 'hstream' : 'hianime')) as AniSearchResult[]
+      const res = (await desk.call('loregate:ani:search', q)) as AniSearchResult[]
       setSearchResults(Array.isArray(res) ? res : [])
     } catch {
       setSearchResults([])
@@ -1240,12 +1239,9 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
     } else if (selectedAnime?.title) {
       details = `Viewing ${selectedAnime.title}`
       state = 'In LoreGate'
-    } else if (adultMode) {
-      details = 'Browsing LoreGate'
-      state = 'In LoreGate'
     }
     void desk.call('discord:presence', { details, state }).catch(() => {})
-  }, [active, leftSection, selectedAnime?.title, playingEp?.epNo, isPlaying, adultMode])
+  }, [active, leftSection, selectedAnime?.title, playingEp?.epNo, isPlaying])
   useEffect(() => {
     const epItem = playingEp ? aniEpisodes.find((e) => e.epNo === playingEp.epNo) : undefined
     void desk.call('loregate:state:sync', {
@@ -1343,10 +1339,9 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
       return
     }
     const queries = [anime.title, anime.romajiTitle].filter((q): q is string => Boolean(q && q.trim()))
-    const provider = adultMode ? 'hstream' : 'hianime'
     for (const q of queries) {
       try {
-        const results = (await desk.call('loregate:ani:search', q, provider)) as AniSearchResult[]
+        const results = (await desk.call('loregate:ani:search', q)) as AniSearchResult[]
         if (Array.isArray(results) && results.length > 0) {
           const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
           const target = norm(q)
@@ -1784,8 +1779,8 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
                   if (searchQuery.trim() && (searchResults.length > 0 || searchLoading)) setSearchOpen(true)
                 }}
                 onChange={(e) => handleHeaderSearchChange(e.target.value)}
-                placeholder={adultMode ? 'Search 18+ (HStream)…' : 'Search anime…'}
-                aria-label={adultMode ? 'Search 18+' : 'Search anime'}
+                placeholder="Search anime…"
+                aria-label="Search anime"
               />
               {searchQuery && (
                 <button
@@ -2702,12 +2697,6 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
             <OrbitLoregateWorkspace
               active={active && leftSection === 'workspace'}
               ambiEnabled={ambi.enabled}
-              adultMode={adultMode}
-              onToggleAdultMode={(next) => {
-                setAdultMode(next)
-                setSearchResults([])
-                setSearchOpen(false)
-              }}
               continueList={continueList}
               onRemoveContinue={handleRemoveContinue}
               onResumeContinue={handleResumeContinue}

@@ -293,8 +293,6 @@ function OrbitAnimeCard({
 export function OrbitLoregateWorkspace({
   active,
   ambiEnabled = true,
-  adultMode = false,
-  onToggleAdultMode,
   continueList,
   onRemoveContinue,
   onResumeContinue,
@@ -302,8 +300,6 @@ export function OrbitLoregateWorkspace({
 }: {
   active: boolean
   ambiEnabled?: boolean
-  adultMode?: boolean
-  onToggleAdultMode?: (next: boolean) => void
   continueList: ContinueWatchingItem[]
   onRemoveContinue: (animeId: string) => void
   onResumeContinue: (item: ContinueWatchingItem) => void
@@ -345,11 +341,11 @@ export function OrbitLoregateWorkspace({
   const [revealedSpoilers, setRevealedSpoilers] = useState<Record<string, boolean>>({})
   const detailReqRef = useRef(0)
 
-  const loadDiscover = async (force = false, adult = adultMode) => {
+  const loadDiscover = async (force = false) => {
     setLoading(true)
     setError(null)
     try {
-      const res = (await desk.call('loregate:discover', force, adult)) as DiscoverPayload
+      const res = (await desk.call('loregate:discover', force)) as DiscoverPayload
       if (res?.ok) {
         setData(res)
         setHeroIdx(0)
@@ -367,8 +363,8 @@ export function OrbitLoregateWorkspace({
   useEffect(() => {
     setHeroIdx(0)
     if (!active) return
-    void loadDiscover(false, adultMode)
-  }, [active, adultMode])
+    void loadDiscover(false)
+  }, [active])
 
   // Auto-advance Hero Spotlight every 7s when visible and not hovered
   const heroItems = data?.hero ?? []
@@ -430,13 +426,12 @@ export function OrbitLoregateWorkspace({
       }
     })()
 
-    // 2. Resolve episodes list in parallel (HiAnime for Anime mode, HStream for 18+ mode)
+    // 2. Resolve episodes list in parallel
     void (async () => {
       try {
-        const provider = adultMode ? 'hstream' : 'hianime'
         const queries = [anime.title, anime.romajiTitle].filter((q): q is string => Boolean(q && q.trim()))
         for (const q of queries) {
-          const results = (await desk.call('loregate:ani:search', q, provider)) as { id: string; title: string; poster?: string }[]
+          const results = (await desk.call('loregate:ani:search', q)) as { id: string; title: string; poster?: string }[]
           if (reqId !== detailReqRef.current) return
           if (Array.isArray(results) && results.length > 0) {
             const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
@@ -1019,25 +1014,6 @@ export function OrbitLoregateWorkspace({
             onMouseEnter={() => setHeroPaused(true)}
             onMouseLeave={() => setHeroPaused(false)}
           >
-            {onToggleAdultMode && (
-              <div className="lg-hero-mode-switch" role="group" aria-label="Content provider mode">
-                <span className={`lg-mode-thumb${adultMode ? ' right' : ''}`} aria-hidden="true" />
-                <button
-                  type="button"
-                  className={`lg-mode-opt${!adultMode ? ' on' : ''}`}
-                  onClick={() => onToggleAdultMode(false)}
-                >
-                  Anime
-                </button>
-                <button
-                  type="button"
-                  className={`lg-mode-opt${adultMode ? ' on' : ''}`}
-                  onClick={() => onToggleAdultMode(true)}
-                >
-                  18+
-                </button>
-              </div>
-            )}
           <div className="lg-hero-bg-clip">
             <img
               className="lg-hero-bg"

@@ -2,14 +2,12 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { basename, join } from 'node:path'
-import { Readable } from 'node:stream'
 import { net } from 'electron'
 
 /** Route Loregate HTTP traffic through Electron's Chromium network stack so built-in DoH bypasses ISP DNS blocks. */
 const netFetch: typeof fetch = (input, init) => net.fetch(input as Parameters<typeof net.fetch>[0], init as Parameters<typeof net.fetch>[1]) as unknown as Promise<Response>
 
 const HIANIME_BASE = 'https://hianime.fm'
-const HSTREAM_BASE = 'https://hstream.moe'
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 const OTAKU_KEY = Buffer.from('otaku-embed-v1', 'utf8')
@@ -137,192 +135,9 @@ export async function searchHiAnime(query: string): Promise<AniSearchResult[]> {
   return results
 }
 
-export async function searchHStream(query: string): Promise<AniSearchResult[]> {
-  const q = query.trim()
-  if (!q) return []
-  const html = await fetchText(`${HSTREAM_BASE}/search?search=${encodeURIComponent(q)}`, `${HSTREAM_BASE}/`)
-  const linkRe = /<a[^>]+href="(https:\/\/hstream\.moe\/hentai\/([^"?#]+))"[^>]*>([\s\S]*?)<\/a>/gi
-  const bySeries = new Map<string, { title: string; poster?: string; eps: Set<string> }>()
-  let m: RegExpExecArray | null
-  while ((m = linkRe.exec(html)) !== null) {
-    const epSlug = m[2].trim()
-    const body = m[3]
-    const imgMatch = body.match(/<img[^>]+src="([^"]+)"/i)?.[1]
-    const rawAlt = body.match(/alt="([^"]+)"/i)?.[1] || ''
-    if (!imgMatch && !rawAlt) continue
-    const epNumMatch = epSlug.match(/^(.*?)-(\d+)$/)
-    const seriesSlug = (epNumMatch ? epNumMatch[1] : epSlug).trim()
-    const epNo = epNumMatch ? epNumMatch[2] : '1'
-    if (!seriesSlug) continue
-    const cleanTitle = decodeEntities(
-      rawAlt
-        .replace(/\s*-\s*\d+\s*$/, '')
-        .trim(),
-    ) || seriesSlug.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
-    const poster = imgMatch
-      ? imgMatch.startsWith('http')
-        ? imgMatch
-        : `${HSTREAM_BASE}${imgMatch.startsWith('/') ? '' : '/'}${imgMatch}`
-      : undefined
-    const existing = bySeries.get(seriesSlug)
-    if (existing) {
-      existing.eps.add(epNo)
-      if (!existing.poster && poster) existing.poster = poster
-    } else {
-      bySeries.set(seriesSlug, { title: cleanTitle, poster, eps: new Set([epNo]) })
-    }
-  }
-  return [...bySeries.entries()].map(([slug, info]) => ({
-    id: `hstream:${slug}`,
-    title: info.title,
-    poster: info.poster,
-    subCount: String(info.eps.size),
-  }))
-}
-
-export async function fetchHStreamEpisodes(animeId: string): Promise<AniEpisodeItem[]> {
-  const seriesSlug = animeId.replace(/^hstream:/, '').trim()
-  if (!seriesSlug) return []
-  const searchWords = seriesSlug.replace(/-/g, ' ')
-  const html = await fetchText(`${HSTREAM_BASE}/search?search=${encodeURIComponent(searchWords)}`, `${HSTREAM_BASE}/`)
-  const linkRe = /<a[^>]+href="(https:\/\/hstream\.moe\/hentai\/([^"?#]+))"[^>]*>([\s\S]*?)<\/a>/gi
-  const map = new Map<string, AniEpisodeItem>()
-  let m: RegExpExecArray | null
-  while ((m = linkRe.exec(html)) !== null) {
-    const epSlug = m[2].trim()
-    const epNumMatch = epSlug.match(/^(.*?)-(\d+)$/)
-    const slugBase = epNumMatch ? epNumMatch[1] : epSlug
-    if (slugBase !== seriesSlug) continue
-    const epNo = epNumMatch ? epNumMatch[2] : '1'
-    if (map.has(epNo)) continue
-    const rawAlt = m[3].match(/alt="([^"]+)"/i)?.[1]
-    map.set(epNo, {
-      epId: epSlug,
-      epNo,
-      title: rawAlt ? decodeEntities(rawAlt.trim()) : `Episode ${epNo}`,
-    })
-  }
-  if (map.size === 0) {
-    map.set('1', { epId: `${seriesSlug}-1`, epNo: '1', title: 'Episode 1' })
-  }
-  return [...map.values()].sort((a, b) => (parseInt(a.epNo, 10) || 0) - (parseInt(b.epNo, 10) || 0))
-}
-
-export async function resolveHStreamStream(params: {
-  animeId: string
-  epNo: string
-  epId?: string
-}): Promise<AniResolvedStream> {
-  const seriesSlug = params.animeId.replace(/^hstream:/, '').trim()
-  const epSlug = (params.epId || `${seriesSlug}-${params.epNo}`).trim()
-  const pageUrl = `${HSTREAM_BASE}/hentai/${encodeURIComponent(epSlug)}`
-  const epRes = await netFetch(pageUrl, {
-    headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,*/*' },
-    signal: AbortSignal.timeout(12_000),
-  })
-  if (!epRes.ok) {
-    return {
-      ok: false,
-      animeId: params.animeId,
-      epNo: params.epNo,
-      mode: 'sub',
-      quality: '720p',
-      variants: [],
-      streamProxyUrl: '',
-      referer: pageUrl,
-      error: `HStream page HTTP ${epRes.status}`,
-    }
-  }
-  const cookies = typeof epRes.headers.getSetCookie === 'function' ? epRes.headers.getSetCookie() : []
-  const xsrfRaw = cookies.find((c) => c.startsWith('XSRF-TOKEN='))?.split(';')[0]
-  const html = await epRes.text()
-  const eId = html.match(/id="e_id"[^>]*value="([^"]+)"/i)?.[1]
-  if (!eId || !xsrfRaw) {
-    return {
-      ok: false,
-      animeId: params.animeId,
-      epNo: params.epNo,
-      mode: 'sub',
-      quality: '720p',
-      variants: [],
-      streamProxyUrl: '',
-      referer: pageUrl,
-      error: 'Could not locate HStream episode token.',
-    }
-  }
-
-  const apiRes = await netFetch(`${HSTREAM_BASE}/player/api`, {
-    method: 'POST',
-    headers: {
-      'User-Agent': USER_AGENT,
-      'Content-Type': 'application/json',
-      'X-XSRF-TOKEN': decodeURIComponent(xsrfRaw.slice('XSRF-TOKEN='.length)),
-      Cookie: cookies.map((c) => c.split(';')[0]).join('; '),
-      Referer: pageUrl,
-      Origin: HSTREAM_BASE,
-    },
-    body: JSON.stringify({ episode_id: eId }),
-    signal: AbortSignal.timeout(12_000),
-  })
-  if (!apiRes.ok) {
-    return {
-      ok: false,
-      animeId: params.animeId,
-      epNo: params.epNo,
-      mode: 'sub',
-      quality: '720p',
-      variants: [],
-      streamProxyUrl: '',
-      referer: pageUrl,
-      error: `HStream player API HTTP ${apiRes.status}`,
-    }
-  }
-  const data = (await apiRes.json()) as {
-    stream_url?: string
-    stream_domains?: string[]
-    asia_stream_domains?: string[]
-  }
-  const domain = data.stream_domains?.[0] || data.asia_stream_domains?.[0]
-  const streamPath = data.stream_url?.replace(/^\/+/, '')
-  if (!domain || !streamPath) {
-    return {
-      ok: false,
-      animeId: params.animeId,
-      epNo: params.epNo,
-      mode: 'sub',
-      quality: '720p',
-      variants: [],
-      streamProxyUrl: '',
-      referer: pageUrl,
-      error: 'No stream mirror returned by HStream.',
-    }
-  }
-
-  const base = `${domain.replace(/\/+$/, '')}/${streamPath}`
-  const mp4Url = `${base}/x264.720p.mp4`
-  const vttUrl = `${base}/eng.vtt`
-  const port = await ensureLoregateMediaServer()
-  const streamProxyUrl = `http://127.0.0.1:${port}/loregate/mp4?url=${encodeURIComponent(mp4Url)}&ref=${encodeURIComponent(`${HSTREAM_BASE}/`)}`
-  const subtitleProxyUrl = `http://127.0.0.1:${port}/loregate/sub?url=${encodeURIComponent(vttUrl)}&ref=${encodeURIComponent(`${HSTREAM_BASE}/`)}`
-
-  return {
-    ok: true,
-    animeId: params.animeId,
-    epNo: params.epNo,
-    mode: 'sub',
-    quality: '720p',
-    variants: [{ quality: '720p', url: mp4Url }],
-    streamProxyUrl,
-    subtitleProxyUrl,
-    skipTimes: [],
-    referer: `${HSTREAM_BASE}/`,
-  }
-}
-
 export async function fetchHiAnimeEpisodes(animeId: string): Promise<AniEpisodeItem[]> {
   const cleanId = animeId.trim()
   if (!cleanId) return []
-  if (cleanId.startsWith('hstream:')) return fetchHStreamEpisodes(cleanId)
   const numPart = cleanId.includes('-') ? cleanId.split('-').pop()! : cleanId
   const raw = await fetchText(`${HIANIME_BASE}/api/theme/episode/list/${encodeURIComponent(numPart)}`)
   const unescaped = raw.replace(/\\\//g, '/').replace(/\\"/g, '"')
@@ -352,9 +167,6 @@ export async function resolveHiAnimeStream(params: {
   mode?: 'sub' | 'dub'
   quality?: string
 }): Promise<AniResolvedStream> {
-  if (params.animeId.trim().startsWith('hstream:')) {
-    return resolveHStreamStream(params)
-  }
   const mode: 'sub' | 'dub' = params.mode === 'dub' ? 'dub' : 'sub'
   const requestedQuality = (params.quality || 'best').trim().toLowerCase()
   const episodes = params.epId
@@ -788,41 +600,6 @@ export async function ensureLoregateMediaServer(): Promise<number> {
           'Cache-Control': 'public, max-age=300',
         })
         res.end(buf)
-        return
-      }
-
-      if (u.pathname === '/loregate/mp4') {
-        const hdrs: Record<string, string> = { 'User-Agent': USER_AGENT, Referer: ref }
-        if (typeof req.headers.range === 'string') hdrs.Range = req.headers.range
-        const upstream = await netFetch(targetUrl, {
-          headers: hdrs,
-          signal: AbortSignal.timeout(30_000),
-        })
-        if (!upstream.ok && upstream.status !== 206) {
-          res.writeHead(upstream.status, cors)
-          res.end()
-          return
-        }
-        const outHeaders: Record<string, string> = {
-          ...cors,
-          'Content-Type': upstream.headers.get('content-type') || 'video/mp4',
-          'Accept-Ranges': upstream.headers.get('accept-ranges') || 'bytes',
-          'Cache-Control': 'no-store',
-        }
-        const cl = upstream.headers.get('content-length')
-        const cr = upstream.headers.get('content-range')
-        if (cl) outHeaders['Content-Length'] = cl
-        if (cr) outHeaders['Content-Range'] = cr
-        res.writeHead(upstream.status, outHeaders)
-        if (upstream.body) {
-          const nodeStream = Readable.fromWeb(upstream.body as any)
-          req.on('close', () => {
-            try { nodeStream.destroy() } catch {}
-          })
-          nodeStream.pipe(res)
-        } else {
-          res.end()
-        }
         return
       }
 
@@ -1402,31 +1179,30 @@ async function queryAniList(query: string, variables: Record<string, unknown> = 
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || 'AniList request failed'))
 }
 
-export async function fetchLoregateDiscover(force = false, adult = false): Promise<DiscoverPayload> {
+export async function fetchLoregateDiscover(force = false): Promise<DiscoverPayload> {
   const now = Date.now()
-  const cacheKey = adult ? 'adult' : 'sfw'
+  const cacheKey = 'sfw'
   const cached = discoverCache.get(cacheKey)
   if (!force && cached && now - cached.at < DISCOVER_TTL_MS) {
     return cached.data
   }
 
-  const adultFlag = adult ? 'true' : 'false'
   const query = `
     query LoregateDiscover {
       trending: Page(page: 1, perPage: 16) {
-        media(type: ANIME, sort: TRENDING_DESC, isAdult: ${adultFlag}) { ${MEDIA_CARD_FIELDS} }
+        media(type: ANIME, sort: TRENDING_DESC, isAdult: false) { ${MEDIA_CARD_FIELDS} }
       }
       airing: Page(page: 1, perPage: 20) {
-        media(type: ANIME, status: RELEASING, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: ${adultFlag}) { ${MEDIA_CARD_FIELDS} }
+        media(type: ANIME, status: RELEASING, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: false) { ${MEDIA_CARD_FIELDS} }
       }
       popular: Page(page: 1, perPage: 16) {
-        media(type: ANIME, sort: POPULARITY_DESC, isAdult: ${adultFlag}) { ${MEDIA_CARD_FIELDS} }
+        media(type: ANIME, sort: POPULARITY_DESC, isAdult: false) { ${MEDIA_CARD_FIELDS} }
       }
       topRated: Page(page: 1, perPage: 16) {
-        media(type: ANIME, sort: SCORE_DESC, isAdult: ${adultFlag}) { ${MEDIA_CARD_FIELDS} }
+        media(type: ANIME, sort: SCORE_DESC, isAdult: false) { ${MEDIA_CARD_FIELDS} }
       }
       upcoming: Page(page: 1, perPage: 12) {
-        media(type: ANIME, status: NOT_YET_RELEASED, sort: POPULARITY_DESC, isAdult: ${adultFlag}) { ${MEDIA_CARD_FIELDS} }
+        media(type: ANIME, status: NOT_YET_RELEASED, sort: POPULARITY_DESC, isAdult: false) { ${MEDIA_CARD_FIELDS} }
       }
     }
   `

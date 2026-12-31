@@ -656,13 +656,6 @@ html[data-platform="android"] .lg-hero-scrim {
     linear-gradient(180deg, rgba(8, 8, 10, 0.35) 0%, rgba(8, 8, 10, 0.15) 35%, rgba(8, 8, 10, 0.88) 100%) !important;
 }
 
-html[data-platform="android"] .lg-hero-mode-switch {
-  top: 10px !important;
-  left: 10px !important;
-  right: auto !important;
-  transform: none !important;
-}
-
 html[data-platform="android"] .lg-hero-arrows {
   top: 10px !important;
   right: 10px !important;

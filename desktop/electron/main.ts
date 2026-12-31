@@ -43,6 +43,7 @@ import {
   buildOrbitBranchSession,
   buildOrbitChatTurns,
   buildOrbitSummaryTurns,
+  buildSillyTavernWorldInfo,
   sanitizeOrbitPromptDefaultsPatch,
   DEFAULT_ORBIT_CHAT_SETTINGS,
   extractOrbitSampling,
@@ -112,7 +113,6 @@ import {
   resolveHiAnimeStream,
   runLoregateShell,
   searchHiAnime,
-  searchHStream,
 } from './orbit/loregate'
 import {
   deleteLoregateVault,
@@ -2686,6 +2686,132 @@ function wire() {
     if (res.ok) emit('orbit:scripts', res.scripts)
     return res
   })
+  h('orbit:scripts:exportAll', async (opts?: { dir?: string; ids?: string[] }) => {
+    const allScripts = orbitClient.getCachedScripts()
+    const idFilter = Array.isArray(opts?.ids) && opts.ids.length > 0 ? new Set(opts.ids.map(String)) : null
+    const list = idFilter ? allScripts.filter((s) => idFilter.has(s.id)) : allScripts
+    if (list.length === 0) {
+      return {
+        ok: true,
+        total: 0,
+        saved: 0,
+        failed: 0,
+        lorebooks: 0,
+        scripts: 0,
+        errors: [] as Array<{ id: string; name: string; error: string }>,
+      }
+    }
+    let dir = typeof opts?.dir === 'string' ? opts.dir.trim() : ''
+    if (!dir) {
+      const dialogOpts = {
+        title: 'Choose folder for scripts & lorebooks',
+        defaultPath: app.getPath('downloads'),
+        properties: ['openDirectory', 'createDirectory'] as Array<'openDirectory' | 'createDirectory'>,
+      }
+      const picked = win ? await dialog.showOpenDialog(win, dialogOpts) : await dialog.showOpenDialog(dialogOpts)
+      if (picked.canceled || !picked.filePaths[0]) {
+        return { ok: false, canceled: true, total: list.length, saved: 0, failed: 0, lorebooks: 0, scripts: 0, errors: [] }
+      }
+      dir = picked.filePaths[0]
+    }
+    mkdirSync(dir, { recursive: true })
+
+    const loreDir = join(dir, 'lorebooks')
+    const scriptDir = join(dir, 'scripts')
+    const usedLoreNames = new Set<string>()
+    const usedScriptNames = new Set<string>()
+    const errors: Array<{ id: string; name: string; error: string }> = []
+    let saved = 0
+    let failed = 0
+    let lorebooks = 0
+    let scripts = 0
+    let hydratedAny = false
+
+    const startAuthGen = orbitClient.getAuthGeneration()
+    let aborted = false
+    for (let i = 0; i < list.length; i++) {
+      if (orbitClient.getAuthGeneration() !== startAuthGen) {
+        aborted = true
+        break
+      }
+      const sc = list[i]
+      emit('orbit:scripts:exportProgress', {
+        done: i,
+        total: list.length,
+        saved,
+        failed,
+        currentName: sc.name || sc.id,
+      })
+
+      let target = sc
+      let fetchedRemote = false
+      const needsHydrate =
+        (sc.kind === 'lorebook' && sc.entries === undefined) ||
+        (sc.kind === 'script' && sc.code === undefined)
+      try {
+        if (needsHydrate) {
+          fetchedRemote = true
+          const detail = await orbitClient.fetchScriptDetail(sc.id)
+          if (orbitClient.getAuthGeneration() !== startAuthGen) {
+            aborted = true
+            break
+          }
+          if (!detail.ok || !detail.script) {
+            throw new Error(detail.error || 'Failed to load script details')
+          }
+          target = detail.script
+          hydratedAny = true
+          const stillMissing =
+            (target.kind === 'lorebook' && target.entries === undefined) ||
+            (target.kind === 'script' && target.code === undefined)
+          if (stillMissing) {
+            throw new Error('Contents unavailable (private or empty response)')
+          }
+        }
+
+        const isLore = target.kind === 'lorebook'
+        const targetDir = isLore ? loreDir : scriptDir
+        const usedNames = isLore ? usedLoreNames : usedScriptNames
+        const suffix = isLore ? '.worldinfo.json' : '.json'
+        const base =
+          (target.name || target.id).replace(/[^a-z0-9-_]+/gi, '_').replace(/^_+|_+$/g, '').slice(0, 64) ||
+          target.id.replace(/[^a-z0-9-_]+/gi, '_') ||
+          'script'
+        let candidate = `${base}${suffix}`
+        let n = 2
+        while (usedNames.has(candidate.toLowerCase())) {
+          candidate = `${base}_${n}${suffix}`
+          n++
+        }
+        usedNames.add(candidate.toLowerCase())
+        mkdirSync(targetDir, { recursive: true })
+        const payload = isLore ? buildSillyTavernWorldInfo(target) : target
+        writeFileSync(join(targetDir, candidate), JSON.stringify(payload, null, 2), 'utf8')
+        saved++
+        if (isLore) lorebooks++
+        else scripts++
+      } catch (e) {
+        failed++
+        errors.push({ id: sc.id, name: sc.name || sc.id, error: e instanceof Error ? e.message : String(e) })
+      }
+      if (fetchedRemote && i < list.length - 1) {
+        await new Promise((r) => setTimeout(r, 120))
+      }
+    }
+
+    if (hydratedAny && !aborted) {
+      emit('orbit:scripts', orbitClient.getCachedScripts())
+    }
+    emit('orbit:scripts:exportProgress', {
+      done: list.length,
+      total: list.length,
+      saved,
+      failed,
+      currentName: '',
+    })
+
+    return { ok: failed === 0 && !aborted, aborted, dir, total: list.length, saved, failed, lorebooks, scripts, errors }
+  })
   h('orbit:script:detail', async (id: string) => {
     const res = await orbitClient.fetchScriptDetail(String(id ?? ''))
     if (res.ok) emit('orbit:scripts', orbitClient.getCachedScripts())
@@ -2727,9 +2853,7 @@ function wire() {
   h('orbit:script:order:set', (botId: string, scriptIds: string[]) =>
     writeScriptOrderForBot(String(botId ?? ''), Array.isArray(scriptIds) ? scriptIds.map(String) : []),
   )
-  h('loregate:ani:search', (query: string, provider?: 'hianime' | 'hstream') =>
-    provider === 'hstream' ? searchHStream(String(query ?? '')) : searchHiAnime(String(query ?? '')),
-  )
+  h('loregate:ani:search', (query: string) => searchHiAnime(String(query ?? '')))
   h('loregate:ani:episodes', (animeId: string) => fetchHiAnimeEpisodes(String(animeId ?? '')))
   h('loregate:ani:resolve', (payload: { animeId: string; epNo: string; epId?: string; mode?: 'sub' | 'dub'; quality?: string }) =>
     resolveHiAnimeStream(payload),
@@ -2737,7 +2861,7 @@ function wire() {
   h('loregate:comments', (payload: { animeTitle: string; epNo: string; page?: number; sort?: 'top' | 'newest' | 'oldest'; slug?: string }) =>
     fetchReanimeComments(payload),
   )
-  h('loregate:discover', (force?: boolean, adult?: boolean) => fetchLoregateDiscover(Boolean(force), Boolean(adult)))
+  h('loregate:discover', (force?: boolean) => fetchLoregateDiscover(Boolean(force)))
   h('loregate:anime:detail', (anilistId: number) => fetchLoregateAnimeDetail(Number(anilistId)))
   h('loregate:anime:episodes-meta', (anilistId: number) => fetchLoregateEpisodeMeta(Number(anilistId)))
   h('loregate:wiki:default-root', () => join(workspace(), 'Loregate'))

@@ -141,6 +141,8 @@ export function OrbitScriptsView({
 }) {
   const [scripts, setScripts] = useState<OrbitScript[]>([])
   const [loading, setLoading] = useState(false)
+  const [exportingAll, setExportingAll] = useState(false)
+  const [exportAllProgress, setExportAllProgress] = useState<{ done: number; total: number; currentName?: string } | null>(null)
   const [syncError, setSyncError] = useState<string | null>(null)
   const [lastSyncedAt, setLastSyncedAt] = useState<number>(0)
 
@@ -256,9 +258,15 @@ export function OrbitScriptsView({
         onCountChange?.(list.length)
       }
     })
+    const offExportProgress = desk.on('orbit:scripts:exportProgress', (raw: unknown) => {
+      const ev = raw as { done?: number; total?: number; currentName?: string } | null
+      if (!ev || typeof ev.total !== 'number') return
+      setExportAllProgress({ done: ev.done ?? 0, total: ev.total, currentName: ev.currentName })
+    })
     return () => {
       alive = false
       unsub()
+      offExportProgress()
     }
   }, [onCountChange, syncFromUpstream])
 
@@ -348,6 +356,44 @@ export function OrbitScriptsView({
     URL.revokeObjectURL(url)
     say(`Exported ${slug}${suffix}`)
   }, [say])
+
+  const handleExportAll = useCallback(async () => {
+    if (exportingAll || scripts.length === 0) return
+    setExportingAll(true)
+    setExportAllProgress({ done: 0, total: scripts.length })
+    try {
+      const res = (await desk.call('orbit:scripts:exportAll')) as {
+        ok: boolean
+        canceled?: boolean
+        aborted?: boolean
+        dir?: string
+        total: number
+        saved: number
+        failed: number
+        lorebooks?: number
+        scripts?: number
+        errors?: Array<{ id: string; name: string; error: string }>
+      } | null
+      if (!res || res.canceled) return
+      const parts: string[] = []
+      if ((res.lorebooks ?? 0) > 0) parts.push(`${res.lorebooks} lorebook${res.lorebooks === 1 ? '' : 's'}`)
+      if ((res.scripts ?? 0) > 0) parts.push(`${res.scripts} script${res.scripts === 1 ? '' : 's'}`)
+      const detail = parts.length > 0 ? ` (${parts.join(', ')})` : ''
+      if (res.aborted) {
+        say(`Export stopped (account switched) · saved ${res.saved}/${res.total}${detail}`)
+      } else if (res.failed > 0) {
+        const firstErr = res.errors?.[0]?.error ? ` — ${res.errors[0].error}` : ''
+        say(`Saved ${res.saved}/${res.total}${detail} · ${res.failed} failed${firstErr}`)
+      } else {
+        say(`Saved ${res.saved}/${res.total}${detail}`)
+      }
+    } catch (e) {
+      say(reason(e))
+    } finally {
+      setExportingAll(false)
+      setExportAllProgress(null)
+    }
+  }, [exportingAll, scripts.length, say])
 
   const openCreateForm = useCallback(() => {
     setSelectedId(null)
@@ -779,6 +825,23 @@ export function OrbitScriptsView({
               </button>
             ))}
           </div>
+        </div>
+
+        <div className="orbit-scripts-rail-group">
+          <button
+            type="button"
+            className="orbit-chars-export-btn"
+            disabled={exportingAll || scripts.length === 0}
+            onClick={() => void handleExportAll()}
+            title="Download all scripts and lorebooks into a folder (lorebooks as SillyTavern World Info JSON)"
+          >
+            <ExportIcon />
+            <span>
+              {exportingAll && exportAllProgress
+                ? `Exporting ${exportAllProgress.done}/${exportAllProgress.total}…`
+                : 'Download all'}
+            </span>
+          </button>
         </div>
 
         <div className="orbit-scripts-rail-foot">

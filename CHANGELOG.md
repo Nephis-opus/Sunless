@@ -2,6 +2,14 @@
 
 All notable changes to **Sunless** (`app.sunless.desktop`).
 
+## [0.1.10] - 2027-01-01
+
+### Added
+- **Download all Scripts & Lorebooks**: added `Download all` in the Scripts & Lorebooks left rail (matching `My Characters`), exporting lorebooks to `lorebooks/<name>.worldinfo.json` (SillyTavern World Info) and scripts to `scripts/<name>.json` with hydration, `120ms` pacing, collision-safe Windows filenames, account-switch guards, and live progress (`orbit:scripts:exportProgress`).
+
+### Removed
+- **LoreGate 18+ / HStream section**: removed the hero `Anime | 18+` toggle, `adultMode` state, HStream search/episode/stream handlers, unused `/loregate/mp4` proxy route, adult discover mode (`fetchLoregateDiscover` now always queries `isAdult: false`), and dead `.lg-hero-mode-switch` CSS rules.
+
 ## [0.1.9] - 2026-12-31
 
 ### Fixed
