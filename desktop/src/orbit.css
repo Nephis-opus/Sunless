@@ -310,10 +310,14 @@
   background: rgba(0, 0, 0, 0.08);
 }
 
+.orbit-card-skeleton .orbit-card-top-bar {
+  justify-content: flex-end;
+}
+
 .orbit-skel-pill {
-  width: 64px;
-  height: 20px;
-  border-radius: 9px;
+  width: 82px;
+  height: 22px;
+  border-radius: 7px;
 }
 
 .orbit-skel-content {
@@ -2547,18 +2551,148 @@
   gap: 10px;
 }
 
+/* Slim hairline tunnel status strip (replaces chunky offline banner) */
+.orbit-tunnel-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 2px 10px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.orbit-tunnel-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #d8a657;
+}
+
+.orbit-tunnel-title {
+  flex: none;
+  font: 500 12px var(--sans);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.orbit-tunnel-msg {
+  flex: 1;
+  min-width: 0;
+  font: 400 11px var(--mono);
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orbit-tunnel-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.orbit-tunnel-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--dim);
+  font: 500 11px var(--mono);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  transition: color 140ms var(--out), background-color 140ms var(--out), border-color 140ms var(--out);
+}
+
+.orbit-tunnel-btn.is-primary {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--ink) 26%, transparent);
+}
+
+.orbit-tunnel-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .orbit-tunnel-btn:hover:not(:disabled) {
+    color: var(--ink);
+    background: var(--hover);
+    border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+  }
+}
+
+.orbit-tunnel-dismiss {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--faint);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: color 140ms var(--out), background-color 140ms var(--out);
+}
+
+@media (hover: hover) {
+  .orbit-tunnel-dismiss:hover {
+    color: var(--ink);
+    background: var(--hover);
+  }
+}
+
 .orbit-empty {
-  padding: 42px 24px;
-  border-radius: 14px;
+  position: relative;
+  overflow: hidden;
+  min-height: 440px;
+  padding: 64px 24px;
+  border-radius: 0;
   background: transparent;
   box-shadow: none;
-  border: 1px dashed var(--line);
+  border: none;
   text-align: center;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   align-items: center;
   gap: 10px;
   color: var(--dim);
+}
+
+.orbit-empty > :not(.asciiwaves) {
+  position: relative;
+  z-index: 1;
+}
+
+.orbit-empty b {
+  color: var(--ink);
+  font-size: 14px;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.85);
+}
+
+[data-theme=light] .orbit-empty b {
+  text-shadow: none;
+}
+
+.orbit-empty .orbit-empty-waves {
+  opacity: 0.42;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.35) 30%, #000 72%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, rgba(0, 0, 0, 0.35) 30%, #000 72%, transparent 100%);
+}
+
+[data-theme=light] .orbit-empty .orbit-empty-waves {
+  opacity: 0.2;
 }
 
 .orbit-empty pre {
@@ -3668,9 +3802,9 @@
 }
 
 .orbit-drawer-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
   padding: 3px;
   border-radius: 9px;
   background: var(--well);
@@ -3678,11 +3812,13 @@
 }
 
 .orbit-drawer-tab {
+  flex: 1 0 auto;
   padding: 5px 8px;
   border-radius: 6px;
-  font: 500 12px var(--sans);
+  font: 500 11.5px var(--sans);
   color: var(--dim);
   text-align: center;
+  white-space: nowrap;
   transition: background-color 140ms var(--out), color 140ms var(--out);
 }
 
@@ -4848,6 +4984,11 @@
   padding-bottom: 18px;
 }
 
+.page.orbit-page.has-topbar:has(.orbit-create-shell),
+[data-look=neyra] .page.orbit-page.has-topbar:has(.orbit-create-shell) {
+  padding-bottom: 0;
+}
+
 .page.orbit-page:has(.orbit-create-shell) > .pagebody.orbit-wide,
 [data-look=neyra] .page.orbit-page:has(.orbit-create-shell) > .pagebody.orbit-wide {
   flex: 1 0 auto;
@@ -4855,13 +4996,21 @@
   flex-direction: column;
 }
 
+.page.orbit-page.has-topbar:has(.orbit-create-shell) > .pagebody.orbit-wide,
+[data-look=neyra] .page.orbit-page.has-topbar:has(.orbit-create-shell) > .pagebody.orbit-wide {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  padding-bottom: 32px;
+}
+
 .orbit-create-shell {
   flex: 1 0 auto;
+  min-height: 100%;
   display: grid;
   grid-template-columns: 236px minmax(0, 1fr);
   gap: 24px;
-  align-items: stretch;
-  min-height: 0;
+  align-items: start;
 }
 
 @media (max-width: 880px) {
@@ -21354,4 +21503,3178 @@ html[data-platform="win32"] .app .orbit-discover-topbar {
   padding: 12px 14px 16px;
   max-height: 50vh;
   overflow-y: auto;
+}
+
+
+/* ==========================================================================
+   Orbit RPG Mode — Sunless Monochrome Editorial & Tactile Instruments
+   ========================================================================== */
+
+.orbit-chat-title-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+}
+
+.orbit-rpg-whisper-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font: 500 10px/1.2 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: color 140ms var(--out), background-color 140ms var(--out);
+}
+
+.orbit-rpg-whisper-bar i {
+  font-style: normal;
+  opacity: 0.45;
+}
+
+.orbit-rpg-whisper-bar:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.orbit-rpg-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  margin-left: 6px;
+  border-radius: 4px;
+  font: 600 9.5px/1.3 var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--dim);
+  border: 1px solid var(--line2);
+  background: color-mix(in srgb, var(--ink) 4%, transparent);
+  vertical-align: middle;
+}
+
+.orbit-mc-title-row .orbit-rpg-badge {
+  margin-left: 0;
+  margin-right: 5px;
+  flex-shrink: 0;
+}
+
+/* Editorial Episode Chapter Divider */
+.orbit-rpg-ep-divider {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 26px 0 18px;
+  user-select: none;
+}
+
+.orbit-rpg-ep-line {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, var(--line2), transparent);
+}
+
+.orbit-rpg-ep-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--dim);
+}
+
+.orbit-rpg-ep-num {
+  font: 600 10px/1 var(--mono);
+  letter-spacing: 0.1em;
+  color: var(--faint);
+}
+
+.orbit-rpg-ep-sep {
+  opacity: 0.35;
+}
+
+.orbit-rpg-ep-title {
+  font: 400 14px/1.2 var(--serif);
+  color: var(--ink);
+  letter-spacing: 0.01em;
+}
+
+/* Screenplay Margin-Indented Inner Thoughts */
+.orbit-rpg-thoughts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--line2);
+}
+
+.orbit-rpg-thought-line {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.orbit-rpg-thought-speaker {
+  font: 500 9.5px/1.2 var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.orbit-rpg-thought-line p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  font-style: italic;
+  color: var(--dim);
+}
+
+/* Inline d20 Skill Check Card */
+.orbit-rpg-check-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0 6px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+  border: 1px solid var(--line2);
+  transition: border-color 180ms var(--out), background-color 180ms var(--out);
+}
+
+.orbit-rpg-check-card.is-pass {
+  border-color: color-mix(in srgb, var(--ink) 28%, transparent);
+}
+
+.orbit-rpg-check-card.is-partial {
+  border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+}
+
+.orbit-rpg-check-card.is-fail {
+  border-color: color-mix(in srgb, var(--bad) 45%, transparent);
+}
+
+.orbit-rpg-d20-badge {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ink);
+}
+
+.orbit-rpg-d20-badge.spinning svg {
+  animation: orbitRpgDieSpin 360ms linear infinite;
+}
+
+@keyframes orbitRpgDieSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.orbit-rpg-d20-num {
+  position: absolute;
+  font: 600 11px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.orbit-rpg-check-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.orbit-rpg-check-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 600 10.5px/1.2 var(--mono);
+  letter-spacing: 0.06em;
+}
+
+.orbit-rpg-check-dc,
+.orbit-rpg-check-mod {
+  color: var(--faint);
+}
+
+.orbit-rpg-check-reason {
+  font-size: 12.5px;
+  color: var(--dim);
+}
+
+.orbit-rpg-check-verdict {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+  font: 500 11px/1.2 var(--mono);
+}
+
+.orbit-rpg-check-band {
+  font-family: var(--serif);
+  font-size: 12px;
+  letter-spacing: 0.04em;
+  color: var(--ink);
+}
+
+.orbit-rpg-check-card.is-partial .orbit-rpg-check-band {
+  color: var(--warn);
+}
+
+.orbit-rpg-check-card.is-fail .orbit-rpg-check-band {
+  color: var(--bad);
+}
+
+.orbit-rpg-roll-btn {
+  flex-shrink: 0;
+}
+
+/* Whispered Marginalia beside Copy/Edit/Delete/Retry */
+.orbit-rpg-marginalia {
+  margin-left: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font: 400 10.5px/1.3 var(--mono);
+  color: var(--faint);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 300px;
+  transition: color 140ms var(--out), background-color 140ms var(--out);
+}
+
+.orbit-rpg-marginalia:hover {
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.orbit-rpg-sync-btn {
+  opacity: 0.65;
+}
+
+.orbit-rpg-sync-btn:hover {
+  opacity: 1;
+}
+
+/* Composer Whisper Icons, Floating Quick Pop & Opt-In Action Chips */
+.orbit-rpg-cbar-btn {
+  position: relative;
+  opacity: 0.55;
+}
+
+.orbit-rpg-cbar-btn:hover,
+.orbit-rpg-cbar-btn.on {
+  opacity: 1;
+}
+
+.orbit-rpg-unread-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--warn);
+}
+
+.orbit-rpg-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  width: 100%;
+  max-width: var(--col, 728px);
+  margin: 0 auto 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.orbit-rpg-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.orbit-rpg-chip {
+  flex: 0 0 auto;
+  max-width: 260px;
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--sheet) 82%, transparent);
+  color: var(--dim);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color 140ms var(--out), color 140ms var(--out), background-color 140ms var(--out);
+}
+
+.orbit-rpg-chip:hover {
+  border-color: var(--line2);
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.orbit-rpg-quick-pop {
+  width: 100%;
+  max-width: var(--col, 728px);
+  margin: 0 auto 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--sheet);
+  border: 1px solid var(--line2);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.orbit-rpg-quick-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.orbit-rpg-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+  font-size: 12px;
+  color: var(--ink);
+  transition: border-color 140ms var(--out), background-color 140ms var(--out);
+}
+
+.orbit-rpg-quick-btn small {
+  font: 500 10.5px var(--mono);
+  color: var(--faint);
+}
+
+.orbit-rpg-quick-btn:hover {
+  border-color: var(--line2);
+  background: var(--hover);
+}
+
+/* RPG Drawer Content */
+.orbit-rpg-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.orbit-rpg-subtabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.orbit-rpg-subtab {
+  padding: 4px 9px;
+  border-radius: 6px;
+  font: 500 11.5px/1.2 var(--sans);
+  color: var(--faint);
+  transition: color 130ms var(--out), background-color 130ms var(--out);
+}
+
+.orbit-rpg-subtab:hover {
+  color: var(--ink);
+}
+
+.orbit-rpg-subtab.on {
+  color: var(--ink);
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--line2);
+}
+
+.orbit-rpg-actor-bar {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.orbit-rpg-actor-pill {
+  flex: 0 0 auto;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font: 500 11.5px var(--sans);
+  color: var(--dim);
+}
+
+.orbit-rpg-actor-pill.on {
+  background: var(--ink);
+  color: var(--ground);
+  border-color: var(--ink);
+}
+
+.orbit-rpg-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.orbit-rpg-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.orbit-rpg-section:last-child {
+  border-bottom: none;
+  padding-bottom: 4px;
+}
+
+.orbit-rpg-kicker {
+  font: 600 10px/1.2 var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.orbit-rpg-mono-dim {
+  font: 500 11px/1.2 var(--mono);
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.orbit-rpg-caption {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--faint);
+}
+
+.orbit-rpg-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.orbit-rpg-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.orbit-rpg-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ink) 2.5%, transparent);
+  border: 1px solid var(--line);
+}
+
+.orbit-rpg-kv > span {
+  font: 500 10px var(--mono);
+  color: var(--faint);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.orbit-rpg-inline-val {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  text-align: left;
+  padding: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orbit-rpg-inline-val:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.orbit-rpg-inline-input {
+  width: 100%;
+  font-size: 12.5px;
+  color: var(--ink);
+  background: var(--well);
+  border: 1px solid var(--line2);
+  border-radius: 4px;
+  padding: 2px 5px;
+}
+
+.orbit-rpg-mini-select {
+  background: var(--well);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
+/* Surface vs True Emotion Split Card */
+.orbit-rpg-psyche-split {
+  display: grid;
+  grid-template-columns: 1fr 1px 1fr;
+  align-items: stretch;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--ink) 2%, transparent);
+}
+
+.orbit-rpg-psyche-half {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 10px;
+  min-width: 0;
+}
+
+.orbit-rpg-psyche-half small {
+  font: 600 9.5px/1 var(--mono);
+  letter-spacing: 0.08em;
+  color: var(--faint);
+}
+
+.orbit-rpg-psyche-divider {
+  background: var(--line);
+}
+
+.orbit-rpg-meter-track {
+  height: 3px;
+  border-radius: 99px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.orbit-rpg-meter-fill {
+  height: 100%;
+  background: var(--ink);
+  transition: width 240ms var(--out);
+}
+
+.orbit-rpg-meter-fill.mid {
+  background: var(--warn);
+}
+
+.orbit-rpg-meter-fill.high {
+  background: var(--bad);
+}
+
+.orbit-rpg-rel-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.orbit-rpg-range {
+  width: 100%;
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+.orbit-rpg-log {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.orbit-rpg-log-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+.orbit-rpg-log-row .pos {
+  font: 600 11px var(--mono);
+  color: var(--ink);
+}
+
+.orbit-rpg-log-row .neg {
+  font: 600 11px var(--mono);
+  color: var(--bad);
+}
+
+.orbit-rpg-log-row small {
+  font: 10px var(--mono);
+  color: var(--faint);
+  flex-shrink: 0;
+}
+
+.orbit-rpg-x {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: var(--faint);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.orbit-rpg-x:hover {
+  color: var(--bad);
+  background: var(--hover);
+}
+
+.orbit-rpg-add-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.orbit-rpg-compact-input {
+  height: 30px !important;
+  min-height: 30px !important;
+  font-size: 12px !important;
+  padding: 0 8px !important;
+}
+
+.orbit-rpg-mini-ta {
+  min-height: 62px !important;
+  font-size: 12px !important;
+}
+
+/* Episodes AsciiWaves Banner */
+.orbit-rpg-waves-banner {
+  position: relative;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  overflow: hidden;
+  min-height: 76px;
+  display: flex;
+  align-items: center;
+  padding: 12px 14px;
+}
+
+.orbit-rpg-waves-bg {
+  position: absolute !important;
+  inset: 0 !important;
+  opacity: 0.28;
+  pointer-events: none;
+}
+
+.orbit-rpg-waves-fg {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.orbit-rpg-ep-heading .orbit-rpg-inline-val {
+  font: 400 18px/1.2 var(--serif);
+  color: var(--ink);
+}
+
+.orbit-rpg-past-ep {
+  padding: 7px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.orbit-rpg-past-ep b {
+  font-size: 12px;
+}
+
+.orbit-rpg-past-ep p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+/* Sheet Vitals & Stats */
+.orbit-rpg-vitals {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orbit-rpg-vital-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 11px var(--mono);
+}
+
+.orbit-rpg-vital-row > span:first-child {
+  width: 22px;
+  color: var(--faint);
+}
+
+.orbit-rpg-vital-row small {
+  color: var(--faint);
+}
+
+.orbit-rpg-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.orbit-rpg-stat-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--ink) 2.5%, transparent);
+}
+
+.orbit-rpg-stat-name {
+  font: 600 9.5px var(--mono);
+  letter-spacing: 0.08em;
+  color: var(--faint);
+  text-transform: uppercase;
+}
+
+.orbit-rpg-stat-val {
+  font: 600 16px/1.1 var(--mono) !important;
+  text-align: center !important;
+}
+
+.orbit-rpg-stat-mod {
+  font: 500 10.5px var(--mono);
+  color: var(--dim);
+}
+
+.orbit-rpg-roll-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.orbit-rpg-dc-input {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 500 11px var(--mono);
+  color: var(--faint);
+}
+
+.orbit-rpg-dc-input input {
+  width: 48px;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--well);
+  color: var(--ink);
+  font: 500 12px var(--mono);
+}
+
+/* Wireframe Body Silhouette (NieR/MGS Monochrome) */
+.orbit-rpg-body-wrap {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+
+.orbit-rpg-body-svg {
+  width: 92px;
+  height: 142px;
+  margin: 0 auto;
+}
+
+.orbit-rpg-zone {
+  fill: color-mix(in srgb, var(--ink) 4%, transparent);
+  stroke: var(--line2);
+  stroke-width: 1.4;
+  cursor: pointer;
+  transition: fill 150ms var(--out), stroke 150ms var(--out);
+}
+
+.orbit-rpg-zone:hover,
+.orbit-rpg-zone.is-sel {
+  stroke: var(--ink);
+}
+
+.orbit-rpg-zone.sev-scratched {
+  fill: color-mix(in srgb, var(--warn) 18%, transparent);
+  stroke: var(--warn);
+}
+
+.orbit-rpg-zone.sev-injured {
+  fill: color-mix(in srgb, var(--bad) 24%, transparent);
+  stroke: var(--bad);
+}
+
+.orbit-rpg-zone.sev-critical {
+  fill: color-mix(in srgb, var(--bad) 45%, transparent);
+  stroke: var(--bad);
+  stroke-width: 2;
+}
+
+.orbit-rpg-body-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.orbit-rpg-body-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.orbit-rpg-sev-pill {
+  padding: 2px 8px;
+  border-radius: 99px;
+  font: 600 10px var(--mono);
+  text-transform: uppercase;
+  border: 1px solid var(--line2);
+  color: var(--dim);
+}
+
+.orbit-rpg-sev-pill.sev-scratched {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+.orbit-rpg-sev-pill.sev-injured,
+.orbit-rpg-sev-pill.sev-critical {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.orbit-rpg-zone-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.orbit-rpg-zone-chip {
+  padding: 2px 6px;
+  border-radius: 4px;
+  font: 500 10px var(--mono);
+  border: 1px solid var(--line);
+  color: var(--faint);
+}
+
+.orbit-rpg-zone-chip.on {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+
+.orbit-rpg-zone-chip.sev-scratched {
+  color: var(--warn);
+}
+
+.orbit-rpg-zone-chip.sev-injured,
+.orbit-rpg-zone-chip.sev-critical {
+  color: var(--bad);
+}
+
+/* Inventory & Abilities */
+.orbit-rpg-item-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orbit-rpg-item-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+}
+
+.orbit-rpg-eq-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 99px;
+  border: 1.5px solid var(--faint);
+  flex-shrink: 0;
+}
+
+.orbit-rpg-eq-dot.on {
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
+.orbit-rpg-item-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orbit-rpg-key-tag {
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font: 600 9px var(--mono);
+  border: 1px solid var(--warn);
+  color: var(--warn);
+}
+
+/* Dual-Layer Memories */
+.orbit-rpg-mem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.orbit-rpg-mem-card {
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.orbit-rpg-mem-card.pinned {
+  border-color: var(--line2);
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+}
+
+.orbit-rpg-mem-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font: 10px var(--mono);
+  color: var(--faint);
+}
+
+.orbit-rpg-mem-fact {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.orbit-rpg-mem-voice {
+  margin: 0;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--dim);
+  line-height: 1.45;
+}
+
+/* Modules Toggle List */
+.orbit-rpg-mod-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orbit-rpg-toggle-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.orbit-rpg-toggle-row b {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.orbit-rpg-toggle-row span {
+  display: block;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.orbit-rpg-toggle-row input[type="checkbox"] {
+  accent-color: var(--ink);
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+/* Start Chat RPG Selector inside Modal */
+.orbit-rpg-start-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.orbit-rpg-start-config {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.orbit-rpg-preset-row,
+.orbit-rpg-mod-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.orbit-rpg-mod-chip {
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  font: 500 11px var(--mono);
+  color: var(--faint);
+  transition: border-color 140ms var(--out), color 140ms var(--out), background-color 140ms var(--out);
+}
+
+.orbit-rpg-mod-chip.on {
+  border-color: var(--line2);
+  color: var(--ink);
+  background: var(--hover);
+}
+
+.orbit-rpg-local-note {
+  margin: 0;
+  font: 11px/1.4 var(--mono);
+  color: var(--faint);
+}
+
+/* Slide-Out Matte Obsidian In-Story Phone */
+.orbit-rpg-phone {
+  position: absolute;
+  top: 56px;
+  right: 16px;
+  bottom: 16px;
+  width: 312px;
+  max-width: calc(100% - 32px);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  border-radius: 22px;
+  background: var(--sheet);
+  border: 1px solid var(--line2);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+  animation: orbitRpgPhoneIn 220ms var(--out) both;
+}
+
+@keyframes orbitRpgPhoneIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.orbit-rpg-phone-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 14px 7px;
+  border-bottom: 1px solid var(--line);
+  font: 500 10.5px var(--mono);
+  color: var(--dim);
+}
+
+.orbit-rpg-phone-notch {
+  width: 46px;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--line2);
+}
+
+.orbit-rpg-phone-screen {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+}
+
+.orbit-rpg-phone-list,
+.orbit-rpg-phone-thread {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+.orbit-rpg-phone-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12.5px;
+}
+
+.orbit-rpg-sms-list {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.orbit-rpg-sms {
+  align-self: flex-start;
+  max-width: 85%;
+  padding: 7px 10px;
+  border-radius: 12px 12px 12px 3px;
+  border: 1px solid var(--line);
+  background: var(--well);
+}
+
+.orbit-rpg-sms.mine {
+  align-self: flex-end;
+  border-radius: 12px 12px 3px 12px;
+  background: var(--ink);
+  color: var(--ground);
+  border-color: var(--ink);
+}
+
+.orbit-rpg-sms p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.orbit-rpg-sms small {
+  display: block;
+  margin-top: 3px;
+  font: 9.5px var(--mono);
+  opacity: 0.55;
+}
+
+.orbit-rpg-phone-compose {
+  display: flex;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.orbit-rpg-thread-row,
+.orbit-rpg-contact-row,
+.orbit-rpg-post {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  text-align: left;
+}
+
+.orbit-rpg-contact-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.orbit-rpg-contact-row small {
+  display: block;
+  font: 10.5px var(--mono);
+  color: var(--faint);
+}
+
+.orbit-rpg-thread-row:hover {
+  background: var(--hover);
+  border-color: var(--line2);
+}
+
+.orbit-rpg-thread-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.orbit-rpg-thread-top small {
+  font: 10px var(--mono);
+  color: var(--faint);
+}
+
+.orbit-rpg-thread-row > span,
+.orbit-rpg-post > p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dim);
+  line-height: 1.4;
+}
+
+.orbit-rpg-phone-nav {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border-top: 1px solid var(--line);
+  background: var(--ground);
+}
+
+.orbit-rpg-phone-nav button {
+  padding: 10px 6px;
+  text-align: center;
+  font: 500 11.5px var(--sans);
+  color: var(--faint);
+}
+
+.orbit-rpg-phone-nav button.on {
+  color: var(--ink);
+  box-shadow: inset 0 2px 0 var(--ink);
+}
+
+/* Top-Right Whisper Phone Toast */
+.orbit-rpg-phone-toast {
+  position: absolute;
+  top: 58px;
+  right: 16px;
+  z-index: 34;
+  max-width: 280px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--sheet);
+  border: 1px solid var(--line2);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--ink);
+  animation: orbitRpgPhoneIn 220ms var(--out) both;
+}
+
+
+/* ============================================================================
+   SUNLESS ORBIT — NO-SLOP VISUAL NOVEL STAGE, DATING SIM & WORLD UI
+   ============================================================================ */
+
+.orbit-chat-studio.is-vn-mode .orbit-chat-main {
+  padding: 0;
+  overflow: hidden;
+}
+
+.orbit-vn-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: #040406;
+  color: #f4f4f5;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  --vn-accent: #f4f4f5;
+  --vn-accent-soft: rgba(244, 244, 245, 0.14);
+}
+
+/* 1. Full-Bleed Scene Background Layer */
+.orbit-vn-bg-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 25%, #16161b 0%, #050507 100%);
+}
+
+.orbit-vn-bg-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 42%;
+  transition: opacity 550ms ease, filter 550ms ease;
+}
+
+.orbit-vn-bg-img.is-active {
+  opacity: 1;
+  animation: orbitVnBgIn 550ms ease forwards;
+}
+
+.orbit-vn-bg-img.is-fading-out {
+  opacity: 0;
+  z-index: 1;
+}
+
+.orbit-vn-bg-img.is-night-grade {
+  filter: brightness(0.56) contrast(1.08) saturate(0.78) hue-rotate(-8deg);
+}
+
+@keyframes orbitVnBgIn {
+  from { opacity: 0.25; transform: scale(1.015); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.orbit-vn-bg-vignette {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  background:
+    linear-gradient(180deg, rgba(4, 4, 6, 0.62) 0%, rgba(4, 4, 6, 0.08) 24%, rgba(4, 4, 6, 0.12) 52%, rgba(4, 4, 6, 0.86) 86%, rgba(4, 4, 6, 0.96) 100%),
+    radial-gradient(ellipse at center, transparent 52%, rgba(0, 0, 0, 0.48) 100%);
+}
+
+.orbit-vn-weather-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  opacity: 0.36;
+  pointer-events: none;
+}
+
+/* 2. Top Architectural Masthead + 4-Control Whisper Bar */
+.orbit-vn-topbar {
+  position: relative;
+  z-index: 10;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px 10px;
+  transition: opacity 260ms ease, transform 260ms ease;
+}
+
+.orbit-vn-stage.is-ui-hidden .orbit-vn-topbar {
+  opacity: 0;
+  transform: translateY(-10px);
+  pointer-events: none;
+}
+
+.orbit-vn-masthead {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.orbit-vn-back-btn {
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(8, 8, 10, 0.56);
+  backdrop-filter: blur(12px);
+  color: rgba(244, 244, 245, 0.78);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 150ms ease, color 150ms ease, background 150ms ease;
+}
+
+.orbit-vn-back-btn:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+  background: rgba(14, 14, 18, 0.76);
+}
+
+.orbit-vn-masthead-text {
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 8px;
+  transition: background 180ms ease;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.78);
+  min-width: 0;
+}
+
+.orbit-vn-masthead-text:hover {
+  background: rgba(8, 8, 10, 0.52);
+  backdrop-filter: blur(10px);
+}
+
+.orbit-vn-masthead-sub {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.13em;
+  color: rgba(244, 244, 245, 0.68);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 48vw;
+}
+
+.orbit-vn-masthead-bond {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 3px;
+  font-size: 12px;
+  color: rgba(244, 244, 245, 0.92);
+}
+
+.orbit-vn-bond-stage {
+  font-weight: 500;
+}
+
+.orbit-vn-bond-num {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--vn-accent);
+}
+
+.orbit-vn-bond-bar {
+  width: 68px;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.orbit-vn-bond-fill {
+  display: block;
+  height: 100%;
+  background: var(--vn-accent);
+  transition: width 360ms ease;
+}
+
+.orbit-vn-bond-persona {
+  font-size: 11px;
+  color: rgba(244, 244, 245, 0.56);
+}
+
+.orbit-vn-date-pill {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--vn-accent);
+  color: var(--vn-accent);
+  background: rgba(8, 8, 10, 0.64);
+}
+
+.orbit-vn-stat-whisper {
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--vn-accent);
+  letter-spacing: 0.02em;
+  animation: orbitVnWhisperFloat 2.6s ease forwards;
+}
+
+@keyframes orbitVnWhisperFloat {
+  0% { opacity: 0; transform: translateY(6px); }
+  14% { opacity: 1; transform: translateY(0); }
+  80% { opacity: 1; transform: translateY(-2px); }
+  100% { opacity: 0; transform: translateY(-8px); }
+}
+
+/* Max 4 Whisper Controls */
+.orbit-vn-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.orbit-vn-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(8, 8, 10, 0.62);
+  backdrop-filter: blur(12px);
+}
+
+.orbit-vn-seg-btn {
+  border: none;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.58);
+  font-size: 11.5px;
+  padding: 4px 9px;
+  border-radius: 5px;
+  cursor: pointer;
+  transition: color 140ms ease, background 140ms ease;
+}
+
+.orbit-vn-seg-btn:hover {
+  color: #f4f4f5;
+}
+
+.orbit-vn-seg-btn.is-on {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.orbit-vn-ctrl-btn {
+  height: 30px;
+  padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(8, 8, 10, 0.62);
+  backdrop-filter: blur(12px);
+  color: rgba(244, 244, 245, 0.78);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.orbit-vn-ctrl-btn:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+  background: rgba(16, 16, 20, 0.78);
+}
+
+/* 3. Character Staging Layer (Frameless Sprite / Portrait — Zero Black Box) */
+.orbit-vn-actors-layer {
+  position: relative;
+  z-index: 4;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 28px;
+  padding: 6px 24px 0;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.orbit-vn-actors-layer.has-persona {
+  justify-content: space-between;
+  gap: 16px;
+  padding: 6px clamp(12px, 3vw, 48px) 0;
+}
+
+.orbit-vn-bot-side {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 18px;
+  height: 100%;
+  min-width: 0;
+}
+
+.orbit-vn-actors-layer.has-persona .orbit-vn-bot-side {
+  flex: 1 1 50%;
+  justify-content: flex-start;
+}
+
+.orbit-vn-persona-side {
+  flex: 1 1 50%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  height: 100%;
+  min-width: 0;
+}
+
+.orbit-vn-actors-layer.has-persona .orbit-vn-sprite-img {
+  max-width: 100%;
+}
+
+.orbit-vn-sprite-slot {
+  height: 100%;
+  max-height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: transparent;
+  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), filter 280ms ease, opacity 280ms ease;
+}
+
+.orbit-vn-sprite-slot.is-speaking {
+  transform: translateY(2px);
+  filter: drop-shadow(0 12px 26px rgba(0, 0, 0, 0.48));
+  z-index: 2;
+}
+
+.orbit-vn-sprite-slot.is-listening {
+  transform: scale(0.97) translateY(4px);
+  filter: brightness(0.94) drop-shadow(0 10px 22px rgba(0, 0, 0, 0.42));
+  z-index: 1;
+}
+
+.orbit-vn-sprite-img {
+  max-height: 100%;
+  max-width: min(48vw, 520px);
+  width: auto;
+  height: auto;
+  background: transparent;
+  object-fit: contain;
+  object-position: bottom center;
+  display: block;
+  user-select: none;
+  animation: orbitVnSpriteFade 240ms ease-out;
+}
+
+@keyframes orbitVnSpriteFade {
+  from { opacity: 0.45; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* 4. Seamless Obsidian Bottom Stage Veil (<= 34% viewport target) */
+.orbit-vn-veil {
+  position: relative;
+  z-index: 8;
+  width: 100%;
+  background: linear-gradient(180deg, rgba(6, 6, 8, 0.72) 0%, rgba(5, 5, 7, 0.90) 32%, rgba(4, 4, 6, 0.96) 100%);
+  backdrop-filter: blur(18px) saturate(110%);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 12px 24px 16px;
+  transition: opacity 260ms ease, transform 260ms ease;
+}
+
+.orbit-vn-stage.is-ui-hidden .orbit-vn-veil {
+  opacity: 0;
+  transform: translateY(16px);
+  pointer-events: none;
+}
+
+.orbit-vn-veil-inner {
+  width: 100%;
+  max-width: 740px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.orbit-vn-dialogue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.orbit-vn-speaker-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.orbit-vn-speaker-ava {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  object-fit: cover;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.orbit-vn-speaker-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--vn-accent);
+}
+
+.orbit-vn-speaker-expr {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: rgba(244, 244, 245, 0.42);
+}
+
+.orbit-vn-turn-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.orbit-vn-turn-actions button {
+  border: none;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.52);
+  padding: 3px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  transition: color 130ms ease, background 130ms ease;
+}
+
+.orbit-vn-turn-actions button:hover:not(:disabled) {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.orbit-vn-turn-actions button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.orbit-vn-swipes {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: rgba(244, 244, 245, 0.58);
+  margin-right: 4px;
+}
+
+.orbit-vn-sync-btn {
+  font-family: var(--mono);
+  font-size: 10.5px;
+}
+
+/* Prose Box */
+.orbit-vn-prose {
+  max-height: 182px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  font-size: 15px;
+  line-height: 1.68;
+  color: rgba(244, 244, 245, 0.9);
+  padding-right: 6px;
+}
+
+.orbit-vn-prose::-webkit-scrollbar {
+  width: 4px;
+}
+
+.orbit-vn-prose::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 4px;
+}
+
+.orbit-vn-prose::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.orbit-vn-veil.is-expanded .orbit-vn-prose {
+  max-height: 44vh;
+}
+
+.orbit-vn-prose .orbit-rp-prose p {
+  margin: 0 0 8px;
+}
+
+.orbit-vn-prose .orbit-rp-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.orbit-vn-prose-empty {
+  color: rgba(244, 244, 245, 0.42);
+  font-style: italic;
+}
+
+.orbit-vn-thoughts {
+  margin-top: 2px;
+}
+
+.orbit-vn-check-wrap {
+  margin-top: 4px;
+}
+
+/* Ghost Action Chips (Opt-In) */
+.orbit-vn-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.orbit-vn-choice-chip {
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(244, 244, 245, 0.78);
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background 140ms ease;
+}
+
+.orbit-vn-choice-chip:hover {
+  border-color: var(--vn-accent);
+  color: #fff;
+  background: var(--vn-accent-soft);
+}
+
+/* Collapsed Intent Picker Bar */
+.orbit-vn-intent-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(12, 12, 15, 0.76);
+}
+
+.orbit-vn-intent-lbl {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(244, 244, 245, 0.42);
+  margin-right: 4px;
+}
+
+.orbit-vn-intent-chip {
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.68);
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.orbit-vn-intent-chip:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.orbit-vn-intent-chip.is-on {
+  border-color: var(--vn-accent);
+  color: var(--vn-accent);
+  background: var(--vn-accent-soft);
+}
+
+/* Single-Row Slim Glass Composer */
+.orbit-vn-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 4px 6px 4px 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(12, 12, 16, 0.68);
+}
+
+.orbit-vn-composer:focus-within {
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.orbit-vn-composer-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.orbit-vn-tool-btn {
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: transparent;
+  color: rgba(244, 244, 245, 0.66);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.orbit-vn-tool-btn:hover,
+.orbit-vn-tool-btn.is-on {
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.orbit-vn-tool-icon {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.56);
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.orbit-vn-tool-icon:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.orbit-vn-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--vn-accent);
+}
+
+.orbit-vn-active-intent {
+  border: 1px solid var(--vn-accent);
+  background: var(--vn-accent-soft);
+  color: var(--vn-accent);
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.orbit-vn-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: #f4f4f5;
+  font-size: 13.5px;
+  line-height: 1.4;
+  resize: none;
+  outline: none;
+  padding: 6px 2px;
+  max-height: 92px;
+}
+
+.orbit-vn-input::placeholder {
+  color: rgba(244, 244, 245, 0.36);
+}
+
+.orbit-vn-send-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(244, 244, 245, 0.92);
+  color: #09090b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 140ms ease, transform 120ms ease;
+}
+
+.orbit-vn-send-btn:hover {
+  opacity: 0.9;
+}
+
+.orbit-vn-send-btn.is-stop {
+  background: rgba(255, 255, 255, 0.1);
+  color: #f4f4f5;
+  font-size: 10px;
+}
+
+.orbit-vn-restore-pill {
+  position: absolute;
+  bottom: 18px;
+  right: 20px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(8, 8, 10, 0.72);
+  backdrop-filter: blur(12px);
+  color: rgba(244, 244, 245, 0.8);
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+/* ============================================================================
+   VN MODALS (SPRITES, SCENES, CG GALLERY, HISTORY BACKLOG, PROMPT INSPECTOR)
+   ============================================================================ */
+
+.orbit-vn-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(0, 0, 0, 0.74);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.orbit-vn-modal {
+  width: min(860px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #0b0b0e;
+  color: #f4f4f5;
+  overflow: hidden;
+}
+
+.orbit-vn-modal.is-wide {
+  width: min(980px, 95vw);
+}
+
+.orbit-vn-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.orbit-vn-modal-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.orbit-vn-modal-kicker {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: rgba(244, 244, 245, 0.48);
+}
+
+.orbit-vn-modal-title {
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.orbit-vn-modal-close {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: transparent;
+  color: rgba(244, 244, 245, 0.7);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.orbit-vn-modal-close:hover {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.orbit-vn-outfit-bar,
+.orbit-vn-modal-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 18px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.orbit-vn-pill {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(244, 244, 245, 0.74);
+  font-size: 11.5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.orbit-vn-pill:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+}
+
+.orbit-vn-pill.is-on {
+  border-color: rgba(244, 244, 245, 0.52);
+  background: rgba(244, 244, 245, 0.12);
+  color: #fff;
+}
+
+.orbit-vn-pill:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.orbit-vn-action-btn {
+  border: 1px solid rgba(244, 244, 245, 0.24);
+  background: rgba(244, 244, 245, 0.09);
+  color: #f4f4f5;
+  font-size: 11.5px;
+  padding: 5px 11px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.orbit-vn-action-btn:hover {
+  background: rgba(244, 244, 245, 0.16);
+}
+
+.orbit-vn-inline-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.orbit-vn-inline-add.is-grow {
+  flex: 1;
+}
+
+.orbit-vn-inline-add input {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  color: #f4f4f5;
+  font-size: 12px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  outline: none;
+}
+
+.orbit-vn-inline-add.is-grow input {
+  flex: 1;
+}
+
+.orbit-vn-inline-add button {
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: transparent;
+  color: #f4f4f5;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+}
+
+.orbit-vn-hint {
+  font-size: 11.5px;
+  color: rgba(244, 244, 245, 0.48);
+}
+
+.orbit-vn-status {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #f4f4f5;
+}
+
+.orbit-vn-check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: rgba(244, 244, 245, 0.68);
+}
+
+.orbit-vn-picker-bar {
+  padding: 10px 18px;
+  background: rgba(255, 255, 255, 0.03);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.orbit-vn-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.orbit-vn-picker-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.orbit-vn-media-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.orbit-vn-media-thumb {
+  width: 56px;
+  height: 56px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 0;
+  background: #111;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.orbit-vn-media-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* 4-Column Expression Grid */
+.orbit-vn-expr-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  padding: 16px 18px;
+  overflow-y: auto;
+}
+
+.orbit-vn-expr-card,
+.orbit-vn-scene-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.orbit-vn-scene-card.is-active {
+  border-color: rgba(244, 244, 245, 0.56);
+}
+
+.orbit-vn-expr-thumb {
+  aspect-ratio: 16 / 10;
+  width: 100%;
+  border-radius: 6px;
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  cursor: pointer;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.orbit-vn-expr-card.has-art .orbit-vn-expr-thumb {
+  border-style: solid;
+}
+
+.orbit-vn-expr-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+}
+
+.orbit-vn-expr-empty {
+  font-size: 18px;
+  color: rgba(244, 244, 245, 0.28);
+}
+
+.orbit-vn-expr-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.orbit-vn-expr-lbl {
+  font-size: 11.5px;
+  color: rgba(244, 244, 245, 0.84);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orbit-vn-expr-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.orbit-vn-expr-foot input[type="number"] {
+  width: 44px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.45);
+  color: rgba(244, 244, 245, 0.82);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  text-align: right;
+}
+
+.orbit-vn-expr-del {
+  border: none;
+  background: transparent;
+  color: rgba(244, 244, 245, 0.44);
+  cursor: pointer;
+  padding: 0 3px;
+}
+
+.orbit-vn-expr-del:hover {
+  color: #fff;
+}
+
+/* 3-Column Scene Grid */
+.orbit-vn-scene-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  padding: 16px 18px;
+  overflow-y: auto;
+}
+
+.orbit-vn-scene-thumb {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  border-radius: 6px;
+  overflow: hidden;
+  border: none;
+  padding: 0;
+  background: #060608;
+  cursor: pointer;
+}
+
+.orbit-vn-scene-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.orbit-vn-scene-card.is-locked .orbit-vn-scene-thumb img {
+  filter: brightness(0.45) grayscale(0.5);
+}
+
+.orbit-vn-lock-badge {
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(244, 244, 245, 0.8);
+}
+
+/* BGM, CG Gallery, History Backlog, Prompt Inspector */
+.orbit-vn-bgm-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 300px;
+  overflow-y: auto;
+}
+
+.orbit-vn-bgm-assigned {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 18px;
+  font-size: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.orbit-vn-bgm-list {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 18px 16px;
+  gap: 6px;
+}
+
+.orbit-vn-bgm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.02);
+  color: #f4f4f5;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.orbit-vn-bgm-row:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.orbit-vn-cg-empty {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  padding: 20px 18px;
+}
+
+.orbit-vn-cg-placeholder,
+.orbit-vn-cg-locked-box {
+  aspect-ratio: 16 / 9;
+  border-radius: 6px;
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  background: repeating-linear-gradient(45deg, rgba(255,255,255,0.015) 0 8px, transparent 8px 16px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: rgba(244, 244, 245, 0.42);
+}
+
+.orbit-vn-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 160;
+  background: rgba(0, 0, 0, 0.92);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 24px;
+  cursor: pointer;
+}
+
+.orbit-vn-lightbox img {
+  max-width: 92vw;
+  max-height: 82vh;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.orbit-vn-lightbox-cap {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: rgba(244, 244, 245, 0.78);
+}
+
+/* Prompt Inspector */
+.orbit-vn-inspector-body {
+  padding: 14px 18px 18px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.orbit-vn-token-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: rgba(244, 244, 245, 0.74);
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.orbit-vn-inspector-lbl {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(244, 244, 245, 0.5);
+}
+
+.orbit-vn-inspector-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #050507;
+  color: rgba(244, 244, 245, 0.82);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* Drawer Additions (7-Stat Bond, Stage Controls, World Clock, Gifts, Rules) */
+.orbit-vn-bond-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orbit-vn-bond-row {
+  display: grid;
+  grid-template-columns: 74px 1fr 28px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+}
+
+.orbit-vn-bond-lbl {
+  color: rgba(244, 244, 245, 0.66);
+}
+
+.orbit-vn-bond-track {
+  height: 3px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.orbit-vn-bond-barfill {
+  height: 100%;
+  background: rgba(244, 244, 245, 0.86);
+  transition: width 260ms ease;
+}
+
+.orbit-vn-bond-val {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  text-align: right;
+  color: rgba(244, 244, 245, 0.72);
+}
+
+.orbit-vn-ladder-row {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orbit-vn-chip-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.orbit-vn-mind-box {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.orbit-vn-mind-box div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.orbit-vn-mind-box span {
+  color: rgba(244, 244, 245, 0.48);
+}
+
+.orbit-vn-btn-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.orbit-vn-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  padding: 4px 0;
+}
+
+.orbit-vn-accent-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.orbit-vn-swatch {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  cursor: pointer;
+  padding: 0;
+}
+
+.orbit-vn-swatch.is-on {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.orbit-vn-clock-readout {
+  font-family: var(--mono);
+  font-size: 13px;
+  color: #f4f4f5;
+  margin-bottom: 8px;
+}
+
+.orbit-vn-date-box,
+.orbit-vn-stack-sm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orbit-vn-gift-list,
+.orbit-vn-fact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orbit-vn-gift-row,
+.orbit-vn-fact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 11.5px;
+}
+
+.orbit-vn-gift-row b {
+  display: block;
+  font-size: 12px;
+}
+
+.orbit-vn-gift-row span {
+  font-size: 11px;
+  color: rgba(244, 244, 245, 0.48);
+}
+
+.orbit-vn-start-seg {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: 100%;
+}
+
+.orbit-vn-start-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: rgba(244, 244, 245, 0.56);
+}
+
+
+/* Inline Markdown / HTML Intro Images in Normal Chats + Customize Intro Art Grid */
+.orbit-rp-inline-img {
+  display: block;
+  max-width: 100%;
+  max-height: 440px;
+  width: auto;
+  height: auto;
+  margin: 10px 0;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  object-fit: contain;
+  background: transparent;
+}
+
+.orbit-vn-sprite-slot.is-cutting .orbit-vn-sprite-img {
+  opacity: 0.62;
+  transition: opacity 180ms ease;
+}
+
+.orbit-vn-cutting-badge {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(6, 6, 8, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: rgba(244, 244, 245, 0.9);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* Two live visual Stage slots (Bot | You) + zero-clutter Gallery strip */
+.orbit-vn-model-bar {
+  width: 100%;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(244, 244, 245, 0.86);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.orbit-vn-model-bar:hover:not(:disabled) {
+  border-color: rgba(244, 244, 245, 0.34);
+  color: #f4f4f5;
+}
+
+.orbit-vn-slots-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.orbit-vn-live-slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orbit-vn-live-slot {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  width: 100%;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #0a0a0d;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  cursor: pointer;
+  transition: border-color 140ms ease;
+}
+
+.orbit-vn-live-slot.is-cutout {
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.045) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.045) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.045) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.045) 75%);
+  background-size: 14px 14px;
+  background-position: 0 0, 0 7px, 7px -7px, -7px 0;
+}
+
+.orbit-vn-live-slot:hover,
+.orbit-vn-live-slot.is-drag {
+  border-color: rgba(244, 244, 245, 0.48);
+}
+
+.orbit-vn-live-slot img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: bottom center;
+  display: block;
+}
+
+.orbit-vn-live-slot-empty {
+  margin: auto;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: rgba(244, 244, 245, 0.42);
+}
+
+.orbit-vn-live-slot-busy {
+  position: absolute;
+  bottom: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(6, 6, 8, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: rgba(244, 244, 245, 0.9);
+  white-space: nowrap;
+}
+
+.orbit-vn-live-slot-reset {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(6, 6, 8, 0.78);
+  color: rgba(244, 244, 245, 0.85);
+  font-size: 12px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.orbit-vn-live-slot-reset:hover {
+  background: rgba(244, 244, 245, 0.16);
+  color: #fff;
+}
+
+.orbit-vn-live-slot-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px;
+}
+
+.orbit-vn-live-slot-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(244, 244, 245, 0.86);
+}
+
+.orbit-vn-live-slot-cut {
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: rgba(244, 244, 245, 0.56);
+  font-family: var(--mono);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.orbit-vn-live-slot-cut.is-on {
+  border-color: rgba(244, 244, 245, 0.36);
+  background: rgba(244, 244, 245, 0.08);
+  color: #f4f4f5;
+}
+
+.orbit-vn-gallery-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.orbit-vn-gallery-tile {
+  position: relative;
+  aspect-ratio: 3 / 4;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #070709;
+  transition: border-color 140ms ease;
+}
+
+.orbit-vn-gallery-tile.is-on {
+  border-color: #f4f4f5;
+  box-shadow: 0 0 0 1px rgba(244, 244, 245, 0.35);
+}
+
+.orbit-vn-gallery-tile-hit {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  display: block;
+}
+
+.orbit-vn-gallery-tile-hit img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+  display: block;
+}
+
+.orbit-vn-gallery-bg-chip {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(6, 6, 8, 0.8);
+  color: rgba(244, 244, 245, 0.9);
+  font-family: var(--mono);
+  font-size: 9px;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.orbit-vn-gallery-tile:hover .orbit-vn-gallery-bg-chip,
+.orbit-vn-gallery-bg-chip:focus-visible {
+  opacity: 1;
+}
+
+/* Local ISNet-Anime Auto-Cutout Whisper Pill & Customize Controls */
+.orbit-vn-cutout-pill {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  z-index: 9;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(7, 7, 10, 0.76);
+  backdrop-filter: blur(12px);
+  color: rgba(244, 244, 245, 0.86);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.orbit-vn-cutout-pill:hover:not(:disabled) {
+  border-color: rgba(244, 244, 245, 0.42);
+  background: rgba(14, 14, 18, 0.9);
+  color: #fff;
+}
+
+.orbit-vn-cutout-pill.is-busy {
+  cursor: default;
+  color: rgba(244, 244, 245, 0.68);
+}
+
+.orbit-vn-cutout-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.orbit-vn-cutout-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.orbit-vn-cutout-title {
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(244, 244, 245, 0.9);
+}
+
+.orbit-vn-cutout-sub {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: rgba(244, 244, 245, 0.5);
+}
+
+.orbit-vn-cutout-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.orbit-vn-seg-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+  margin-bottom: 6px;
+}
+
+.orbit-vn-seg-label {
+  font-size: 12px;
+  color: rgba(244, 244, 245, 0.72);
+  white-space: nowrap;
+}
+
+/* Alternate RP Timelines (matte-obsidian hairline switcher & branch modal) */
+.orbit-vn-timelines {
+  padding: 10px 20px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.015);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.orbit-vn-timelines-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.orbit-vn-timelines-kicker {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(244, 244, 245, 0.5);
+}
+
+.orbit-vn-timelines-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.orbit-vn-timeline-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.02);
+  color: rgba(244, 244, 245, 0.72);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.orbit-vn-timeline-item:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #f4f4f5;
+}
+
+.orbit-vn-timeline-item.is-active {
+  border-color: rgba(244, 244, 245, 0.42);
+  background: rgba(244, 244, 245, 0.08);
+  color: #f4f4f5;
+}
+
+.orbit-vn-timeline-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(244, 244, 245, 0.28);
+  flex: none;
+}
+
+.orbit-vn-timeline-item.is-active .orbit-vn-timeline-dot {
+  background: #f4f4f5;
+}
+
+.orbit-vn-timeline-meta {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: rgba(244, 244, 245, 0.46);
+  font-variant-numeric: tabular-nums;
+}
+
+.orbit-vn-timeline-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.orbit-vn-timeline-rename-row input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #050507;
+  color: #f4f4f5;
+  font-size: 12px;
+}
+
+.orbit-chat-timeline-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(244, 244, 245, 0.72);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.orbit-chat-timeline-pill:hover {
+  border-color: rgba(255, 255, 255, 0.26);
+  color: #f4f4f5;
+}
+
+.orbit-vn-branch-modal {
+  width: min(440px, 92vw);
+  background: #08080a;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.orbit-vn-branch-body {
+  padding: 16px 20px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.orbit-vn-branch-preview {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgba(244, 244, 245, 0.56);
+  padding: 8px 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.02);
+  max-height: 76px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.orbit-vn-branch-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+/* Named scene bookmark tag */
+.orbit-msg-bookmark-tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(244, 244, 245, 0.22);
+  background: rgba(244, 244, 245, 0.06);
+  color: rgba(244, 244, 245, 0.86);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.03em;
 }

@@ -3842,6 +3842,7 @@ export class OrbitClient {
   async hydrateSessionUpstream(sessionId: string): Promise<{ session: OrbitChatSession; messages: OrbitChatMessage[] } | null> {
     const cleanId = sessionId.trim()
     const local = this.deps.store.getSession(cleanId)
+    if (local?.session.localOnly || local?.session.rpg?.enabled || cleanId.startsWith('rpg_')) return local
     const upMatch = cleanId.match(/^jani_(\d+)$/)
     const upstreamChatId = local?.session.upstreamChatId ?? (upMatch ? Number(upMatch[1]) : 0)
     if (!upstreamChatId) return local
@@ -3928,7 +3929,20 @@ export class OrbitClient {
     }
     flushBotGroup()
 
-    const lastMsg = mappedMessages[mappedMessages.length - 1]
+    // Preserve any local messages that failed to upload upstream so reopening never drops them.
+    const localUnsynced = (local?.messages ?? []).filter((lm) => {
+      if (lm.upstreamMessageId) return false
+      const alreadySynced = mappedMessages.some(
+        (sm) => sm.id === lm.id || (sm.role === lm.role && sm.content.trim() === lm.content.trim()),
+      )
+      return !alreadySynced && (Boolean(lm.syncPending) || !lm.upstreamMessageId)
+    })
+    const finalMessages =
+      localUnsynced.length > 0
+        ? [...mappedMessages, ...localUnsynced.map((m) => ({ ...m, syncPending: true }))]
+        : mappedMessages
+
+    const lastMsg = finalMessages[finalMessages.length - 1]
     const upSummary = String(chat.summary ?? '').trim()
     const prevSettings = local?.session.settings ?? { ...DEFAULT_ORBIT_CHAT_SETTINGS }
     const nextSettings = {
@@ -3949,7 +3963,7 @@ export class OrbitClient {
       updatedAt,
       summary: upSummary || local?.session.summary || '',
       lastMessagePreview: lastMsg?.content.slice(0, 140) || local?.session.lastMessagePreview || '',
-      messageCount: mappedMessages.length,
+      messageCount: finalMessages.length,
       greetingIdx: local?.session.greetingIdx ?? 0,
       personaId: pId,
       personaName: pName,
@@ -3962,13 +3976,18 @@ export class OrbitClient {
       settings: nextSettings,
     }
 
-    this.deps.store.saveSession(nextSession, mappedMessages, { preserveTimestamp: true })
-    return { session: nextSession, messages: mappedMessages }
+    this.deps.store.saveSession(nextSession, finalMessages, { preserveTimestamp: true })
+    return { session: nextSession, messages: finalMessages }
   }
 
   async createChatUpstream(session: OrbitChatSession, messages: OrbitChatMessage[]): Promise<OrbitChatSession> {
     const cleanBotId = session.botId.trim().toLowerCase()
-    const localSaved = this.deps.store.saveSession(session, messages)
+    const isLocalOnly = Boolean(session.localOnly || session.rpg?.enabled || session.id.startsWith('rpg_'))
+    const normalized: OrbitChatSession = isLocalOnly
+      ? { ...session, localOnly: true, upstreamChatId: undefined }
+      : session
+    const localSaved = this.deps.store.saveSession(normalized, messages)
+    if (isLocalOnly) return localSaved
     if (!/^[0-9a-f-]{36}$/i.test(cleanBotId)) return localSaved
 
     const status = await this.getFreshAccountStatus().catch(() => null)
@@ -4013,6 +4032,7 @@ export class OrbitClient {
   }
 
   async setChatMessageMainUpstream(session: OrbitChatSession, upstreamMsgId: number, isMain: boolean): Promise<void> {
+    if (session.localOnly || session.rpg?.enabled || session.id.startsWith('rpg_')) return
     const upChatId = session.upstreamChatId ?? (session.id.startsWith('jani_') ? Number(session.id.slice(5)) : 0)
     if (!upChatId || !upstreamMsgId) return
     const status = await this.getFreshAccountStatus().catch(() => null)
@@ -4024,11 +4044,12 @@ export class OrbitClient {
   }
 
   async pushChatMessageUpstream(session: OrbitChatSession, msg: OrbitChatMessage): Promise<OrbitChatMessage> {
+    if (session.localOnly || session.rpg?.enabled || session.id.startsWith('rpg_')) return msg
     const upChatId = session.upstreamChatId ?? (session.id.startsWith('jani_') ? Number(session.id.slice(5)) : 0)
     if (!upChatId) return msg
 
     const status = await this.getFreshAccountStatus().catch(() => null)
-    if (!status?.connected || status.expired) return msg
+    if (!status?.connected || status.expired) return { ...msg, syncPending: true }
 
     const res = await this.fetchJsonFromMirrors<any>(`/chats/${upChatId}/messages`, 8_000, {
       method: 'POST',
@@ -4036,7 +4057,9 @@ export class OrbitClient {
     }).catch(() => null)
 
     const upMsgId = Number(res?.data?.id ?? res?.data?.message?.id ?? 0) || undefined
-    return upMsgId ? { ...msg, upstreamMessageId: upMsgId } : msg
+    return upMsgId
+      ? { ...msg, upstreamMessageId: upMsgId, syncPending: undefined }
+      : { ...msg, syncPending: true }
   }
 
   async syncSessionUpdateUpstream(
@@ -4045,6 +4068,7 @@ export class OrbitClient {
     nextSession: OrbitChatSession,
     nextMessages?: OrbitChatMessage[],
   ): Promise<void> {
+    if (nextSession.localOnly || nextSession.rpg?.enabled || nextSession.id.startsWith('rpg_')) return
     const gen = this.authGeneration
     const upChatId = nextSession.upstreamChatId ?? (nextSession.id.startsWith('jani_') ? Number(nextSession.id.slice(5)) : 0)
     if (!upChatId) return
@@ -4114,16 +4138,22 @@ export class OrbitClient {
   async deleteSessionUpstream(sessionId: string): Promise<boolean> {
     const cleanId = sessionId.trim()
     const existing = this.deps.store.getSession(cleanId)?.session
-    const upChatId = existing?.upstreamChatId ?? (cleanId.startsWith('jani_') ? Number(cleanId.slice(5)) : 0)
-    const deleted = this.deps.store.deleteSession(cleanId)
+    const isLocalOnly = Boolean(existing?.localOnly || existing?.rpg?.enabled || cleanId.startsWith('rpg_'))
+    const upChatId = isLocalOnly ? 0 : (existing?.upstreamChatId ?? (cleanId.startsWith('jani_') ? Number(cleanId.slice(5)) : 0))
 
     if (upChatId > 0) {
       const status = await this.getFreshAccountStatus().catch(() => null)
-      if (status?.connected && !status.expired) {
-        await this.fetchJsonFromMirrors(`/chats/${upChatId}`, 6_000, { method: 'DELETE' }).catch(() => null)
+      if (!status?.connected || status.expired) {
+        throw new Error('Reconnect JanitorAI to delete synced chats — local copy kept.')
+      }
+      const res = await this.requestMirrorsDetailed(`/chats/${upChatId}`, 6_000, { method: 'DELETE' }).catch(() => null)
+      // Allow 404 (already deleted remotely); keep local data on any other failure.
+      if (!res || (!res.ok && res.status !== 404)) {
+        throw new Error('Could not delete chat on JanitorAI — local copy kept.')
       }
     }
-    return deleted
+
+    return this.deps.store.deleteSession(cleanId)
   }
 
   private followingUpstreamCache = new Map<number, { rows: OrbitCard[]; rawCount: number; total: number; size: number; ts: number }>()

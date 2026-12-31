@@ -1,23 +1,46 @@
 import { Fragment, type CSSProperties, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   DEFAULT_ORBIT_CHAT_SETTINGS,
+  ORBIT_RP_DEFAULTS_KEY,
   ORBIT_SAMPLING_DEFAULTS_KEY,
   deleteMessagesFrom,
   editActiveMessageSwipe,
   ensureMessageSwipes,
+  extractOrbitEmbeddedImages,
+  isKimiModelId,
   parseOrbitRpInline,
   replaceMacros,
   resolveActiveSwipeIdx,
+  resolveOrbitTimelineFamily,
   sanitizeOrbitGenerationPatch,
+  sanitizeOrbitPromptDefaultsPatch,
+  stripOrbitEmbeddedImages,
+  stripWebSearchCitations,
   switchMessageSwipe,
   type OrbitCard,
+  type OrbitChatBookmark,
   type OrbitChatMessage,
   type OrbitChatSession,
   type OrbitChatSettings,
   type OrbitGlobalPromptPreset,
   type OrbitPersona,
   type OrbitRpSegment,
+  type OrbitRpgActorState,
+  type OrbitRpgConfig,
+  type OrbitRpgIntentId,
+  type OrbitRpgPendingCheck,
+  type OrbitRpgState,
 } from '../../../shared/orbit'
+import {
+  cloneRpgState,
+  createInitialRpgState,
+  formatMod,
+  formatRollSystemTurn,
+  resolveHeadRpgState,
+  rollD20Check,
+  statModifier,
+  stripStreamingRpgTags,
+} from '../../../shared/rpg'
 import {
   buildAgentModelFamilies,
   extractEffortKey,
@@ -46,6 +69,32 @@ import {
 } from '../../ui/icons'
 import { OrbitCardFallbackAscii } from './OrbitAscii'
 import { OrbitCustomProxyModal } from './OrbitCustomProxyModal'
+import { OrbitRpgDrawer, type RpgSubTab } from './OrbitRpgDrawer'
+import { OrbitRpgPhone } from './OrbitRpgPhone'
+import { OrbitVnStage } from './OrbitVnStage'
+import {
+  downloadCutoutModel,
+  getCutoutModelStatus,
+  subscribeCutoutProgress,
+  type CutoutModelStatus,
+} from './vnCutout'
+import {
+  OrbitPromptInspectorModal,
+  OrbitVnGalleryModal,
+  OrbitVnScenesModal,
+  OrbitVnSpritesModal,
+} from './OrbitVnModals'
+import {
+  IconRpgBag,
+  IconRpgCompass,
+  IconRpgD20,
+  IconRpgEye,
+  IconRpgPhone,
+  RpgCheckCard,
+  RpgEpisodeDivider,
+  RpgThoughtsBlock,
+} from './OrbitRpgWidgets'
+import { playRpgDiceSfx, playRpgEpisodeSfx, playRpgPhoneSfx } from './rpgAudio'
 
 type GatewayModel = { id: string; owned_by: string; name?: string; model?: string; providerLabel?: string }
 
@@ -89,6 +138,7 @@ type OrbitChatStreamEvent = {
   content?: string
   reasoning?: string
   message?: OrbitChatMessage
+  session?: OrbitChatSession
   model?: string
   error?: string
 }
@@ -125,12 +175,24 @@ function renderRpSegments(segments: OrbitRpSegment[], keyPrefix: string): ReactN
         return <span key={k} className="orbit-rp-dialogue">{renderRpSegments(seg.children, k)}</span>
       case 'spaced':
         return <span key={k} className="orbit-rp-spaced">{renderRpSegments(seg.children, k)}</span>
+      case 'image':
+        return (
+          <img
+            key={k}
+            className="orbit-rp-inline-img"
+            src={seg.url}
+            alt={seg.alt || 'Scene image'}
+            loading="lazy"
+          />
+        )
     }
   })
 }
 
-function OrbitRpProse({ text }: { text: string }) {
-  const blocks = String(text || '').split(/\n{2,}/)
+function OrbitRpProse({ text, stripImages = false }: { text: string; stripImages?: boolean }) {
+  const cleaned = stripWebSearchCitations(String(text || ''))
+  const source = stripImages ? stripOrbitEmbeddedImages(cleaned) : cleaned
+  const blocks = source.split(/\n{2,}/).filter((b) => b.trim().length > 0)
   return (
     <div className="orbit-rp-prose">
       {blocks.map((block, bIdx) => (
@@ -316,20 +378,26 @@ export function OrbitChatView({
   sessionId,
   personas,
   activePersonaId,
+  allSessions,
   compact = false,
   onTurnSend,
   onBack,
   onOpenBotId,
+  onOpenSession,
+  onNewChat,
   onSessionUpdated,
   say,
 }: {
   sessionId: string
   personas: OrbitPersona[]
   activePersonaId: string
+  allSessions?: OrbitChatSession[]
   compact?: boolean
   onTurnSend?: (messages: OrbitChatMessage[], card: OrbitCard | null, personaName: string) => void
   onBack: () => void
   onOpenBotId: (botId: string) => void
+  onOpenSession?: (session: OrbitChatSession) => void
+  onNewChat?: (botId: string, fallback?: OrbitChatSession) => void
   onSessionUpdated: () => void
   say: (t: string) => void
 }) {
@@ -351,21 +419,51 @@ export function OrbitChatView({
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
   const [editDraft, setEditDraft] = useState('')
   const [showSettings, setShowSettings] = useState(false)
-  const [drawerTab, setDrawerTab] = useState<'settings' | 'memory' | 'customize'>('settings')
+  const [drawerTab, setDrawerTab] = useState<'rpg' | 'settings' | 'memory' | 'customize'>('settings')
+  const [showPhone, setShowPhone] = useState(false)
+  const [showQuickTray, setShowQuickTray] = useState<'dice' | 'gear' | null>(null)
+  const [phoneToast, setPhoneToast] = useState<{ from: string; text: string } | null>(null)
+  const [syncingRpgMsgId, setSyncingRpgMsgId] = useState<string | null>(null)
+  const [activeIntent, setActiveIntent] = useState<OrbitRpgIntentId | null>(null)
+  const [rpgSubTabHint, setRpgSubTabHint] = useState<RpgSubTab | undefined>(undefined)
+  const [vnSpritesActor, setVnSpritesActor] = useState<OrbitRpgActorState | null>(null)
+  const [showVnScenes, setShowVnScenes] = useState(false)
+  const [showVnGallery, setShowVnGallery] = useState(false)
+  const [showPromptInspector, setShowPromptInspector] = useState(false)
+  const [exclusiveCoverUrl, setExclusiveCoverUrl] = useState<string | null>(null)
+  const bgmAudioRef = useRef<HTMLAudioElement | null>(null)
+  const bgmActiveUrlRef = useRef<string>('')
+  const showPhoneRef = useRef(false)
+  const sessionRef = useRef<OrbitChatSession | null>(null)
   const [showPresetMenu, setShowPresetMenu] = useState(false)
   const [showAdvSampling, setShowAdvSampling] = useState(false)
   const [showProxyModal, setShowProxyModal] = useState(false)
   const [forbiddenInput, setForbiddenInput] = useState('')
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<string | null>(null)
+  const [branchDraft, setBranchDraft] = useState<{ msgId: string; turnNum: number; preview: string; name: string } | null>(null)
+  const [branchBusy, setBranchBusy] = useState(false)
+  const [renamingBranch, setRenamingBranch] = useState(false)
+  const [branchRenameInput, setBranchRenameInput] = useState('')
+  const [showTimelinesModal, setShowTimelinesModal] = useState(false)
+  const [bookmarkDraft, setBookmarkDraft] = useState<{ msgId: string; turnNum: number; label: string } | null>(null)
   const [brokenAvatars, setBrokenAvatars] = useState<Record<string, boolean>>({})
   const [bgDragOver, setBgDragOver] = useState(false)
+  const [spriteDragSlot, setSpriteDragSlot] = useState<'bot' | 'persona' | null>(null)
+  const [cutoutPreviews, setCutoutPreviews] = useState<Record<string, string>>({})
+  const [cutoutBusyUrls, setCutoutBusyUrls] = useState<Record<string, boolean>>({})
+  const botSpriteInputRef = useRef<HTMLInputElement>(null)
+  const personaSpriteInputRef = useRef<HTMLInputElement>(null)
+  const [cutoutModel, setCutoutModel] = useState<CutoutModelStatus | null>(null)
+  const [cutoutDlBusy, setCutoutDlBusy] = useState(false)
+  const [cutoutDlPct, setCutoutDlPct] = useState(0)
   const [summarizing, setSummarizing] = useState(false)
   const [summaryDraft, setSummaryDraft] = useState<string | null>(null)
   const [summaryTiming, setSummaryTiming] = useState<{
     totalMs: number
     ttftMs: number
     msgCount: number
+    remainingCount?: number
     incremental: boolean
     upToDate?: boolean
   } | null>(null)
@@ -380,6 +478,16 @@ export function OrbitChatView({
   useEffect(() => {
     let alive = true
     setLoading(true)
+    setShowTimelinesModal(false)
+    setBookmarkDraft(null)
+    setBranchDraft(null)
+    setBranchBusy(false)
+    setRenamingBranch(false)
+    setConfirmDeleteMsgId(null)
+    setEditingMsgId(null)
+    setSummaryDraft(null)
+    setSummaryTiming(null)
+    setLiveMsg(null)
     Promise.all([
       desk.call('orbit:session:get', sessionId) as Promise<{ session: OrbitChatSession; messages: OrbitChatMessage[] } | null>,
       desk.call('orbit:models') as Promise<GatewayModel[]>,
@@ -403,6 +511,7 @@ export function OrbitChatView({
         }
         setSession(loadedSession)
         setMessages(sessData.messages || [])
+        if (loadedSession.rpg?.enabled) setDrawerTab('rpg')
         setForbiddenInput((loadedSession.settings.forbiddenWords || []).join(', '))
         const bot = (await desk.call('orbit:bot', loadedSession.botId)) as OrbitCard | null
         if (alive && bot) setCard(bot)
@@ -410,6 +519,99 @@ export function OrbitChatView({
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
   }, [sessionId])
+
+  useEffect(() => {
+    showPhoneRef.current = showPhone
+  }, [showPhone])
+
+  // Track local ISNet-Anime cutout model status when RPG Customize panel is visible
+  useEffect(() => {
+    if (!session?.rpg?.enabled) return
+    let alive = true
+    void getCutoutModelStatus().then((st) => {
+      if (!alive) return
+      setCutoutModel(st)
+      setCutoutDlBusy(st.downloading)
+      setCutoutDlPct(st.progress)
+    })
+    const unsub = subscribeCutoutProgress((info) => {
+      if (!alive) return
+      setCutoutDlPct(info.progress)
+      if (info.progress >= 100) {
+        setCutoutDlBusy(false)
+        void getCutoutModelStatus().then((st) => {
+          if (alive) setCutoutModel(st)
+        })
+      }
+    })
+    return () => {
+      alive = false
+      unsub()
+    }
+  }, [session?.rpg?.enabled])
+
+  // Fetch Orbit Exclusive Cover for Tier B VN Editorial Portrait Mat fallback
+  useEffect(() => {
+    const botId = session?.botId
+    if (!botId || !session?.rpg?.enabled) {
+      setExclusiveCoverUrl(null)
+      return
+    }
+    let alive = true
+    void (desk.call('orbit:covers:batch', [botId]) as Promise<Record<string, { url?: string; imageUrl?: string }> | null>)
+      .then((map) => {
+        if (!alive || !map) return
+        const hit = map[botId]
+        setExclusiveCoverUrl(hit?.url || hit?.imageUrl || null)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [session?.botId, session?.rpg?.enabled])
+
+  // Opt-in Per-Mood Background Music (SoundCloud / MusicMania) with gentle fade
+  useEffect(() => {
+    const enabled = Boolean(session?.rpg?.enabled && session?.rpg?.enableBgm)
+    const mood = session?.rpgState?.scene?.vnMood || 'calm'
+    const track = session?.rpgState?.bgmTracks?.[mood]
+    if (!enabled || !track?.url) {
+      if (bgmAudioRef.current) {
+        bgmAudioRef.current.pause()
+        bgmAudioRef.current = null
+        bgmActiveUrlRef.current = ''
+      }
+      return
+    }
+    if (bgmActiveUrlRef.current === track.url) return
+    let alive = true
+    void (desk.call('orbit:music:audio', track.url) as Promise<string | null>)
+      .then((audioUrl) => {
+        if (!alive || !audioUrl) return
+        if (bgmAudioRef.current) bgmAudioRef.current.pause()
+        const el = new Audio(audioUrl)
+        el.loop = true
+        el.volume = 0.22
+        bgmAudioRef.current = el
+        bgmActiveUrlRef.current = track.url
+        void el.play().catch(() => {})
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [session?.rpg?.enabled, session?.rpg?.enableBgm, session?.rpgState?.scene?.vnMood, session?.rpgState?.bgmTracks])
+
+  useEffect(() => () => {
+    if (bgmAudioRef.current) {
+      bgmAudioRef.current.pause()
+      bgmAudioRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    sessionRef.current = session
+  }, [session])
 
   useEffect(() => {
     const off = desk.on('orbit:chat', (ev: OrbitChatStreamEvent) => {
@@ -423,17 +625,38 @@ export function OrbitChatView({
         )
       } else if (ev.kind === 'delta') {
         setStreaming(true)
-        setLiveMsg({ id: ev.messageId, content: ev.content || '', reasoning: ev.reasoning || '' })
+        const curSess = sessionRef.current
+        const cleanDeltaContent = curSess?.rpg?.enabled
+          ? stripStreamingRpgTags(ev.content || '', false).visibleText
+          : (ev.content || '')
+        setLiveMsg({ id: ev.messageId, content: cleanDeltaContent, reasoning: ev.reasoning || '' })
       } else if (ev.kind === 'done') {
         setStreaming(false)
         setRetryingId(null)
         setLiveMsg(null)
+        const prevUnread = sessionRef.current?.rpgState?.phone.unreadCount ?? 0
+        const sfxOn = Boolean(sessionRef.current?.rpg?.enableSfx)
         if (ev.message) {
+          if (ev.message.rpgEpisodeStart) playRpgEpisodeSfx(sfxOn)
           setMessages((prev) =>
             prev.some((m) => m.id === ev.message!.id)
               ? prev.map((m) => (m.id === ev.message!.id ? ev.message! : m))
               : [...prev, ev.message!],
           )
+        }
+        if (ev.session) {
+          setSession(ev.session)
+          const nextPhone = ev.session.rpgState?.phone
+          if (nextPhone && nextPhone.unreadCount > prevUnread && !showPhoneRef.current) {
+            const latestSms = nextPhone.messages[nextPhone.messages.length - 1]
+            if (latestSms) {
+              playRpgPhoneSfx(sfxOn)
+              setPhoneToast({ from: latestSms.from, text: latestSms.text })
+              window.setTimeout(() => setPhoneToast(null), 5500)
+            }
+          }
+        } else if (ev.message?.rpgSnapshot) {
+          setSession((prev) => (prev ? { ...prev, rpgState: ev.message!.rpgSnapshot } : prev))
         }
         onSessionUpdated()
       } else if (ev.kind === 'error') {
@@ -602,33 +825,56 @@ export function OrbitChatView({
     }
   }
 
-  const handleSend = async () => {
+  const sendCustomTurn = async (rawText: string, intentOverride?: OrbitRpgIntentId | null) => {
     if (!session || streaming) return
-    const text = input.trim()
-    if (!text) return
+    const text = rawText.trim()
+    const usedIntent = intentOverride !== undefined ? intentOverride : activeIntent
+    if (usedIntent) setActiveIntent(null)
 
-    const userMsg: OrbitChatMessage = {
-      id: `msg_${Date.now().toString(36)}_u`,
-      role: 'user',
-      author: activePersona?.name || 'User',
-      avatar: activePersona?.avatar || '',
-      content: text,
-      timestamp: Date.now(),
+    if (text) {
+      const userMsg: OrbitChatMessage = {
+        id: `msg_${Date.now().toString(36)}_u`,
+        role: 'user',
+        author: activePersona?.name || 'User',
+        avatar: activePersona?.avatar || '',
+        content: text,
+        ...(usedIntent ? { intent: usedIntent } : {}),
+        timestamp: Date.now(),
+      }
+      const nextMsgs = [...messages, userMsg]
+      setMessages(nextMsgs)
+      onTurnSend?.(nextMsgs, card, activePersona?.name || session.personaName || 'User')
+      setStreaming(true)
+      setLiveMsg({ id: 'pending', content: '', reasoning: '' })
+      try {
+        await desk.call('orbit:chat:send', session.id, text, session.settings.model || undefined, userMsg.id, usedIntent || undefined)
+      } catch (e) {
+        setStreaming(false)
+        setLiveMsg(null)
+        say(e instanceof Error ? e.message : 'Generation failed')
+      }
+      return
     }
-    const nextMsgs = [...messages, userMsg]
-    setMessages(nextMsgs)
-    setInput('')
-    onTurnSend?.(nextMsgs, card, activePersona?.name || session.personaName || 'User')
 
+    // Empty Enter in VN Stage => Continue the scene seamlessly
     setStreaming(true)
     setLiveMsg({ id: 'pending', content: '', reasoning: '' })
     try {
-      await desk.call('orbit:chat:send', session.id, text, session.settings.model || undefined, userMsg.id)
+      await desk.call('orbit:chat:send', session.id, '', session.settings.model || undefined, undefined, usedIntent || undefined)
     } catch (e) {
       setStreaming(false)
       setLiveMsg(null)
       say(e instanceof Error ? e.message : 'Generation failed')
     }
+  }
+
+  const handleSend = async (explicitText?: string) => {
+    if (!session || streaming) return
+    const text = (explicitText !== undefined ? explicitText : input).trim()
+    if (!text && !(session.rpg?.enabled && (session.rpg.presentation ?? 'stage') === 'stage')) return
+    if (explicitText === undefined) setInput('')
+    setShowQuickTray(null)
+    await sendCustomTurn(text)
   }
 
   const handleRegenerate = async () => {
@@ -655,6 +901,25 @@ export function OrbitChatView({
     setRetryingId(null)
   }
 
+  const invalidateSummaryIfAffected = (sess: OrbitChatSession, mutatedMsgId: string): OrbitChatSession => {
+    const markerId = sess.settings?.lastSummarizedMsgId
+    if (!markerId) return sess
+    const markerIdx = messages.findIndex((m) => m.id === markerId)
+    const mutatedIdx = messages.findIndex((m) => m.id === mutatedMsgId)
+    if (markerIdx < 0 || (mutatedIdx >= 0 && mutatedIdx <= markerIdx)) {
+      return {
+        ...sess,
+        settings: {
+          ...DEFAULT_ORBIT_CHAT_SETTINGS,
+          ...sess.settings,
+          lastSummarizedMsgId: '',
+          lastSummarizedHash: '',
+        },
+      }
+    }
+    return sess
+  }
+
   const handleSwitchSwipe = async (msgId: string, delta: number) => {
     if (!session || streaming) return
     const next = messages.map((m) => {
@@ -662,7 +927,10 @@ export function OrbitChatView({
       const idx = resolveActiveSwipeIdx(m)
       return switchMessageSwipe(m, idx + delta)
     })
-    await persist(session, next)
+    const withRpg: OrbitChatSession = session.rpg?.enabled
+      ? { ...session, rpgState: resolveHeadRpgState(next, session.rpgState) ?? session.rpgState }
+      : session
+    await persist(invalidateSummaryIfAffected(withRpg, msgId), next)
   }
 
   const handleSwitchGreeting = async (delta: number) => {
@@ -686,14 +954,237 @@ export function OrbitChatView({
     if (!session) return
     const next = messages.map((m) => (m.id === msgId ? editActiveMessageSwipe(m, editDraft) : m))
     setEditingMsgId(null)
-    await persist(session, next)
+    await persist(invalidateSummaryIfAffected(session, msgId), next)
     say('Message updated')
   }
 
   const handleDeleteMsg = async (msgId: string) => {
     if (!session || streaming) return
     const { next } = deleteMessagesFrom(messages, msgId)
-    await persist(session, next)
+    const keptIds = new Set(next.map((m) => m.id))
+    const nextBookmarks = Array.isArray(session.bookmarks)
+      ? session.bookmarks.filter((b) => keptIds.has(b.msgId))
+      : undefined
+    const withRpg: OrbitChatSession = {
+      ...session,
+      ...(session.rpg?.enabled
+        ? { rpgState: resolveHeadRpgState(next, session.rpgState) ?? session.rpgState }
+        : {}),
+      ...(nextBookmarks ? { bookmarks: nextBookmarks } : {}),
+    }
+    await persist(invalidateSummaryIfAffected(withRpg, msgId), next)
+  }
+
+  const bookmarks = useMemo(() => (Array.isArray(session?.bookmarks) ? session!.bookmarks! : []), [session?.bookmarks])
+  const bookmarkByMsgId = useMemo(() => {
+    const map = new Map<string, OrbitChatBookmark>()
+    for (const b of bookmarks) map.set(b.msgId, b)
+    return map
+  }, [bookmarks])
+
+  const saveBookmarks = async (nextBookmarks: OrbitChatBookmark[], toastMsg: string) => {
+    if (!session) return
+    const nextSession: OrbitChatSession = { ...session, bookmarks: nextBookmarks }
+    setSession(nextSession)
+    await desk.call('orbit:session:save', nextSession)
+    onSessionUpdated()
+    say(toastMsg)
+  }
+
+  const handleSaveBookmarkDraft = async () => {
+    if (!session || !bookmarkDraft) return
+    const label = bookmarkDraft.label.trim().slice(0, 64) || `Scene · Turn ${bookmarkDraft.turnNum}`
+    const existing = bookmarkByMsgId.get(bookmarkDraft.msgId)
+    const nextBookmarks = existing
+      ? bookmarks.map((b) => (b.msgId === bookmarkDraft.msgId ? { ...b, label } : b))
+      : [
+          ...bookmarks,
+          { id: `bm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`, msgId: bookmarkDraft.msgId, label, createdAt: Date.now() },
+        ]
+    setBookmarkDraft(null)
+    await saveBookmarks(nextBookmarks, existing ? 'Bookmark updated' : 'Scene bookmarked')
+  }
+
+  const handleRemoveBookmark = async (msgId: string) => {
+    if (!session) return
+    await saveBookmarks(bookmarks.filter((b) => b.msgId !== msgId), 'Bookmark removed')
+  }
+
+  const timelineFamily = useMemo(() => {
+    if (!session) return { root: null as OrbitChatSession | null, timelines: [] as OrbitChatSession[] }
+    const pool = Array.isArray(allSessions) ? allSessions : [session]
+    const res = resolveOrbitTimelineFamily(session, pool)
+    return { root: res.root, timelines: res.timelines }
+  }, [session, allSessions])
+
+  const openBranchModal = (msg: OrbitChatMessage) => {
+    const idx = messages.findIndex((m) => m.id === msg.id)
+    const turnNum = idx >= 0 ? idx + 1 : messages.length
+    const clean = stripOrbitEmbeddedImages(msg.content || '').replace(/\s+/g, ' ').trim()
+    setBranchDraft({
+      msgId: msg.id,
+      turnNum,
+      preview: clean.slice(0, 220) || msg.author,
+      name: `Branch · Turn ${turnNum}`,
+    })
+  }
+
+  const handleConfirmBranch = async () => {
+    if (!session || !branchDraft || branchBusy) return
+    setBranchBusy(true)
+    try {
+      const res = (await desk.call(
+        'orbit:session:branch',
+        session.id,
+        branchDraft.msgId,
+        branchDraft.name.trim() || undefined,
+      )) as { ok: boolean; session?: OrbitChatSession; error?: string }
+      if (!res?.ok || !res.session) {
+        say(res?.error || 'Could not create branch.')
+        return
+      }
+      setBranchDraft(null)
+      onSessionUpdated()
+      if (onOpenSession) {
+        onOpenSession(res.session)
+        say(`Switched to "${res.session.branchName || 'branch'}"`)
+      } else {
+        say(`Saved branch "${res.session.branchName || 'branch'}" locally`)
+      }
+    } catch (err) {
+      say(err instanceof Error ? err.message : 'Could not create branch.')
+    } finally {
+      setBranchBusy(false)
+    }
+  }
+
+  const handleSaveBranchRename = async () => {
+    if (!session) return
+    const nextName = branchRenameInput.trim().slice(0, 80)
+    setRenamingBranch(false)
+    if (!nextName || nextName === (session.branchName || '')) return
+    const nextSession: OrbitChatSession = { ...session, branchName: nextName, updatedAt: Date.now() }
+    setSession(nextSession)
+    await desk.call('orbit:session:save', nextSession)
+    onSessionUpdated()
+    say('Timeline renamed')
+  }
+
+  const isRpg = Boolean(session?.rpg?.enabled)
+  const rpgConfig = session?.rpg
+  const rpgState: OrbitRpgState | null = useMemo(() => {
+    if (!session?.rpg?.enabled) return null
+    return (
+      session.rpgState ??
+      resolveHeadRpgState(messages, null) ??
+      createInitialRpgState(session.botName, activePersona?.name || session.personaName || 'User', session.rpg)
+    )
+  }, [session, messages, activePersona?.name])
+
+  const pondWeatherOverride = useMemo<'calm' | 'rain' | 'petals' | null>(() => {
+    if (!isRpg || !rpgConfig?.syncWeatherToPond || !rpgState) return null
+    const w = rpgState.scene.weather
+    if (w === 'rain' || w === 'storm') return 'rain'
+    if (w === 'petals') return 'petals'
+    return null
+  }, [isRpg, rpgConfig?.syncWeatherToPond, rpgState?.scene.weather])
+
+  const handleUpdateRpgConfig = async (patch: Partial<OrbitRpgConfig>) => {
+    if (!session?.rpg) return
+    const nextSess: OrbitChatSession = {
+      ...session,
+      rpg: { ...session.rpg, ...patch },
+    }
+    await persist(nextSess)
+  }
+
+  const handleUpdateRpgState = async (nextState: OrbitRpgState) => {
+    if (!session) return
+    // Sync manual edits onto the head assistant message's active swipe snapshot so swipes/reloads stay consistent
+    let nextMsgs: OrbitChatMessage[] | undefined
+    const lastBotIdx = (() => {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === 'assistant') return i
+      }
+      return -1
+    })()
+    if (lastBotIdx >= 0) {
+      nextMsgs = messages.map((m, idx) => {
+        if (idx !== lastBotIdx) return m
+        const swIdx = resolveActiveSwipeIdx(m)
+        const swipes = Array.isArray(m.swipes) && m.swipes.length > 0
+          ? m.swipes.map((sw, sIdx) => (sIdx === swIdx ? { ...sw, rpgSnapshot: nextState } : sw))
+          : m.swipes
+        return { ...m, rpgSnapshot: nextState, swipes }
+      })
+    }
+    await persist({ ...session, rpgState: nextState }, nextMsgs)
+  }
+
+  const handleRollPendingCheck = async (msgId: string, check: OrbitRpgPendingCheck) => {
+    if (!session || !rpgState || streaming) return
+    playRpgDiceSfx(session.rpg?.enableSfx)
+    const rolled = rollD20Check(check.stat, check.dc, check.modifier ?? 0, check.reason, check.actor, check.id)
+    const nextState = cloneRpgState(rpgState)
+    nextState.pendingCheck = null
+    const nextMsgs = messages.map((m) => {
+      if (m.id !== msgId) return m
+      const swIdx = resolveActiveSwipeIdx(m)
+      const swipes = Array.isArray(m.swipes) && m.swipes.length > 0
+        ? m.swipes.map((sw, sIdx) => (sIdx === swIdx ? { ...sw, rpgCheck: rolled, rpgSnapshot: nextState } : sw))
+        : m.swipes
+      return { ...m, rpgCheck: rolled, rpgSnapshot: nextState, swipes }
+    })
+    await persist({ ...session, rpgState: nextState }, nextMsgs)
+    await sendCustomTurn(formatRollSystemTurn(rolled))
+  }
+
+  const handleManualRoll = async (stat: string, dc: number, mod: number, reason: string) => {
+    if (!session || streaming) return
+    playRpgDiceSfx(session.rpg?.enableSfx)
+    const rolled = rollD20Check(stat, dc, mod, reason, activePersona?.name || session.personaName)
+    setShowQuickTray(null)
+    await sendCustomTurn(formatRollSystemTurn(rolled))
+  }
+
+  const handleSyncRpgTurn = async (msgId: string) => {
+    if (!session || syncingRpgMsgId || streaming) return
+    setSyncingRpgMsgId(msgId)
+    try {
+      const res = (await desk.call('orbit:rpg:syncTurn', session.id, msgId)) as {
+        ok: boolean
+        session?: OrbitChatSession
+        message?: OrbitChatMessage
+        deltas?: string[]
+        error?: string
+      }
+      if (!res?.ok) {
+        say(res?.error || 'Could not extract RPG state for this turn')
+        return
+      }
+      if (res.message) {
+        setMessages((prev) => prev.map((m) => (m.id === res.message!.id ? res.message! : m)))
+      }
+      if (res.session) setSession(res.session)
+      say(res.deltas?.length ? `RPG synced · ${res.deltas.join(' · ')}` : 'RPG state synced')
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'RPG sync failed')
+    } finally {
+      setSyncingRpgMsgId(null)
+    }
+  }
+
+  const handleExportRpgCampaign = () => {
+    if (!session) return
+    const payload = JSON.stringify({ format: 'sunless-rpg-v1', session, messages, card }, null, 2)
+    const blob = new Blob([payload], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `sunless_rpg_${session.botName.replace(/[^a-z0-9-_]+/gi, '_')}_${Date.now()}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    say('RPG campaign exported')
   }
 
   useEffect(() => {
@@ -725,9 +1216,11 @@ export function OrbitChatView({
         ok: boolean
         summary?: string
         lastMsgId?: string
+        lastMsgHash?: string
+        remainingCount?: number
         upToDate?: boolean
         error?: string
-        timing?: { totalMs: number; ttftMs: number; msgCount: number; incremental: boolean }
+        timing?: { totalMs: number; ttftMs: number; msgCount: number; remainingCount?: number; incremental: boolean }
       }
       if (!res?.ok || !res.summary) {
         setSummaryDraft(null)
@@ -746,6 +1239,7 @@ export function OrbitChatView({
       const patch: Partial<OrbitChatSettings> = {
         memorySummary: res.summary,
         ...(res.lastMsgId ? { lastSummarizedMsgId: res.lastMsgId } : {}),
+        ...(res.lastMsgHash !== undefined ? { lastSummarizedHash: res.lastMsgHash } : {}),
       }
       setSession((prev) =>
         prev
@@ -754,7 +1248,8 @@ export function OrbitChatView({
       )
       setSummarizing(false)
       void updateSettings(patch)
-      say('Chat memory updated.')
+      const left = res.remainingCount ?? res.timing?.remainingCount ?? 0
+      say(left > 0 ? `Chat memory updated (${left} messages left — run again to continue).` : 'Chat memory updated.')
     } catch (err) {
       setSummaryDraft(null)
       say(err instanceof Error ? err.message : 'Auto summary failed.')
@@ -881,29 +1376,117 @@ export function OrbitChatView({
   })
   const greetingCount = card?.greetings?.length ?? 0
 
+  const drawerTabs = isRpg
+    ? (['rpg', 'settings', 'memory', 'customize'] as const)
+    : (['settings', 'memory', 'customize'] as const)
+  const effectiveDrawerTab = isRpg ? drawerTab : (drawerTab === 'rpg' ? 'settings' : drawerTab)
+
   const studioPanelContent = (
     <>
       <div className="orbit-drawer-tabs" role="tablist" aria-label="RP Studio sections">
-        {(['settings', 'memory', 'customize'] as const).map((t) => (
+        {drawerTabs.map((t) => (
           <button
             key={t}
             type="button"
             role="tab"
-            aria-selected={drawerTab === t}
-            className={`orbit-drawer-tab${drawerTab === t ? ' on' : ''}`}
+            aria-selected={effectiveDrawerTab === t}
+            className={`orbit-drawer-tab${effectiveDrawerTab === t ? ' on' : ''}`}
             onClick={() => {
               setDrawerTab(t)
               setShowPresetMenu(false)
             }}
           >
-            {t === 'settings' ? 'Settings' : t === 'memory' ? 'Memory' : 'Customize'}
+            {t === 'rpg' ? 'RPG' : t === 'settings' ? 'Settings' : t === 'memory' ? 'Memory' : 'Customize'}
           </button>
         ))}
       </div>
 
-      {drawerTab === 'settings' && (
+      {effectiveDrawerTab === 'rpg' && isRpg && rpgConfig && rpgState && (
+        <OrbitRpgDrawer
+          config={rpgConfig}
+          state={rpgState}
+          initialTab={rpgSubTabHint}
+          models={models.map((m) => ({ id: m.id, label: m.name || m.id }))}
+          onUpdateConfig={(patch) => void handleUpdateRpgConfig(patch)}
+          onUpdateState={(next) => void handleUpdateRpgState(next)}
+          onUseAbility={(name, cost) => {
+            setShowSettings(false)
+            void sendCustomTurn(`*I invoke ${name} (${cost}).*`)
+          }}
+          onUseItem={(name) => {
+            setShowSettings(false)
+            void sendCustomTurn(`*I use ${name} from my inventory.*`)
+          }}
+          onSendActionCue={(cue) => {
+            setShowSettings(false)
+            void sendCustomTurn(cue)
+          }}
+          onManualRoll={(stat, dc, mod, reason) => {
+            setShowSettings(false)
+            void handleManualRoll(stat, dc, mod, reason)
+          }}
+          onExportCampaign={handleExportRpgCampaign}
+          onOpenSprites={(actor) => setVnSpritesActor(actor)}
+          onOpenScenes={() => setShowVnScenes(true)}
+          onOpenGallery={() => setShowVnGallery(true)}
+          onOpenPromptInspector={() => setShowPromptInspector(true)}
+        />
+      )}
+
+      {effectiveDrawerTab === 'settings' && (
         <>
           <div className="orbit-drawer-section">
+            <div className="orbit-surface-head" style={{ marginBottom: 8 }}>
+              <h3>Prompt</h3>
+              <div className="row" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className="ghostbtn mono"
+                  title="Save prompt preset, custom prompt, prefill, forbidden words, and web search for all new chats"
+                  onClick={() => {
+                    try {
+                      const clean = sanitizeOrbitPromptDefaultsPatch({
+                        globalPromptPreset: settings.globalPromptPreset,
+                        customSystemPrompt: settings.customSystemPrompt,
+                        prefill: settings.prefill,
+                        forbiddenWords: forbiddenInput.split(',').map((s) => s.trim()).filter(Boolean),
+                        webSearch: settings.webSearch,
+                      })
+                      localStorage.setItem(ORBIT_RP_DEFAULTS_KEY, JSON.stringify(clean))
+                      say('Saved prompt defaults for new chats')
+                    } catch {
+                      say('Could not save prompt defaults')
+                    }
+                  }}
+                >
+                  Set default
+                </button>
+                <button
+                  type="button"
+                  className="ghostbtn mono"
+                  title="Save as default and apply prompt, prefill, forbidden words, and web search to all existing chats"
+                  onClick={async () => {
+                    try {
+                      const clean = sanitizeOrbitPromptDefaultsPatch({
+                        globalPromptPreset: settings.globalPromptPreset,
+                        customSystemPrompt: settings.customSystemPrompt,
+                        prefill: settings.prefill,
+                        forbiddenWords: forbiddenInput.split(',').map((s) => s.trim()).filter(Boolean),
+                        webSearch: settings.webSearch,
+                      })
+                      localStorage.setItem(ORBIT_RP_DEFAULTS_KEY, JSON.stringify(clean))
+                      const res = (await desk.call('orbit:sessions:applyDefaults', clean)) as { ok: boolean; updated?: number }
+                      onSessionUpdated()
+                      say(`Applied prompt settings to ${res?.updated ?? 0} chats`)
+                    } catch {
+                      say('Could not apply prompt defaults to all chats')
+                    }
+                  }}
+                >
+                  Apply to all
+                </button>
+              </div>
+            </div>
             <div className="orbit-field">
               <span>Global Prompt Preset</span>
               <div style={{ position: 'relative' }} ref={presetWrapRef}>
@@ -982,6 +1565,26 @@ export function OrbitChatView({
                 placeholder="e.g. smirk, ozone, shiver"
               />
             </label>
+
+            <div className="orbit-field" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ minWidth: 0 }}>
+                <span style={{ display: 'block' }}>Web Search</span>
+                <small style={{ fontFamily: 'var(--mono)', fontSize: 10, color: 'rgba(244,244,245,0.48)' }}>
+                  {isKimiModelId(activeRawModel)
+                    ? 'Active for Kimi (appends -search)'
+                    : 'Kimi models only — inactive on this provider'}
+                </small>
+              </div>
+              <button
+                type="button"
+                className={`ghostbtn mono${settings.webSearch ? ' is-on' : ''}`}
+                disabled={!isKimiModelId(activeRawModel) && !settings.webSearch}
+                onClick={() => void updateSettings({ webSearch: !settings.webSearch })}
+                style={settings.webSearch ? { borderColor: 'rgba(244,244,245,0.44)', color: '#f4f4f5' } : undefined}
+              >
+                {settings.webSearch ? 'ON' : 'OFF'}
+              </button>
+            </div>
           </div>
 
           <div className="orbit-drawer-section orbit-gen-section">
@@ -1002,8 +1605,16 @@ export function OrbitChatView({
                   onClick={() => {
                     try {
                       const clean = sanitizeOrbitGenerationPatch(settings)
+                      const cleanPrompt = sanitizeOrbitPromptDefaultsPatch({
+                        globalPromptPreset: settings.globalPromptPreset,
+                        customSystemPrompt: settings.customSystemPrompt,
+                        prefill: settings.prefill,
+                        forbiddenWords: forbiddenInput.split(',').map((s) => s.trim()).filter(Boolean),
+                        webSearch: settings.webSearch,
+                      })
                       localStorage.setItem(ORBIT_SAMPLING_DEFAULTS_KEY, JSON.stringify(clean))
-                      say('Saved as default for new chats')
+                      localStorage.setItem(ORBIT_RP_DEFAULTS_KEY, JSON.stringify(cleanPrompt))
+                      say('Saved sampling & prompt defaults for new chats')
                     } catch {
                       say('Could not save defaults')
                     }
@@ -1176,7 +1787,7 @@ export function OrbitChatView({
         </>
       )}
 
-      {drawerTab === 'memory' && (
+      {effectiveDrawerTab === 'memory' && (
         <>
           <div className="orbit-drawer-section">
             <div className="orbit-surface-head">
@@ -1197,7 +1808,7 @@ export function OrbitChatView({
                     disabled={summarizing}
                     onClick={() => {
                       setSummaryTiming(null)
-                      void updateSettings({ memorySummary: '', lastSummarizedMsgId: '' })
+                      void updateSettings({ memorySummary: '', lastSummarizedMsgId: '', lastSummarizedHash: '' })
                     }}
                   >
                     Clear
@@ -1220,7 +1831,7 @@ export function OrbitChatView({
               <div className="orbit-summary-timing">
                 {summaryTiming.upToDate
                   ? 'Up to date · no new messages'
-                  : `${(summaryTiming.totalMs / 1000).toFixed(2)}s · TTFT ${(summaryTiming.ttftMs / 1000).toFixed(2)}s · ${summaryTiming.incremental ? `${summaryTiming.msgCount} new` : `${summaryTiming.msgCount} msgs`}`}
+                  : `${(summaryTiming.totalMs / 1000).toFixed(2)}s · TTFT ${(summaryTiming.ttftMs / 1000).toFixed(2)}s · ${summaryTiming.incremental ? `${summaryTiming.msgCount} new` : `${summaryTiming.msgCount} msgs`}${summaryTiming.remainingCount ? ` · ${summaryTiming.remainingCount} left` : ''}`}
               </div>
             )}
             <div className="orbit-summary-model-row">
@@ -1252,7 +1863,293 @@ export function OrbitChatView({
         </>
       )}
 
-      {drawerTab === 'customize' && (
+      {effectiveDrawerTab === 'customize' && (
+        <>
+          {isRpg && rpgConfig && (() => {
+            const introImgs: Array<{ url: string; label: string; isCurrentIntro: boolean }> = []
+            const seen = new Set<string>()
+            const pushImg = (url: string, label: string, isCurrentIntro: boolean) => {
+              if (!url || seen.has(url)) return
+              seen.add(url)
+              introImgs.push({ url, label, isCurrentIntro })
+            }
+            const firstMsg = messages[0]
+            if (firstMsg?.role === 'assistant') {
+              extractOrbitEmbeddedImages(firstMsg.content).forEach((im, idx) => {
+                pushImg(im.url, idx === 0 ? 'Active Intro' : `Active Intro #${idx + 1}`, true)
+              })
+            }
+            ;(card?.greetings || []).forEach((g, gIdx) => {
+              extractOrbitEmbeddedImages(g.text).forEach((im) => {
+                pushImg(im.url, `Intro ${gIdx + 1}`, gIdx === session.greetingIdx)
+              })
+            })
+            if (card?.firstMessage) {
+              extractOrbitEmbeddedImages(card.firstMessage).forEach((im) => {
+                pushImg(im.url, 'Intro 1', session.greetingIdx === 0)
+              })
+            }
+            const curChoice = (rpgConfig.vnCharacterImage || '').trim()
+            const autoCutoutOn = rpgConfig.autoCutout !== false
+            const bypassMap = rpgConfig.vnCutoutBypass || {}
+            const defaultAvatarUrl = exclusiveCoverUrl || session.botAvatar || card?.avatar || ''
+            const activeStageUrl =
+              curChoice === 'avatar'
+                ? defaultAvatarUrl
+                : curChoice
+                  ? curChoice
+                  : introImgs.find((x) => x.isCurrentIntro)?.url || defaultAvatarUrl
+            const activePersonaStageUrl = (rpgConfig.vnPersonaImage || '').trim() || activePersona?.avatar || session.personaAvatar || ''
+            const setBypassForUrl = (url: string, bypass: boolean) => {
+              if (!url) return
+              const next = { ...bypassMap }
+              if (bypass) next[url] = true
+              else delete next[url]
+              void handleUpdateRpgConfig({ vnCutoutBypass: next })
+            }
+            const botIsRaw = Boolean(activeStageUrl && (!autoCutoutOn || bypassMap[activeStageUrl]))
+            const personaIsRaw = Boolean(activePersonaStageUrl && (!autoCutoutOn || bypassMap[activePersonaStageUrl]))
+            const botPreviewUrl = !botIsRaw && activeStageUrl ? (cutoutPreviews[activeStageUrl] || activeStageUrl) : activeStageUrl
+            const personaPreviewUrl = !personaIsRaw && activePersonaStageUrl ? (cutoutPreviews[activePersonaStageUrl] || activePersonaStageUrl) : activePersonaStageUrl
+            const botIsCutting = Boolean(activeStageUrl && !botIsRaw && cutoutBusyUrls[activeStageUrl])
+            const personaIsCutting = Boolean(activePersonaStageUrl && !personaIsRaw && cutoutBusyUrls[activePersonaStageUrl])
+            const botHasOverride = Boolean(curChoice)
+            const personaHasOverride = Boolean((rpgConfig.vnPersonaImage || '').trim())
+            const galleryItems: Array<{ url: string; title: string }> = []
+            const seenGallery = new Set<string>()
+            if (defaultAvatarUrl) {
+              seenGallery.add(defaultAvatarUrl)
+              galleryItems.push({ url: defaultAvatarUrl, title: 'Default avatar' })
+            }
+            for (const im of introImgs) {
+              if (!im.url || seenGallery.has(im.url)) continue
+              seenGallery.add(im.url)
+              galleryItems.push({ url: im.url, title: im.label })
+            }
+            const handleDownloadModel = async () => {
+              if (cutoutDlBusy) return
+              setCutoutDlBusy(true)
+              setCutoutDlPct(0)
+              const res = await downloadCutoutModel((pct) => setCutoutDlPct(pct))
+              setCutoutDlBusy(false)
+              if (res.ok) {
+                setCutoutModel(await getCutoutModelStatus())
+                say('Cutout model ready')
+              } else {
+                say(res.error || 'Model download failed')
+              }
+            }
+            const uploadCustomSpriteFile = async (file: File | undefined, slot: 'bot' | 'persona') => {
+              if (!file || !file.type.startsWith('image/')) {
+                say('Pick a PNG, WebP, JPG, or GIF image.')
+                return
+              }
+              try {
+                const dataUrl = await new Promise<string>((resolve, reject) => {
+                  const reader = new FileReader()
+                  reader.onload = () => resolve(String(reader.result || ''))
+                  reader.onerror = () => reject(new Error('Could not read file'))
+                  reader.readAsDataURL(file)
+                })
+                const saved = (await desk.call('orbit:vn:saveAsset', {
+                  dataUrl,
+                  filename: `${slot}_${file.name}`,
+                })) as { ok?: boolean; url?: string; error?: string } | null
+                if (!saved?.ok || !saved.url) {
+                  say(saved?.error || 'Could not save sprite')
+                  return
+                }
+                if (slot === 'bot') {
+                  void handleUpdateRpgConfig({ vnCharacterImage: saved.url })
+                  say('Custom bot sprite saved')
+                } else {
+                  void handleUpdateRpgConfig({ vnPersonaImage: saved.url })
+                  say('Custom persona sprite saved')
+                }
+              } catch (err) {
+                say(err instanceof Error ? err.message : 'Could not save sprite')
+              }
+            }
+            const primaryNpcActor = rpgState
+              ? Object.values(rpgState.actors).find((a) => !a.isUser) ?? Object.values(rpgState.actors)[0]
+              : undefined
+            return (
+              <div className="orbit-drawer-section orbit-bg-card">
+                <div className="orbit-surface-head">
+                  <h3>Stage</h3>
+                  {primaryNpcActor && (
+                    <button
+                      type="button"
+                      className="ghostbtn mono"
+                      onClick={() => setVnSpritesActor(primaryNpcActor)}
+                      title="Manage expression sprites"
+                    >
+                      Expressions
+                    </button>
+                  )}
+                </div>
+
+                {cutoutModel && !cutoutModel.ready && (
+                  <button
+                    type="button"
+                    className="orbit-vn-model-bar"
+                    disabled={cutoutDlBusy}
+                    onClick={() => void handleDownloadModel()}
+                  >
+                    <span>{cutoutDlBusy ? `Downloading cutout model… ${cutoutDlPct}%` : 'Download background remover (176 MB)'}</span>
+                  </button>
+                )}
+
+                {/* Two live stage slots: Left (Bot) | Right (You) */}
+                <div className="orbit-vn-slots-grid">
+                  {([
+                    {
+                      slot: 'bot' as const,
+                      label: 'Bot',
+                      rawUrl: activeStageUrl,
+                      previewUrl: botPreviewUrl,
+                      isRaw: botIsRaw,
+                      isCutting: botIsCutting,
+                      hasOverride: botHasOverride,
+                      inputRef: botSpriteInputRef,
+                      reset: () => void handleUpdateRpgConfig({ vnCharacterImage: '' }),
+                    },
+                    {
+                      slot: 'persona' as const,
+                      label: 'You',
+                      rawUrl: activePersonaStageUrl,
+                      previewUrl: personaPreviewUrl,
+                      isRaw: personaIsRaw,
+                      isCutting: personaIsCutting,
+                      hasOverride: personaHasOverride,
+                      inputRef: personaSpriteInputRef,
+                      reset: () => void handleUpdateRpgConfig({ vnPersonaImage: '' }),
+                    },
+                  ]).map((st) => (
+                    <div key={st.slot} className="orbit-vn-live-slot-card">
+                      <div
+                        role="button"
+                        tabIndex={0}
+                        className={`orbit-vn-live-slot${spriteDragSlot === st.slot ? ' is-drag' : ''}${!st.isRaw && st.previewUrl !== st.rawUrl ? ' is-cutout' : ''}`}
+                        onClick={() => st.inputRef.current?.click()}
+                        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') st.inputRef.current?.click() }}
+                        onDragOver={(e) => { e.preventDefault(); setSpriteDragSlot(st.slot) }}
+                        onDragLeave={() => setSpriteDragSlot(null)}
+                        onDrop={(e) => {
+                          e.preventDefault()
+                          setSpriteDragSlot(null)
+                          void uploadCustomSpriteFile(e.dataTransfer.files?.[0], st.slot)
+                        }}
+                        title={`Click or drop image to replace ${st.label}`}
+                      >
+                        {st.previewUrl ? (
+                          <img src={st.previewUrl} alt={st.label} />
+                        ) : (
+                          <span className="orbit-vn-live-slot-empty">+ Drop art</span>
+                        )}
+                        {st.isCutting && (
+                          <span className="orbit-vn-live-slot-busy">Cutting…</span>
+                        )}
+                        {st.hasOverride && (
+                          <button
+                            type="button"
+                            className="orbit-vn-live-slot-reset"
+                            title={`Reset ${st.label} to default`}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              st.reset()
+                            }}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                      <div className="orbit-vn-live-slot-foot">
+                        <span className="orbit-vn-live-slot-name">{st.label}</span>
+                        {st.rawUrl && (
+                          <button
+                            type="button"
+                            className={`orbit-vn-live-slot-cut${!st.isRaw ? ' is-on' : ''}`}
+                            onClick={() => {
+                              if (!autoCutoutOn) {
+                                void handleUpdateRpgConfig({ autoCutout: true })
+                                setBypassForUrl(st.rawUrl, false)
+                              } else {
+                                setBypassForUrl(st.rawUrl, !st.isRaw)
+                              }
+                            }}
+                            title={st.isRaw ? 'Remove background' : 'Show original image'}
+                          >
+                            {st.isRaw ? 'Raw' : 'Cut'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  <input
+                    ref={botSpriteInputRef}
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      void uploadCustomSpriteFile(e.target.files?.[0], 'bot')
+                      e.target.value = ''
+                    }}
+                  />
+                  <input
+                    ref={personaSpriteInputRef}
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      void uploadCustomSpriteFile(e.target.files?.[0], 'persona')
+                      e.target.value = ''
+                    }}
+                  />
+                </div>
+
+                {/* Clean visual thumbnail picker (no button clutter) */}
+                {galleryItems.length > 1 && (
+                  <div className="orbit-vn-gallery-strip">
+                    {galleryItems.map((im) => {
+                      const isSelected = activeStageUrl === im.url
+                      return (
+                        <div key={im.url} className={`orbit-vn-gallery-tile${isSelected ? ' is-on' : ''}`}>
+                          <button
+                            type="button"
+                            className="orbit-vn-gallery-tile-hit"
+                            onClick={() => {
+                              if (im.url === defaultAvatarUrl) {
+                                void handleUpdateRpgConfig({ vnCharacterImage: 'avatar' })
+                              } else {
+                                void handleUpdateRpgConfig({ vnCharacterImage: im.url })
+                              }
+                            }}
+                            title={im.title}
+                          >
+                            <img src={im.url} alt={im.title} loading="lazy" />
+                          </button>
+                          <button
+                            type="button"
+                            className="orbit-vn-gallery-bg-chip"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void updateSettings({ customBg: im.url, bgOpacity: 100, bgBlur: 0 })
+                              say('Background updated')
+                            }}
+                            title="Use as background"
+                          >
+                            BG
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )
+          })()}
+
         <div className="orbit-drawer-section orbit-bg-card">
           <div className="orbit-surface-head">
             <h3>Background image</h3>
@@ -1348,14 +2245,70 @@ export function OrbitChatView({
             </div>
           </div>
         </div>
+        </>
       )}
     </>
   )
 
+  const showVnStage = Boolean(isRpg && !compact && rpgState && (rpgConfig?.presentation ?? 'stage') === 'stage')
+
   return (
-    <div className={`orbit-chat-studio${compact ? ' compact' : ''}${showSettings && !compact ? ' with-panel' : ''}`}>
+    <div className={`orbit-chat-studio${compact ? ' compact' : ''}${showSettings && !compact ? ' with-panel' : ''}${showVnStage ? ' is-vn-mode' : ''}`}>
       <div className="orbit-chat-main">
-      {!compact && !safeCustomBgUrl(settings.customBg) && <KoiPond className="orbit-chat-koi" />}
+      {showVnStage && rpgState ? (
+        <OrbitVnStage
+          session={session}
+          card={card}
+          exclusiveCoverUrl={exclusiveCoverUrl}
+          personaAvatar={activePersona?.avatar || session.personaAvatar || ''}
+          personaName={activePersona?.name || session.personaName || 'You'}
+          messages={messages}
+          liveMsg={liveMsg}
+          streaming={streaming}
+          rpgState={rpgState}
+          input={input}
+          setInput={setInput}
+          activeIntent={activeIntent}
+          setActiveIntent={setActiveIntent}
+          onSend={(txt) => void handleSend(txt)}
+          onStop={handleStop}
+          onBack={onBack}
+          onSwitchToLog={() => void handleUpdateRpgConfig({ presentation: 'log' })}
+          onOpenInspector={(tab) => {
+            setDrawerTab('rpg')
+            if (tab) setRpgSubTabHint(tab as RpgSubTab)
+            setShowSettings((v) => (tab ? true : !v))
+          }}
+          onOpenPhone={() => {
+            setPhoneToast(null)
+            setShowPhone((v) => !v)
+          }}
+          onOpenQuickPopover={(kind) => {
+            setDrawerTab('rpg')
+            setRpgSubTabHint(kind === 'dice' ? 'sheet' : 'gear')
+            setShowSettings(true)
+          }}
+          onSwipe={(msg, delta) => void handleSwitchSwipe(msg.id, delta)}
+          onRetry={() => void handleRegenerate()}
+          onCopy={(txt) => {
+            void navigator.clipboard.writeText(txt).catch(() => {})
+            say('Copied')
+          }}
+          onBranch={(msg) => openBranchModal(msg)}
+          onSyncTurn={(msgId) => void handleSyncRpgTurn(msgId)}
+          onCutoutStateChange={(map, busy) => {
+            setCutoutPreviews(map)
+            setCutoutBusyUrls(busy)
+          }}
+          syncingTurnId={syncingRpgMsgId}
+          onRollCheck={(msgId, check) => void handleRollPendingCheck(msgId, check)}
+          renderMessageProse={(txt) => <OrbitRpProse text={txt} stripImages={true} />}
+        />
+      ) : (
+      <>
+      {!compact && !safeCustomBgUrl(settings.customBg) && (
+        <KoiPond className="orbit-chat-koi" weatherOverride={pondWeatherOverride} />
+      )}
       {!compact && safeCustomBgUrl(settings.customBg) && (
         <div
           className="orbit-chat-bg"
@@ -1381,26 +2334,212 @@ export function OrbitChatView({
             {session.botName}
           </span>
         ) : (
-          <button
-            type="button"
-            className="orbit-chat-ident"
-            onClick={() => onOpenBotId(session.botId)}
-            title="View Character Card & Definition"
-          >
-            <b>{session.botName}</b>
-          </button>
+          <div className="orbit-chat-title-stack">
+            <button
+              type="button"
+              className="orbit-chat-ident"
+              onClick={() => onOpenBotId(session.botId)}
+              title="View Character Card & Definition"
+            >
+              <b>{session.botName}</b>
+            </button>
+            {isRpg && rpgState && (
+              <button
+                type="button"
+                className="orbit-rpg-whisper-bar"
+                onClick={() => {
+                  setDrawerTab('rpg')
+                  setShowSettings(true)
+                }}
+                title="Open RPG Panel"
+              >
+                {rpgConfig?.modules.episodes && (
+                  <>
+                    <span>EP. {String(rpgState.currentEpisode).padStart(2, '0')}</span>
+                    <i>·</i>
+                  </>
+                )}
+                <span>{rpgState.scene.location}</span>
+                <i>·</i>
+                <span>{rpgState.scene.clock}</span>
+                {rpgState.scene.weather && rpgState.scene.weather !== 'clear' && (
+                  <>
+                    <i>·</i>
+                    <span>{rpgState.scene.weather}</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         )}
 
         <div className="orbit-chat-controls">
-          <button
-            type="button"
-            className={`iconbtn${showSettings ? ' on' : ''}`}
-            onClick={() => setShowSettings((v) => !v)}
-            title="RP Studio Settings"
-            aria-label="RP Studio Settings"
-          >
-            <IconSettings />
-          </button>
+          {!compact && (timelineFamily.timelines.length > 1 || Boolean(session.parentSessionId)) && (
+            <button
+              type="button"
+              className="orbit-chat-timeline-pill"
+              onClick={() => setShowTimelinesModal(true)}
+              title="Switch or rename alternate RP timeline"
+            >
+              {timelineFamily.timelines.length > 1
+                ? `${timelineFamily.timelines.length} timelines`
+                : (session.branchName || 'Branch')}
+            </button>
+          )}
+          {isRpg && !compact && (
+            <div className="orbit-vn-mode-seg" role="tablist" aria-label="Presentation mode">
+              <button
+                type="button"
+                className="orbit-vn-seg-btn"
+                onClick={() => void handleUpdateRpgConfig({ presentation: 'stage' })}
+              >
+                Stage
+              </button>
+              <button type="button" className="orbit-vn-seg-btn is-on">
+                Log
+              </button>
+            </div>
+          )}
+          {isRpg && rpgConfig?.modules.scene_psyche && (
+            <button
+              type="button"
+              className={`iconbtn${rpgConfig.showInnerThoughts ? ' on' : ''}`}
+              onClick={() => void handleUpdateRpgConfig({ showInnerThoughts: !rpgConfig.showInnerThoughts })}
+              title={rpgConfig.showInnerThoughts ? 'Hide Inner Thoughts' : 'Show Inner Thoughts'}
+              aria-label="Toggle Inner Thoughts"
+            >
+              <IconRpgEye open={rpgConfig.showInnerThoughts} />
+            </button>
+          )}
+          {isRpg && (
+            <button
+              type="button"
+              className={`iconbtn${showSettings && effectiveDrawerTab === 'rpg' ? ' on' : ''}`}
+              onClick={() => {
+                if (showSettings && effectiveDrawerTab === 'rpg') {
+                  setShowSettings(false)
+                } else {
+                  setDrawerTab('rpg')
+                  setShowSettings(true)
+                }
+              }}
+              title="Orbit RPG Sheet"
+              aria-label="Orbit RPG Sheet"
+            >
+              <IconRpgCompass />
+            </button>
+          )}
+          {compact ? (
+            <button
+              type="button"
+              className={`iconbtn${showSettings && effectiveDrawerTab !== 'rpg' ? ' on' : ''}`}
+              onClick={() => {
+                if (showSettings && effectiveDrawerTab !== 'rpg') {
+                  setShowSettings(false)
+                } else {
+                  setDrawerTab('settings')
+                  setShowSettings(true)
+                }
+              }}
+              title="RP Studio Settings"
+              aria-label="RP Studio Settings"
+            >
+              <IconSettings />
+            </button>
+          ) : (
+            <Menu
+              bare
+              className="right"
+              label="Chat menu"
+              button={
+                <span className={`iconbtn${showSettings && effectiveDrawerTab !== 'rpg' ? ' on' : ''}`} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                    <line x1="4" y1="7" x2="20" y2="7" />
+                    <line x1="4" y1="12" x2="20" y2="12" />
+                    <line x1="4" y1="17" x2="20" y2="17" />
+                  </svg>
+                </span>
+              }
+            >
+              {(close) => (
+                <>
+                  <button
+                    type="button"
+                    className="item"
+                    onClick={() => {
+                      close()
+                      setDrawerTab('settings')
+                      setShowSettings(true)
+                    }}
+                  >
+                    <IconSettings />
+                    <span className="grow"><b>Settings</b></span>
+                  </button>
+                  <button
+                    type="button"
+                    className="item"
+                    onClick={() => {
+                      close()
+                      setDrawerTab('memory')
+                      setShowSettings(true)
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z" />
+                      <polyline points="17 21 17 13 7 13 7 21" />
+                      <polyline points="7 3 7 8 15 8" />
+                    </svg>
+                    <span className="grow"><b>Chat Memory</b></span>
+                  </button>
+                  <button
+                    type="button"
+                    className="item"
+                    onClick={() => {
+                      close()
+                      setDrawerTab('customize')
+                      setShowSettings(true)
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="13.5" cy="6.5" r=".5" fill="currentColor" />
+                      <circle cx="17.5" cy="10.5" r=".5" fill="currentColor" />
+                      <circle cx="8.5" cy="7.5" r=".5" fill="currentColor" />
+                      <circle cx="6.5" cy="12.5" r=".5" fill="currentColor" />
+                      <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z" />
+                    </svg>
+                    <span className="grow"><b>Customize</b></span>
+                  </button>
+                  <div className="sep" />
+                  {onNewChat && (
+                    <button
+                      type="button"
+                      className="item"
+                      onClick={() => {
+                        close()
+                        onNewChat(session.botId, session)
+                      }}
+                    >
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+                      </svg>
+                      <span className="grow"><b>New Chat</b></span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="item"
+                    onClick={() => {
+                      close()
+                      onBack()
+                    }}
+                  >
+                    <IconBack />
+                    <span className="grow"><b>All Chats</b></span>
+                  </button>
+                </>
+              )}
+            </Menu>
+          )}
         </div>
       </header>
 
@@ -1413,8 +2552,18 @@ export function OrbitChatView({
             const isInlineStreaming = streaming && retryingId === m.id && liveMsg !== null
             const swipes = isBot ? ensureMessageSwipes(m) : []
             const activeSwipeIdx = isBot ? resolveActiveSwipeIdx(m) : 0
+            const epStarted = isRpg && m.rpgEpisodeStart && rpgState
+              ? rpgState.episodes.find((e) => e.number === m.rpgEpisodeStart)
+              : null
             return (
-              <div key={m.id} className={`orbit-msg-row ${isBot ? 'bot' : 'user'}`}>
+              <Fragment key={m.id}>
+                {epStarted && (
+                  <RpgEpisodeDivider number={epStarted.number} title={epStarted.title} />
+                )}
+                <div
+                  data-msg-id={m.id}
+                  className={`orbit-msg-row ${isBot ? 'bot' : 'user'}`}
+                >
                 <div className="orbit-msg-ava">
                   {m.avatar && !brokenAvatars[m.avatar] ? (
                     <img
@@ -1430,6 +2579,9 @@ export function OrbitChatView({
                 <div className="orbit-msg-col">
                   <div className="orbit-msg-head">
                     <b>{m.author}</b>
+                    {bookmarkByMsgId.get(m.id) && (
+                      <span className="orbit-msg-bookmark-tag">{bookmarkByMsgId.get(m.id)!.label}</span>
+                    )}
                     {isInlineStreaming && <code>· Generating…</code>}
                   </div>
 
@@ -1491,6 +2643,18 @@ export function OrbitChatView({
                         />
                       )}
 
+                      {isRpg && isBot && rpgConfig?.showInnerThoughts && m.innerThoughts && m.innerThoughts.length > 0 && (
+                        <RpgThoughtsBlock thoughts={m.innerThoughts} />
+                      )}
+
+                      {isRpg && isBot && m.rpgCheck && (
+                        <RpgCheckCard
+                          check={m.rpgCheck}
+                          busy={streaming}
+                          onRoll={m.rpgCheck.rolled ? undefined : () => void handleRollPendingCheck(m.id, m.rpgCheck!)}
+                        />
+                      )}
+
                       <div className="orbit-msg-actions">
                         <button
                           type="button"
@@ -1523,6 +2687,35 @@ export function OrbitChatView({
                         >
                           Edit
                         </button>
+                        {!compact && isRpg && (
+                          <button
+                            type="button"
+                            className="ghostbtn mono"
+                            disabled={streaming}
+                            onClick={() => openBranchModal(m)}
+                            title="Fork a local alternate timeline from this message"
+                          >
+                            Branch
+                          </button>
+                        )}
+                        {!compact && isRpg && (
+                          <button
+                            type="button"
+                            className="ghostbtn mono"
+                            disabled={streaming}
+                            onClick={() => {
+                              const existing = bookmarkByMsgId.get(m.id)
+                              setBookmarkDraft({
+                                msgId: m.id,
+                                turnNum: idx + 1,
+                                label: existing?.label || `Scene · Turn ${idx + 1}`,
+                              })
+                            }}
+                            title={bookmarkByMsgId.has(m.id) ? 'Edit scene bookmark' : 'Bookmark this scene'}
+                          >
+                            {bookmarkByMsgId.has(m.id) ? 'Saved' : 'Bookmark'}
+                          </button>
+                        )}
                         {idx > 0 && (
                           confirmDeleteMsgId === m.id ? (
                             <button
@@ -1553,6 +2746,30 @@ export function OrbitChatView({
                             <IconReload /> Retry
                           </button>
                         )}
+                        {isRpg && isBot && idx > 0 && m.rpgDelta && m.rpgDelta.length > 0 && (
+                          <button
+                            type="button"
+                            className="orbit-rpg-marginalia"
+                            onClick={() => {
+                              setDrawerTab('rpg')
+                              setShowSettings(true)
+                            }}
+                            title="State shifts on this turn"
+                          >
+                            {m.rpgDelta.join(' · ')}
+                          </button>
+                        )}
+                        {isRpg && isBot && isLast && idx > 0 && !streaming && (!m.rpgDelta || m.rpgDelta.length === 0) && (
+                          <button
+                            type="button"
+                            className="ghostbtn mono orbit-rpg-sync-btn"
+                            disabled={syncingRpgMsgId === m.id}
+                            onClick={() => void handleSyncRpgTurn(m.id)}
+                            title="Extract RPG state from this turn"
+                          >
+                            {syncingRpgMsgId === m.id ? 'Syncing…' : 'Sync RPG'}
+                          </button>
+                        )}
                         {idx > 0 && isBot && isLast && !streaming && swipes.length > 1 && (
                           <div className="row" style={{ marginLeft: 'auto', gap: 4, font: '11.5px var(--mono)', color: 'var(--dim)' }}>
                             <button type="button" className="iconbtn" style={{ width: 22, height: 22 }} disabled={activeSwipeIdx <= 0} onClick={() => void handleSwitchSwipe(m.id, -1)}><IconBack /></button>
@@ -1572,6 +2789,7 @@ export function OrbitChatView({
                   )}
                 </div>
               </div>
+              </Fragment>
             )
           })}
 
@@ -1618,6 +2836,86 @@ export function OrbitChatView({
 
       {/* Bottom Docked RP Composer */}
       <footer className="orbit-chat-dock">
+        {isRpg && rpgConfig?.showActionChips && rpgState && rpgState.choices.length > 0 && !input.trim() && !streaming && (
+          <div className="orbit-rpg-chips" aria-label="Suggested actions">
+            {rpgState.choices.map((ch, i) => (
+              <button
+                key={i}
+                type="button"
+                className="orbit-rpg-chip"
+                onClick={() => void sendCustomTurn(ch)}
+              >
+                {ch}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {isRpg && rpgState && showQuickTray === 'dice' && (
+          <div className="orbit-rpg-quick-pop">
+            <div className="orbit-rpg-head-row">
+              <span className="orbit-rpg-kicker">QUICK d20 ROLL</span>
+              <button type="button" className="orbit-rpg-x" onClick={() => setShowQuickTray(null)}>×</button>
+            </div>
+            <div className="orbit-rpg-quick-grid">
+              {Object.entries(Object.values(rpgState.actors).find((a) => a.isUser)?.stats ?? { Luck: 10 }).map(([k, v]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className="orbit-rpg-quick-btn"
+                  onClick={() => void handleManualRoll(k, 12, statModifier(v), `${k} check`)}
+                >
+                  <span>{k}</span>
+                  <small>{formatMod(statModifier(v))}</small>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {isRpg && rpgState && showQuickTray === 'gear' && (
+          <div className="orbit-rpg-quick-pop">
+            <div className="orbit-rpg-head-row">
+              <span className="orbit-rpg-kicker">QUICK USE · ITEMS &amp; ABILITIES</span>
+              <button type="button" className="orbit-rpg-x" onClick={() => setShowQuickTray(null)}>×</button>
+            </div>
+            {rpgState.abilities.length === 0 && rpgState.inventory.length === 0 ? (
+              <p className="orbit-rpg-caption">Add items or abilities in the RPG drawer to quick-use them here.</p>
+            ) : (
+              <div className="orbit-rpg-quick-grid">
+                {rpgState.abilities.slice(0, 6).map((ab) => (
+                  <button
+                    key={ab.id}
+                    type="button"
+                    className="orbit-rpg-quick-btn"
+                    onClick={() => {
+                      setShowQuickTray(null)
+                      void sendCustomTurn(`*I invoke ${ab.name} (${ab.cost}).*`)
+                    }}
+                  >
+                    <span>{ab.name}</span>
+                    <small>{ab.cost}</small>
+                  </button>
+                ))}
+                {rpgState.inventory.slice(0, 6).map((it) => (
+                  <button
+                    key={it.id}
+                    type="button"
+                    className="orbit-rpg-quick-btn"
+                    onClick={() => {
+                      setShowQuickTray(null)
+                      void sendCustomTurn(`*I use ${it.name}.*`)
+                    }}
+                  >
+                    <span>{it.name}</span>
+                    <small>{it.equipped ? 'EQ' : `×${it.qty}`}</small>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
         <div className="composer orbit-rp-composer">
           <textarea
             ref={textareaRef}
@@ -1732,6 +3030,47 @@ export function OrbitChatView({
               )}
             </Menu>
 
+            {isRpg && rpgConfig?.modules.dice_stats && (
+              <button
+                type="button"
+                className={`iconbtn orbit-rpg-cbar-btn${showQuickTray === 'dice' ? ' on' : ''}`}
+                onClick={() => setShowQuickTray((cur) => (cur === 'dice' ? null : 'dice'))}
+                title="Quick d20 Roll"
+                aria-label="Quick d20 Roll"
+              >
+                <IconRpgD20 />
+              </button>
+            )}
+
+            {isRpg && rpgConfig?.modules.gear_status && (
+              <button
+                type="button"
+                className={`iconbtn orbit-rpg-cbar-btn${showQuickTray === 'gear' ? ' on' : ''}`}
+                onClick={() => setShowQuickTray((cur) => (cur === 'gear' ? null : 'gear'))}
+                title="Quick-Use Items & Abilities"
+                aria-label="Quick-Use Items and Abilities"
+              >
+                <IconRpgBag />
+              </button>
+            )}
+
+            {isRpg && rpgConfig?.modules.phone_sim && (
+              <button
+                type="button"
+                className={`iconbtn orbit-rpg-cbar-btn${showPhone ? ' on' : ''}`}
+                onClick={() => {
+                  setShowQuickTray(null)
+                  setPhoneToast(null)
+                  setShowPhone((v) => !v)
+                }}
+                title="Open In-Story Phone"
+                aria-label="Open In-Story Phone"
+              >
+                <IconRpgPhone />
+                {(rpgState?.phone.unreadCount ?? 0) > 0 && <i className="orbit-rpg-unread-dot" aria-hidden="true" />}
+              </button>
+            )}
+
             <div className="spacer" />
 
             {adjustableThinking && thinkingState.family && activeThinkOpt && (
@@ -1766,6 +3105,8 @@ export function OrbitChatView({
           </div>
         </div>
       </footer>
+      </>
+      )}
       </div>
 
       {showSettings && (compact ? (
@@ -1799,12 +3140,278 @@ export function OrbitChatView({
         </aside>
       ))}
 
+      {phoneToast && !showPhone && (
+        <button
+          type="button"
+          className="orbit-rpg-phone-toast"
+          onClick={() => {
+            setPhoneToast(null)
+            setShowPhone(true)
+          }}
+        >
+          <span className="orbit-rpg-kicker">{phoneToast.from} · TEXT</span>
+          <span>{phoneToast.text}</span>
+        </button>
+      )}
+
+      {isRpg && rpgConfig?.modules.phone_sim && rpgState && showPhone && (
+        <OrbitRpgPhone
+          state={rpgState}
+          personaName={activePersona?.name || session.personaName || 'User'}
+          onClose={() => setShowPhone(false)}
+          onUpdateState={(next) => void handleUpdateRpgState(next)}
+          onSendStoryText={(contactName, text) => {
+            void sendCustomTurn(`*[Text to ${contactName}]:* "${text}"`)
+          }}
+          onPostStoryFeed={(text) => {
+            void sendCustomTurn(`*[Posted on Pulse timeline]:* "${text}"`)
+          }}
+        />
+      )}
+
       {showProxyModal && (
         <OrbitCustomProxyModal
           activeModelId={activeRawModel}
           onClose={() => setShowProxyModal(false)}
           onUsePreset={(gatewayModelId) => void updateSettings({ model: gatewayModelId })}
           say={say}
+        />
+      )}
+
+      {/* Compact Timelines Switcher for normal/Log chat mode */}
+      {!showVnStage && showTimelinesModal && (
+        <div className="orbit-vn-modal-backdrop" onClick={() => setShowTimelinesModal(false)}>
+          <div className="orbit-vn-branch-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="orbit-vn-modal-head">
+              <div>
+                <div className="orbit-vn-modal-kicker">TIMELINES · {timelineFamily.timelines.length}</div>
+                <h3 className="orbit-vn-modal-title">{session.botName}</h3>
+              </div>
+              <button type="button" className="orbit-vn-modal-close" onClick={() => setShowTimelinesModal(false)}>
+                <IconClose />
+              </button>
+            </div>
+            <div className="orbit-vn-timelines" style={{ borderBottom: 0 }}>
+              <div className="orbit-vn-timelines-head">
+                <span className="orbit-vn-timelines-kicker">Switch timeline</span>
+                {session.parentSessionId && !renamingBranch && (
+                  <button
+                    type="button"
+                    className="ghostbtn mono"
+                    onClick={() => {
+                      setBranchRenameInput(session.branchName || '')
+                      setRenamingBranch(true)
+                    }}
+                  >
+                    Rename
+                  </button>
+                )}
+              </div>
+              {renamingBranch ? (
+                <div className="orbit-vn-timeline-rename-row">
+                  <input
+                    type="text"
+                    value={branchRenameInput}
+                    maxLength={80}
+                    autoFocus
+                    placeholder="Timeline name..."
+                    onChange={(e) => setBranchRenameInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleSaveBranchRename()
+                      if (e.key === 'Escape') setRenamingBranch(false)
+                    }}
+                  />
+                  <button type="button" className="ghostbtn mono" onClick={() => void handleSaveBranchRename()}>
+                    Save
+                  </button>
+                  <button type="button" className="ghostbtn mono" onClick={() => setRenamingBranch(false)}>
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <div className="orbit-vn-timelines-list">
+                  {timelineFamily.timelines.map((tl) => {
+                    const active = tl.id === session.id
+                    const label = tl.id === timelineFamily.root?.id && !tl.branchName
+                      ? 'Original'
+                      : (tl.branchName || 'Branch')
+                    return (
+                      <button
+                        key={tl.id}
+                        type="button"
+                        className={`orbit-vn-timeline-item${active ? ' is-active' : ''}`}
+                        disabled={active || streaming}
+                        onClick={() => {
+                          if (active || !onOpenSession) return
+                          setShowTimelinesModal(false)
+                          onOpenSession(tl)
+                        }}
+                      >
+                        <span className="orbit-vn-timeline-dot" aria-hidden="true" />
+                        <span>{label}</span>
+                        <span className="orbit-vn-timeline-meta">{active ? messages.length : tl.messageCount}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {bookmarkDraft && (
+        <div className="orbit-vn-modal-backdrop" onClick={() => setBookmarkDraft(null)}>
+          <div className="orbit-vn-branch-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="orbit-vn-modal-head">
+              <div>
+                <div className="orbit-vn-modal-kicker">SCENE BOOKMARK · TURN {bookmarkDraft.turnNum}</div>
+                <h3 className="orbit-vn-modal-title">{bookmarkByMsgId.has(bookmarkDraft.msgId) ? 'Edit bookmark' : 'Pin scene'}</h3>
+              </div>
+              <button type="button" className="orbit-vn-modal-close" onClick={() => setBookmarkDraft(null)}>
+                <IconClose />
+              </button>
+            </div>
+            <div className="orbit-vn-branch-body">
+              <label className="orbit-field">
+                <span>Bookmark label</span>
+                <input
+                  type="text"
+                  className="orbit-input"
+                  value={bookmarkDraft.label}
+                  maxLength={64}
+                  autoFocus
+                  placeholder="e.g. Rooftop confession"
+                  onChange={(e) => setBookmarkDraft((prev) => (prev ? { ...prev, label: e.target.value } : prev))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleSaveBookmarkDraft()
+                    if (e.key === 'Escape') setBookmarkDraft(null)
+                  }}
+                />
+              </label>
+              <div className="orbit-vn-branch-actions">
+                {bookmarkByMsgId.has(bookmarkDraft.msgId) && (
+                  <button
+                    type="button"
+                    className="ghostbtn mono"
+                    style={{ marginRight: 'auto' }}
+                    onClick={() => {
+                      const id = bookmarkDraft.msgId
+                      setBookmarkDraft(null)
+                      void handleRemoveBookmark(id)
+                    }}
+                  >
+                    Remove
+                  </button>
+                )}
+                <button type="button" className="ghostbtn mono" onClick={() => setBookmarkDraft(null)}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="ghostbtn mono"
+                  style={{ borderColor: 'rgba(244,244,245,0.42)', color: '#f4f4f5' }}
+                  onClick={() => void handleSaveBookmarkDraft()}
+                >
+                  Save Bookmark
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {branchDraft && (
+        <div className="orbit-vn-modal-backdrop" onClick={() => !branchBusy && setBranchDraft(null)}>
+          <div className="orbit-vn-branch-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="orbit-vn-modal-head">
+              <div>
+                <div className="orbit-vn-modal-kicker">ALTERNATE TIMELINE · TURN {branchDraft.turnNum}</div>
+                <h3 className="orbit-vn-modal-title">Branch locally</h3>
+              </div>
+              <button
+                type="button"
+                className="orbit-vn-modal-close"
+                disabled={branchBusy}
+                onClick={() => setBranchDraft(null)}
+              >
+                <IconClose />
+              </button>
+            </div>
+            <div className="orbit-vn-branch-body">
+              <div className="orbit-vn-branch-preview">{branchDraft.preview}</div>
+              <label className="orbit-field">
+                <span>Timeline name</span>
+                <input
+                  type="text"
+                  className="orbit-input"
+                  value={branchDraft.name}
+                  maxLength={80}
+                  autoFocus
+                  placeholder="e.g. Forgive her"
+                  onChange={(e) => setBranchDraft((prev) => (prev ? { ...prev, name: e.target.value } : prev))}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleConfirmBranch()
+                    if (e.key === 'Escape' && !branchBusy) setBranchDraft(null)
+                  }}
+                />
+              </label>
+              <div className="orbit-vn-branch-actions">
+                <button
+                  type="button"
+                  className="ghostbtn mono"
+                  disabled={branchBusy}
+                  onClick={() => setBranchDraft(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="ghostbtn mono"
+                  style={{ borderColor: 'rgba(244,244,245,0.42)', color: '#f4f4f5' }}
+                  disabled={branchBusy}
+                  onClick={() => void handleConfirmBranch()}
+                >
+                  {branchBusy ? 'Creating…' : 'Create Branch'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {vnSpritesActor && rpgState && (
+        <OrbitVnSpritesModal
+          actor={rpgState.actors[vnSpritesActor.name] ?? vnSpritesActor}
+          onSaveActor={(nextActor) => {
+            const nextState = cloneRpgState(rpgState)
+            nextState.actors[nextActor.name] = nextActor
+            void handleUpdateRpgState(nextState)
+          }}
+          onClose={() => setVnSpritesActor(null)}
+        />
+      )}
+
+      {showVnScenes && rpgState && (
+        <OrbitVnScenesModal
+          rpgState={rpgState}
+          onUpdateState={(next) => void handleUpdateRpgState(next)}
+          onClose={() => setShowVnScenes(false)}
+        />
+      )}
+
+      {showVnGallery && rpgState && (
+        <OrbitVnGalleryModal
+          rpgState={rpgState}
+          onUpdateState={(next) => void handleUpdateRpgState(next)}
+          onClose={() => setShowVnGallery(false)}
+        />
+      )}
+
+      {showPromptInspector && (
+        <OrbitPromptInspectorModal
+          sessionId={session.id}
+          onClose={() => setShowPromptInspector(false)}
         />
       )}
     </div>

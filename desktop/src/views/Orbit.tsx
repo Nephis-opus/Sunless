@@ -3,9 +3,12 @@ import { createPortal } from 'react-dom'
 import {
   DEFAULT_ORBIT_CHAT_SETTINGS,
   ORBIT_EXTRACTION_SCRIPT,
+  ORBIT_RP_DEFAULTS_KEY,
   ORBIT_SAMPLING_DEFAULTS_KEY,
+  normalizeCardPayload,
   replaceMacros,
   sanitizeOrbitGenerationPatch,
+  sanitizeOrbitPromptDefaultsPatch,
   type OrbitAccountStatus,
   type OrbitSavedAccountSummary,
   type OrbitCard,
@@ -21,16 +24,26 @@ import {
   type OrbitOfficialTag,
   type OrbitPersona,
   type OrbitPersonaGroup,
+  type OrbitRpgConfig,
+  type OrbitRpgGenrePreset,
+  type OrbitRpgModuleId,
   type OrbitScript,
   type OrbitScriptEditorSection,
   type OrbitSearchResult,
   type OrbitSidebarCounts,
   type OrbitTab,
 } from '../../shared/orbit'
+import {
+  createDefaultRpgConfig,
+  createInitialRpgState,
+  RPG_MODULE_META,
+  RPG_PRESET_META,
+} from '../../shared/rpg'
 import type { AccessProvider, AccessStatus } from '../../shared/types'
 import { looksLikeInviteCode, parseInviteCode, type CollabKind } from '../../shared/collab'
 import { desk } from '../lib/desk'
 import { AsciiHeadline } from '../ui/AsciiHeadline'
+import { AsciiWaves } from '../ui/AsciiWaves'
 import { Loader } from '../ui/bits'
 import { IconBack, IconCheck, IconDownload, IconGoogle, IconPlus, IconReload, IconSearch } from '../ui/icons'
 import { ChoiceSelect } from '../ui/Select'
@@ -39,7 +52,7 @@ import { OrbitBotDetail } from './orbit/OrbitBotDetail'
 import { OrbitCardSkeletonGrid, OrbitCardTile } from './orbit/OrbitCardTile'
 import { OrbitNotifsButton } from './orbit/OrbitNotifsButton'
 import { OrbitCollabButton, useCollabState } from './orbit/OrbitCollabButton'
-import { OrbitMyChatsStrip } from './orbit/OrbitMyChatsStrip'
+import { OrbitMyChatsStrip, OrbitMyChatsStripSkeleton } from './orbit/OrbitMyChatsStrip'
 import { OrbitArchiveView } from './orbit/OrbitArchiveView'
 import { OrbitChatView } from './orbit/OrbitChatView'
 import { OrbitChatsList } from './orbit/OrbitChatsList'
@@ -239,7 +252,7 @@ export function OrbitView({
   const [feedTotal, setFeedTotal] = useState(0)
   const [feedPageSize, setFeedPageSize] = useState(24)
   const [loadingFeed, setLoadingFeed] = useState(true)
-  const [discoverMode, setDiscoverMode] = useState<'characters' | 'creators' | 'archive'>('characters')
+  const [discoverMode, setDiscoverMode] = useState<'characters' | 'creators' | 'archive-characters' | 'archive-creators'>('characters')
   const [creatorItems, setCreatorItems] = useState<OrbitCreatorCardHit[]>([])
   const [creatorTotal, setCreatorTotal] = useState(0)
   const [creatorPageSize, setCreatorPageSize] = useState(10)
@@ -352,6 +365,9 @@ export function OrbitView({
   const [optionsRefreshSeq, setOptionsRefreshSeq] = useState(0)
   const [sessions, setSessions] = useState<OrbitChatSession[]>([])
   const [pendingStart, setPendingStart] = useState<{ bot: OrbitCard; greetingIdx: number } | null>(null)
+  const [startChatMode, setStartChatMode] = useState<'standard' | 'vn' | 'dating' | 'rpg'>('standard')
+  const [startRpgConfig, setStartRpgConfig] = useState<OrbitRpgConfig>(() => createDefaultRpgConfig('romance', 'stage'))
+  const [showStartModules, setShowStartModules] = useState(false)
   const [pickedPersonaId, setPickedPersonaId] = useState('default')
   const [personaPickerQuery, setPersonaPickerQuery] = useState('')
   const [personaPickerGroup, setPersonaPickerGroup] = useState('all')
@@ -510,7 +526,7 @@ export function OrbitView({
     typeof window !== 'undefined' &&
     (((window as unknown as { hs?: { platform?: string } }).hs?.platform === 'android') ||
       document.documentElement.dataset.platform === 'android')
-  const accessProvider: AccessProvider = isAndroidShell ? 'tailscale' : (accessStatus?.provider ?? 'cloudflare')
+  const accessProvider: AccessProvider = isAndroidShell ? 'tailscale' : (accessStatus?.provider ?? 'tailscale')
   const isTailscaleProvider = accessProvider === 'tailscale'
   const accessReady = Boolean(
     accessStatus && accessStatus.installed && (!isTailscaleProvider || accessStatus.loggedIn),
@@ -574,7 +590,12 @@ export function OrbitView({
       autoStartAttemptedRef.current = false
       return
     }
-    if (!isAuthed || accessStatus?.state === 'online' || autoStartAttemptedRef.current) return
+    if (
+      !isAuthed ||
+      accessStatus?.state === 'online' ||
+      accessStatus?.state === 'starting' ||
+      autoStartAttemptedRef.current
+    ) return
     autoStartAttemptedRef.current = true
     void (desk.call('orbit:access:ensure') as Promise<{ action: string; status: AccessStatus }>)
       .then((res) => {
@@ -993,6 +1014,10 @@ export function OrbitView({
     forwardStackRef.current = []
     setRouteStack((s) => [...s, r])
   }
+  const replaceTopRoute = (r: SubRoute) => {
+    forwardStackRef.current = []
+    setRouteStack((s) => (s.length > 0 ? [...s.slice(0, -1), r] : [r]))
+  }
   const popRoute = () => {
     setRouteStack((s) => {
       if (s.length === 0) return s
@@ -1095,7 +1120,14 @@ export function OrbitView({
     } else {
       switch (tab) {
         case 'discover':
-          details = discoverMode === 'creators' ? 'Searching creators' : 'Discovering characters'
+          details =
+            discoverMode === 'creators'
+              ? 'Searching creators'
+              : discoverMode === 'archive-characters'
+                ? 'Browsing archived characters'
+                : discoverMode === 'archive-creators'
+                  ? 'Searching archived creators'
+                  : 'Discovering characters'
           state = 'In Orbit'
           break
         case 'chats':
@@ -1309,7 +1341,55 @@ export function OrbitView({
     setPickedPersonaId(initialId)
     setPersonaPickerQuery('')
     setPersonaPickerGroup('all')
+    setStartChatMode('standard')
+    setShowStartModules(false)
     setPendingStart({ bot, greetingIdx })
+  }
+
+  const handleStartNewChatByBotId = async (botId: string, fallback?: OrbitChatSession) => {
+    const cleanId = String(botId ?? '').trim().toLowerCase()
+    if (!cleanId) return
+    try {
+      const fetched = (await desk.call('orbit:bot', cleanId)) as OrbitCard | null
+      if (fetched) {
+        openStartChatPrompt(fetched, 0)
+        return
+      }
+    } catch {}
+    if (fallback) {
+      openStartChatPrompt(
+        normalizeCardPayload(
+          {
+            id: cleanId,
+            name: fallback.botName || 'Character',
+            avatar: fallback.botAvatar || '',
+            description: fallback.botDescription || '',
+            creator_id: fallback.creatorId || '',
+            creator_name: fallback.creatorName || 'Creator',
+          },
+          'local',
+        ),
+        0,
+      )
+    } else {
+      say('Could not load character card.')
+    }
+  }
+
+  const applyStartMode = (mode: 'standard' | 'vn' | 'dating' | 'rpg') => {
+    setStartChatMode(mode)
+    if (mode === 'vn') {
+      const cfg = createDefaultRpgConfig('romance', 'stage')
+      cfg.modules = { episodes: false, scene_psyche: true, memories: true, dice_stats: false, gear_status: false, phone_sim: false }
+      setStartRpgConfig(cfg)
+    } else if (mode === 'dating') {
+      const cfg = createDefaultRpgConfig('romance', 'stage')
+      cfg.modules = { episodes: true, scene_psyche: true, memories: true, dice_stats: false, gear_status: false, phone_sim: true }
+      setStartRpgConfig(cfg)
+    } else if (mode === 'rpg') {
+      const cfg = createDefaultRpgConfig('fantasy', 'log')
+      setStartRpgConfig(cfg)
+    }
   }
 
   const handleStartChat = async (bot: OrbitCard, greetingIdx: number, chosenPersona?: OrbitPersona | null) => {
@@ -1325,8 +1405,13 @@ export function OrbitView({
         personaName,
         targetPersona?.pronouns,
       )
+      const useRpg = startChatMode !== 'standard'
+      const rpgCfg: OrbitRpgConfig | undefined = useRpg ? { ...startRpgConfig, enabled: true } : undefined
+      const initialRpgState = rpgCfg ? createInitialRpgState(charName, personaName, rpgCfg) : undefined
+      const safeBotId = bot.id.replace(/[^a-zA-Z0-9._-]/g, '_')
       const session: OrbitChatSession = {
-        id: `chat_${bot.id}_${Date.now().toString(36)}`,
+        id: `${useRpg ? 'rpg' : 'chat'}_${safeBotId}_${Date.now().toString(36)}`,
+        ...(useRpg ? { localOnly: true, rpg: rpgCfg, rpgState: initialRpgState } : {}),
         botId: bot.id,
         botName: charName,
         botAvatar: bot.avatar,
@@ -1342,10 +1427,14 @@ export function OrbitView({
         creatorId: bot.creatorId || undefined,
         creatorName: bot.creatorName || undefined,
         settings: (() => {
-          let savedDefaults = {}
+          let savedDefaults: Record<string, unknown> = {}
           try {
-            const raw = localStorage.getItem(ORBIT_SAMPLING_DEFAULTS_KEY)
-            if (raw) savedDefaults = sanitizeOrbitGenerationPatch(JSON.parse(raw))
+            const rawSampling = localStorage.getItem(ORBIT_SAMPLING_DEFAULTS_KEY)
+            if (rawSampling) savedDefaults = { ...savedDefaults, ...sanitizeOrbitGenerationPatch(JSON.parse(rawSampling)) }
+          } catch {}
+          try {
+            const rawPrompt = localStorage.getItem(ORBIT_RP_DEFAULTS_KEY)
+            if (rawPrompt) savedDefaults = { ...savedDefaults, ...sanitizeOrbitPromptDefaultsPatch(JSON.parse(rawPrompt)) }
           } catch {}
           return { ...DEFAULT_ORBIT_CHAT_SETTINGS, ...savedDefaults }
         })(),
@@ -1356,6 +1445,7 @@ export function OrbitView({
         author: charName,
         avatar: bot.avatar,
         content: greetingText,
+        ...(initialRpgState ? { rpgSnapshot: initialRpgState } : {}),
         timestamp: Date.now(),
       }
       const saved = (await desk.call('orbit:session:create', session, [initMsg])) as OrbitChatSession
@@ -1926,13 +2016,121 @@ export function OrbitView({
                 </div>
               )}
             </div>
-            <button type="button" className="orbit-topbar-refresh-btn spinning" disabled aria-label="Loading">
-              <IconReload />
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }} aria-hidden="true">
+              <span className="orbit-skel-bar" style={{ width: 32, height: 32, borderRadius: 8 }} />
+              <span className="orbit-skel-bar" style={{ width: 32, height: 32, borderRadius: 8 }} />
+              <button type="button" className="orbit-topbar-refresh-btn spinning" disabled aria-label="Loading">
+                <IconReload />
+              </button>
+            </div>
           </header>
         )}
         <div className="pagebody wide orbit-wide">
-          <OrbitCardSkeletonGrid count={12} />
+          {tab === 'discover' ? (
+            <>
+              <OrbitMyChatsStripSkeleton />
+              <div className="orbit-toolbar" aria-hidden="true">
+                <span className="orbit-skel-bar" style={{ width: 392, height: 30, borderRadius: 8 }} />
+                <span className="orbit-skel-bar" style={{ width: 196, height: 30, borderRadius: 8 }} />
+                <span className="orbit-skel-bar" style={{ width: 108, height: 30, borderRadius: 8 }} />
+                <div className="orbit-toolbar-end">
+                  <span className="orbit-skel-bar" style={{ width: 112, height: 30, borderRadius: 8 }} />
+                </div>
+              </div>
+              <OrbitCardSkeletonGrid count={12} />
+            </>
+          ) : tab === 'chats' ? (
+            <div className="orbit-chats-shell" aria-busy="true" aria-label="Loading chats">
+              <div className="orbit-chats-main" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                  <span className="orbit-skel-bar" style={{ width: 180, height: 14, borderRadius: 5 }} />
+                  <span className="orbit-skel-bar" style={{ width: 106, height: 32, borderRadius: 8 }} />
+                </div>
+                {Array.from({ length: 7 }, (_, idx) => (
+                  <div
+                    key={idx}
+                    className="orbit-surface"
+                    style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', borderRadius: 11 }}
+                  >
+                    <span className="orbit-skel-bar" style={{ width: 44, height: 44, borderRadius: 8, flexShrink: 0 }} />
+                    <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 7 }}>
+                      <span className="orbit-skel-bar" style={{ width: idx % 2 === 0 ? '36%' : '52%', height: 13, borderRadius: 5 }} />
+                      <span className="orbit-skel-bar" style={{ width: 64, height: 10, borderRadius: 4 }} />
+                    </div>
+                    <span className="orbit-skel-bar" style={{ width: 14, height: 14, borderRadius: 4, flexShrink: 0 }} />
+                  </div>
+                ))}
+              </div>
+              <aside className="orbit-scripts-rail orbit-chats-rail" aria-hidden="true">
+                <span className="orbit-skel-bar" style={{ width: '100%', height: 36, borderRadius: 8 }} />
+                <div className="orbit-chats-rail-nav" style={{ marginTop: 10 }}>
+                  {[100, 92, 96, 84].map((w, i) => (
+                    <span key={i} className="orbit-skel-bar" style={{ width: `${w}%`, height: 30, borderRadius: 7 }} />
+                  ))}
+                </div>
+                <div className="orbit-chats-rail-divider" />
+                <div className="orbit-chats-folders-head">
+                  <span className="orbit-skel-bar" style={{ width: 62, height: 11, borderRadius: 4 }} />
+                  <span className="orbit-skel-bar" style={{ width: 22, height: 22, borderRadius: 6 }} />
+                </div>
+                <span className="orbit-skel-bar" style={{ width: '100%', height: 28, borderRadius: 6, marginTop: 6 }} />
+              </aside>
+            </div>
+          ) : tab === 'following' ? (
+            <>
+              <div className="orbit-follow-strip" aria-hidden="true" style={{ marginBottom: 14 }}>
+                {Array.from({ length: 7 }, (_, idx) => (
+                  <span
+                    key={idx}
+                    className="orbit-skel-bar"
+                    style={{ width: 112 + (idx % 3) * 22, height: 34, borderRadius: 9, flexShrink: 0 }}
+                  />
+                ))}
+              </div>
+              <OrbitCardSkeletonGrid count={10} />
+            </>
+          ) : tab === 'library' ? (
+            <div className="orbit-chats-shell" aria-busy="true" aria-label="Loading library">
+              <div className="orbit-chats-main orbit-lib-main">
+                <OrbitCardSkeletonGrid count={8} />
+              </div>
+              <aside className="orbit-scripts-rail orbit-chats-rail" aria-hidden="true">
+                <span className="orbit-skel-bar" style={{ width: '100%', height: 36, borderRadius: 8 }} />
+                <div className="orbit-chats-rail-nav" style={{ marginTop: 10 }}>
+                  <span className="orbit-skel-bar" style={{ width: '100%', height: 30, borderRadius: 7 }} />
+                  <span className="orbit-skel-bar" style={{ width: '92%', height: 30, borderRadius: 7 }} />
+                </div>
+                <div className="orbit-chats-rail-divider" />
+                <div className="orbit-chats-folders-head">
+                  <span className="orbit-skel-bar" style={{ width: 62, height: 11, borderRadius: 4 }} />
+                  <span className="orbit-skel-bar" style={{ width: 22, height: 22, borderRadius: 6 }} />
+                </div>
+                <span className="orbit-skel-bar" style={{ width: '100%', height: 28, borderRadius: 6, marginTop: 6 }} />
+              </aside>
+            </div>
+          ) : tab === 'personas' ? (
+            <div className="orbit-chats-shell orbit-personas-shell" aria-busy="true" aria-label="Loading personas">
+              <div className="orbit-chats-main orbit-personas-main">
+                <OrbitCardSkeletonGrid count={8} />
+              </div>
+              <aside className="orbit-scripts-rail orbit-chats-rail" aria-hidden="true">
+                <span className="orbit-skel-bar" style={{ width: '100%', height: 36, borderRadius: 8 }} />
+                <span className="orbit-skel-bar" style={{ width: '100%', height: 34, borderRadius: 8, marginTop: 8 }} />
+                <div className="orbit-chats-rail-divider" />
+                <div className="orbit-chats-folders-head">
+                  <span className="orbit-skel-bar" style={{ width: 58, height: 11, borderRadius: 4 }} />
+                  <span className="orbit-skel-bar" style={{ width: 22, height: 22, borderRadius: 6 }} />
+                </div>
+                <div className="orbit-chats-rail-nav" style={{ marginTop: 6 }}>
+                  {Array.from({ length: 4 }, (_, i) => (
+                    <span key={i} className="orbit-skel-bar" style={{ width: '100%', height: 28, borderRadius: 6 }} />
+                  ))}
+                </div>
+              </aside>
+            </div>
+          ) : (
+            <OrbitCardSkeletonGrid count={12} />
+          )}
         </div>
       </div>
     )
@@ -2409,9 +2607,11 @@ export function OrbitView({
                 topbarIsDiscover
                   ? discoverMode === 'creators'
                     ? 'Search creators or paste link'
-                    : discoverMode === 'archive'
-                      ? 'Search Datacat archive…'
-                      : 'Search characters or paste link…'
+                    : discoverMode === 'archive-characters'
+                      ? 'Search archived characters…'
+                      : discoverMode === 'archive-creators'
+                        ? 'Search archived creators…'
+                        : 'Search characters or paste link…'
                   : 'Paste character URL or UUID…'
               }
               aria-label="Search Orbit"
@@ -2529,9 +2729,11 @@ export function OrbitView({
                     topbarIsDiscover
                       ? discoverMode === 'creators'
                         ? 'Search creators or paste link'
-                        : discoverMode === 'archive'
-                          ? 'Search Datacat archive (deleted & backed up bots)'
-                          : 'Search characters or Paste link'
+                        : discoverMode === 'archive-characters'
+                          ? 'Search archived characters (deleted & backed up bots)'
+                          : discoverMode === 'archive-creators'
+                            ? 'Search archived creators…'
+                            : 'Search characters or Paste link'
                       : topbarIsCharacters
                         ? 'Filter your characters…'
                         : topbarIsLeaderboard
@@ -2646,8 +2848,11 @@ export function OrbitView({
             sessionId={currentRoute.sessionId}
             personas={personas}
             activePersonaId={activePersonaId}
+            allSessions={sessions}
             onBack={popRoute}
             onOpenBotId={openBotId}
+            onOpenSession={(s) => replaceTopRoute({ kind: 'chat', sessionId: s.id, botId: s.botId })}
+            onNewChat={(botId, fallback) => void handleStartNewChatByBotId(botId, fallback)}
             onSessionUpdated={() => { void desk.call('orbit:sessions').then((s) => setSessions((s as OrbitChatSession[]) || [])) }}
             say={say}
           />
@@ -2900,52 +3105,72 @@ export function OrbitView({
             </header>
             )}
 
-            {accessStatus &&
+            {accessChecked &&
+              accessStatus &&
               accessStatus.state !== 'online' &&
-              (accessStatus.state as string) !== 'starting' &&
+              accessStatus.state !== 'starting' &&
               (!isAndroidShell || !accessStatus.loggedIn || accessStatus.state === 'error') &&
               !accessBannerDismissed && (
-              <div
-                className="orbit-surface"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  padding: '10px 14px',
-                  marginBottom: 14,
-                }}
-              >
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <strong style={{ fontSize: 12.5 }}>
-                    {!accessStatus.installed
-                      ? `${isTailscaleProvider ? 'Tailscale' : 'Cloudflare'} tunnel is not installed`
-                      : isTailscaleProvider && (!accessStatus.loggedIn || accessStatus.state === 'needs_login')
-                        ? 'Tailscale needs sign-in'
-                        : `${isTailscaleProvider ? 'Tailscale' : 'Cloudflare'} tunnel is offline`}
-                  </strong>
-                  <span className="quiet" style={{ fontSize: 11.5 }}>
-                    {accessStatus.error || `Start ${isTailscaleProvider ? 'Tailscale' : 'Cloudflare'} so Orbit proxy routes stay live while Orbit is open.`}
-                  </span>
-                </div>
-                <div className="row" style={{ gap: 8, flexShrink: 0 }}>
-                  <button type="button" className="btn small" disabled={accessBusy} onClick={handleSetupAccess}>
+              <div className="orbit-tunnel-strip" role="status">
+                <span className="orbit-tunnel-dot" aria-hidden="true" />
+                <span className="orbit-tunnel-title">
+                  {!accessStatus.installed
+                    ? `${isTailscaleProvider ? 'Tailscale' : 'Cloudflare'} not installed`
+                    : isTailscaleProvider && (!accessStatus.loggedIn || accessStatus.state === 'needs_login')
+                      ? 'Tailscale needs sign-in'
+                      : `${isTailscaleProvider ? 'Tailscale' : 'Cloudflare'} offline`}
+                </span>
+                <span className="orbit-tunnel-msg">
+                  {accessStatus.error || 'Proxy route paused'}
+                </span>
+                <div className="orbit-tunnel-actions">
+                  {!isAndroidShell && !isTailscaleProvider && accessStatus.fallbackProvider === 'tailscale' && (
+                    <button
+                      type="button"
+                      className="orbit-tunnel-btn is-primary"
+                      disabled={accessBusy}
+                      onClick={() => {
+                        void (async () => {
+                          setAccessBusy(true)
+                          try {
+                            await desk.call('access:provider', 'tailscale')
+                            const next = (await desk.call('access:start')) as AccessStatus
+                            setAccessStatus(next)
+                            if (next.state === 'online') say('Switched to Tailscale')
+                          } catch (e) {
+                            say(e instanceof Error ? e.message : 'Failed to start Tailscale')
+                          } finally {
+                            setAccessBusy(false)
+                          }
+                        })()
+                      }}
+                    >
+                      Use Tailscale
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="orbit-tunnel-btn"
+                    disabled={accessBusy}
+                    onClick={handleSetupAccess}
+                  >
                     {accessBusy ? (
-                      <Loader size={12} />
+                      <Loader size={11} />
                     ) : !accessStatus.installed ? (
-                      `Install & Start ${isTailscaleProvider ? 'Tailscale' : 'Cloudflare'}`
+                      'Install'
                     ) : isTailscaleProvider && (!accessStatus.loggedIn || accessStatus.state === 'needs_login') ? (
-                      'Sign in to Tailscale'
+                      'Sign in'
                     ) : (
-                      'Start Tunnel'
+                      'Retry'
                     )}
                   </button>
                   <button
                     type="button"
-                    className="btn small quiet"
+                    className="orbit-tunnel-dismiss"
+                    aria-label="Dismiss tunnel notice"
                     onClick={() => setAccessBannerDismissed(true)}
                   >
-                    Dismiss
+                    ×
                   </button>
                 </div>
               </div>
@@ -2989,15 +3214,27 @@ export function OrbitView({
                     </button>
                     <button
                       type="button"
-                      className={discoverMode === 'archive' ? 'on' : ''}
+                      className={discoverMode === 'archive-characters' ? 'on' : ''}
                       onClick={() => {
-                        if (discoverMode !== 'archive') {
-                          setDiscoverMode('archive')
+                        if (discoverMode !== 'archive-characters') {
+                          setDiscoverMode('archive-characters')
                           setPage(1)
                         }
                       }}
                     >
-                      Archive
+                      Archived Characters
+                    </button>
+                    <button
+                      type="button"
+                      className={discoverMode === 'archive-creators' ? 'on' : ''}
+                      onClick={() => {
+                        if (discoverMode !== 'archive-creators') {
+                          setDiscoverMode('archive-creators')
+                          setPage(1)
+                        }
+                      }}
+                    >
+                      Archived Creators
                     </button>
                   </div>
 
@@ -3062,8 +3299,9 @@ export function OrbitView({
                   )}
                 </div>
 
-                {discoverMode === 'archive' ? (
+                {discoverMode === 'archive-characters' || discoverMode === 'archive-creators' ? (
                   <OrbitArchiveView
+                    mode={discoverMode === 'archive-creators' ? 'creators' : 'characters'}
                     query={q}
                     refreshEpoch={feedEpoch}
                     savedIds={savedSet}
@@ -3101,7 +3339,7 @@ export function OrbitView({
                       </div>
                     ) : creatorItems.length === 0 ? (
                       <div className="orbit-empty">
-                        <pre>{'  *  (   ·   )  *\nno matching creators'}</pre>
+                        <AsciiWaves className="orbit-empty-waves" />
                         <b>No creators matched</b>
                         <span className="quiet" style={{ fontSize: 12.5 }}>Try another creator username.</span>
                         {q.trim() && (
@@ -3238,7 +3476,7 @@ export function OrbitView({
                   </>
                 ) : items.length === 0 ? (
                   <div className="orbit-empty">
-                    <pre>{'  *  (   ·   )  *\nno matching signals'}</pre>
+                    <AsciiWaves className="orbit-empty-waves" />
                     <b>No characters matched</b>
                     <span className="quiet" style={{ fontSize: 12.5 }}>Try another search term or tag.</span>
                     {(q.trim() || tag !== 'All') && (
@@ -3294,6 +3532,11 @@ export function OrbitView({
                 onOpenBotId={openBotId}
                 onOpenCreatorId={openCreator}
                 onDeleteSession={handleDeleteSession}
+                onStartNewChat={(botId, fallback) => void handleStartNewChatByBotId(botId, fallback)}
+                onImportedSession={(saved) => {
+                  setSessions((prev) => [saved, ...prev.filter((x) => x.id !== saved.id)])
+                  pushRoute({ kind: 'chat', sessionId: saved.id, botId: saved.botId })
+                }}
                 onOpenSettings={() => setTab('options')}
                 say={say}
               />
@@ -3592,12 +3835,103 @@ export function OrbitView({
           <div className="orbit-modal" role="dialog" aria-modal="true" aria-label="Choose Persona for New Chat" onClick={(e) => e.stopPropagation()}>
             <div className="orbit-modal-head">
               <div>
-                <h3>Choose Persona</h3>
-                <p className="quiet">Starting a new chat with {pendingStart.bot.chatName || pendingStart.bot.name}</p>
+                <h3>New Chat</h3>
+                <p className="quiet">Starting with {pendingStart.bot.chatName || pendingStart.bot.name}</p>
               </div>
               <button type="button" className="iconbtn" disabled={startingChat} aria-label="Close" onClick={() => setPendingStart(null)}>
                 ✕
               </button>
+            </div>
+
+            <div className="orbit-rpg-start-mode">
+              <div className="seg orbit-vn-start-seg" role="group" aria-label="Chat mode">
+                <button
+                  type="button"
+                  className={startChatMode === 'standard' ? 'on' : ''}
+                  onClick={() => applyStartMode('standard')}
+                >
+                  Standard
+                </button>
+                <button
+                  type="button"
+                  className={startChatMode === 'vn' ? 'on' : ''}
+                  onClick={() => applyStartMode('vn')}
+                >
+                  Visual Novel
+                </button>
+                <button
+                  type="button"
+                  className={startChatMode === 'dating' ? 'on' : ''}
+                  onClick={() => applyStartMode('dating')}
+                >
+                  Dating Sim
+                </button>
+                <button
+                  type="button"
+                  className={startChatMode === 'rpg' ? 'on' : ''}
+                  onClick={() => applyStartMode('rpg')}
+                >
+                  RPG Campaign
+                </button>
+              </div>
+              {startChatMode !== 'standard' && (
+                <div className="orbit-rpg-start-config">
+                  <div className="orbit-vn-start-summary">
+                    <span>
+                      Local-only · {startRpgConfig.presentation === 'stage' ? 'Full-bleed VN Stage' : 'Editorial Log'} · Judge Pass + Anti-Slop
+                    </span>
+                    <button
+                      type="button"
+                      className="ghostbtn mono"
+                      onClick={() => setShowStartModules((v) => !v)}
+                    >
+                      Customize ({Object.values(startRpgConfig.modules).filter(Boolean).length} active) {showStartModules ? '▴' : '▾'}
+                    </button>
+                  </div>
+                  {showStartModules && (
+                    <>
+                      <div className="orbit-rpg-preset-row">
+                        {(['romance', 'fantasy', 'mystery', 'custom'] as OrbitRpgGenrePreset[]).map((pr) => (
+                          <button
+                            key={pr}
+                            type="button"
+                            className={`orbit-tag-chip${startRpgConfig.preset === pr ? ' on' : ''}`}
+                            onClick={() => setStartRpgConfig((cur) => ({
+                              ...createDefaultRpgConfig(pr, cur.presentation ?? 'stage'),
+                              showInnerThoughts: cur.showInnerThoughts,
+                              showActionChips: cur.showActionChips,
+                              enableSfx: cur.enableSfx,
+                              syncWeatherToPond: cur.syncWeatherToPond,
+                            }))}
+                          >
+                            {RPG_PRESET_META[pr].label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="orbit-rpg-mod-chips">
+                        {RPG_MODULE_META.map((mod) => {
+                          const on = Boolean(startRpgConfig.modules[mod.id])
+                          return (
+                            <button
+                              key={mod.id}
+                              type="button"
+                              className={`orbit-rpg-mod-chip${on ? ' on' : ''}`}
+                              title={mod.desc}
+                              onClick={() => setStartRpgConfig((cur) => ({
+                                ...cur,
+                                preset: 'custom',
+                                modules: { ...cur.modules, [mod.id]: !cur.modules[mod.id as OrbitRpgModuleId] },
+                              }))}
+                            >
+                              {on ? '✓ ' : '+ '}{mod.short}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             {personas.length > 6 && (
@@ -3684,7 +4018,7 @@ export function OrbitView({
                   void handleStartChat(pendingStart.bot, pendingStart.greetingIdx, chosen)
                 }}
               >
-                {startingChat ? <Loader size={12} /> : `Start New Chat${(() => {
+                {startingChat ? <Loader size={12} /> : `${startChatMode === 'vn' ? 'Start Visual Novel' : startChatMode === 'dating' ? 'Start Dating Sim' : startChatMode === 'rpg' ? 'Start RPG Chat' : 'Start New Chat'}${(() => {
                   const chosen = personas.find((p) => p.id === pickedPersonaId)
                   return chosen ? ` as ${chosen.name}` : ''
                 })()}`}

@@ -174,7 +174,8 @@ html[data-platform=darwin] .sbtop{height:44px}
 .sbrooms{flex:1;overflow:auto;display:flex;flex-direction:column;gap:1px}
 .sbfoot{display:flex;flex-direction:column;gap:4px;padding-top:8px}
 .sbfoot-row{display:flex;align-items:center;gap:6px}
-.sbfoot-row .sbitem.grow{flex:1;min-width:0;box-shadow:inset 0 0 0 1px var(--line)}
+.sbfoot-row .sbitem.grow{flex:1;min-width:0;height:32px;border-radius:7px;box-shadow:inset 0 0 0 1px var(--line)}
+.sbfoot-row .sbitem.grow>.sbsel{border-radius:7px}
 .sbfoot-row .sbitem.grow.on{background:var(--chip);color:var(--ink)}
 .sbfoot-icon{flex:none;width:32px;height:32px;display:grid;place-items:center;border-radius:7px;color:var(--dim);background:transparent;box-shadow:inset 0 0 0 1px var(--line);cursor:pointer;transition:color 140ms var(--out),background-color 140ms var(--out),box-shadow 140ms var(--out)}
 .sbfoot-icon.on,.sbfoot-icon.open{color:var(--ink);background:var(--chip);box-shadow:inset 0 0 0 1px var(--line)}

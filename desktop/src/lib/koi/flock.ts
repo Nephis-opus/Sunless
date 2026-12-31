@@ -105,6 +105,7 @@ export class Flock<C extends Creature = Creature> {
 
   get target() {
     const { width: W, height: H, animal } = this;
+    if (this.count == null && this.tuning.density <= 0) return 0;
     const shrink = (this.base / animal.scale / REFERENCE_SIZE) ** 2;
     return this.count ?? clamp(Math.round(((W * H) / (animal.area * shrink)) * this.tuning.density), 1, animal.max ?? 200);
   }

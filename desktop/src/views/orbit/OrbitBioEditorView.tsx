@@ -579,7 +579,16 @@ export function OrbitBioEditorView({
   const pendingImagePosRef = useRef<{ x: number; y: number; parentId: string | null } | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const importProjectInputRef = useRef<HTMLInputElement | null>(null)
-  const historyRef = useRef<{ past: BioNode[][]; future: BioNode[][] }>({ past: [], future: [] })
+  const historyRef = useRef<Record<string, { past: BioNode[][]; future: BioNode[][] }>>({})
+  const getPageHistory = useCallback((projectId: string, pageId: string) => {
+    const key = `${projectId}:${pageId}`
+    let bucket = historyRef.current[key]
+    if (!bucket) {
+      bucket = { past: [], future: [] }
+      historyRef.current[key] = bucket
+    }
+    return bucket
+  }, [])
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const engineRef = useRef<BioCanvasEngine | null>(null)
   const pendingSavesRef = useRef<Map<string, { proj: OrbitBioProject; timer: ReturnType<typeof setTimeout> }>>(new Map())
@@ -931,20 +940,21 @@ export function OrbitBioEditorView({
 
   const commitPageNodes = useCallback(
     (nextNodes: BioNode[], pushHistory = true) => {
-      if (pushHistory && activePage) {
+      if (pushHistory && activePage && activeProjectId) {
         const snapshot = typeof structuredClone === 'function'
           ? structuredClone(activePage.nodes)
           : (JSON.parse(JSON.stringify(activePage.nodes)) as BioNode[])
-        historyRef.current.past.push(snapshot)
-        if (historyRef.current.past.length > 60) historyRef.current.past.shift()
-        historyRef.current.future = []
+        const bucket = getPageHistory(activeProjectId, activePage.id)
+        bucket.past.push(snapshot)
+        if (bucket.past.length > 60) bucket.past.shift()
+        bucket.future = []
       }
       mutateActiveProject((proj) => ({
         ...proj,
         pages: proj.pages.map((pg) => (pg.id === proj.activePageId ? { ...pg, nodes: nextNodes } : pg)),
       }))
     },
-    [activePage, mutateActiveProject],
+    [activePage, activeProjectId, getPageHistory, mutateActiveProject],
   )
 
   const updateSelectedNode = useCallback(
@@ -998,7 +1008,6 @@ export function OrbitBioEditorView({
   )
 
   const openProject = (proj: OrbitBioProject) => {
-    historyRef.current = { past: [], future: [] }
     setOpenTabs((prev) => (prev.some((p) => p.id === proj.id) ? prev : [...prev, proj]))
     setActiveProjectId(proj.id)
     setSelectedIds([])
@@ -1202,18 +1211,28 @@ export function OrbitBioEditorView({
   }, [selectedIds])
 
   const handleUndo = useCallback(() => {
-    if (!activePage || historyRef.current.past.length === 0) return
-    const prev = historyRef.current.past.pop()!
-    historyRef.current.future.push(activePage.nodes.map((n) => ({ ...n })))
+    if (!activePage || !activeProjectId) return
+    const bucket = getPageHistory(activeProjectId, activePage.id)
+    if (bucket.past.length === 0) return
+    const prev = bucket.past.pop()!
+    const snapshot = typeof structuredClone === 'function'
+      ? structuredClone(activePage.nodes)
+      : (JSON.parse(JSON.stringify(activePage.nodes)) as BioNode[])
+    bucket.future.push(snapshot)
     commitPageNodes(prev, false)
-  }, [activePage, commitPageNodes])
+  }, [activePage, activeProjectId, commitPageNodes, getPageHistory])
 
   const handleRedo = useCallback(() => {
-    if (!activePage || historyRef.current.future.length === 0) return
-    const next = historyRef.current.future.pop()!
-    historyRef.current.past.push(activePage.nodes.map((n) => ({ ...n })))
+    if (!activePage || !activeProjectId) return
+    const bucket = getPageHistory(activeProjectId, activePage.id)
+    if (bucket.future.length === 0) return
+    const next = bucket.future.pop()!
+    const snapshot = typeof structuredClone === 'function'
+      ? structuredClone(activePage.nodes)
+      : (JSON.parse(JSON.stringify(activePage.nodes)) as BioNode[])
+    bucket.past.push(snapshot)
     commitPageNodes(next, false)
-  }, [activePage, commitPageNodes])
+  }, [activePage, activeProjectId, commitPageNodes, getPageHistory])
 
   const handleDuplicateSelected = useCallback(() => {
     if (!activePage || selectedIds.length === 0) return

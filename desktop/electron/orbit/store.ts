@@ -14,6 +14,7 @@ import {
   type OrbitEditCharacterSession,
   type OrbitChatMessage,
   type OrbitChatSession,
+  type OrbitChatSettings,
   type OrbitCreator,
   type OrbitIntercept,
   type OrbitLibraryFolder,
@@ -97,6 +98,12 @@ export function isAuthenticPersonality(text?: string): boolean {
 function sanitizeAccountId(userId: string): string {
   const clean = String(userId ?? '').trim().replace(/[^a-zA-Z0-9._-]/g, '_')
   return clean || 'default'
+}
+
+/** Strips Windows-illegal filename chars (like `:` in `datacat:<uuid>`) for on-disk session JSON files. */
+export function sanitizeSessionFileId(sessionId: string): string {
+  const clean = String(sessionId ?? '').trim().replace(/[^a-zA-Z0-9._-]/g, '_')
+  return clean || 'session'
 }
 
 export class OrbitStore {
@@ -1078,6 +1085,40 @@ export class OrbitStore {
   }
 
   // ---- RP Chat Sessions ----
+  private readSessionMessages(sessionId: string): OrbitChatMessage[] {
+    if (!this.sessionsDir) return []
+    const safeId = sanitizeSessionFileId(sessionId)
+    const safeFile = join(this.sessionsDir, `${safeId}.json`)
+    if (existsSync(safeFile)) {
+      const msgs = readJson<OrbitChatMessage[]>(safeFile, [])
+      return Array.isArray(msgs) ? msgs : []
+    }
+    if (safeId !== sessionId && process.platform !== 'win32') {
+      const legacyFile = join(this.sessionsDir, `${sessionId}.json`)
+      const msgs = readJson<OrbitChatMessage[]>(legacyFile, [])
+      return Array.isArray(msgs) ? msgs : []
+    }
+    return []
+  }
+
+  private writeSessionMessages(sessionId: string, messages: OrbitChatMessage[]): void {
+    if (!this.sessionsDir) return
+    writeJson(join(this.sessionsDir, `${sanitizeSessionFileId(sessionId)}.json`), messages)
+  }
+
+  private removeSessionMessages(sessionId: string): void {
+    if (!this.sessionsDir) return
+    const safeId = sanitizeSessionFileId(sessionId)
+    try {
+      rmSync(join(this.sessionsDir, `${safeId}.json`), { force: true })
+    } catch {}
+    if (safeId !== sessionId && process.platform !== 'win32') {
+      try {
+        rmSync(join(this.sessionsDir, `${sessionId}.json`), { force: true })
+      } catch {}
+    }
+  }
+
   listSessions(botId?: string): OrbitChatSession[] {
     const clean = botId?.trim().toLowerCase()
     return Array.from(this.sessions.values())
@@ -1085,13 +1126,37 @@ export class OrbitStore {
       .sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
+  searchSessionTranscripts(
+    rawQuery: string,
+    limit = 60,
+  ): { sessionId: string; botId: string; msgId: string; snippet: string }[] {
+    const q = String(rawQuery ?? '').trim().toLowerCase()
+    if (q.length < 2 || !this.sessionsDir) return []
+    const hits: { sessionId: string; botId: string; msgId: string; snippet: string }[] = []
+    const ordered = Array.from(this.sessions.values()).sort((a, b) => b.updatedAt - a.updatedAt)
+    for (const s of ordered) {
+      if (hits.length >= limit) break
+      const msgs = this.readSessionMessages(s.id)
+      if (!Array.isArray(msgs)) continue
+      for (const m of msgs) {
+        const text = String(m?.content ?? '')
+        const idx = text.toLowerCase().indexOf(q)
+        if (idx >= 0) {
+          const start = Math.max(0, idx - 36)
+          const end = Math.min(text.length, idx + q.length + 54)
+          const snippet = `${start > 0 ? '…' : ''}${text.slice(start, end).replace(/\s+/g, ' ').trim()}${end < text.length ? '…' : ''}`
+          hits.push({ sessionId: s.id, botId: s.botId, msgId: String(m.id ?? ''), snippet })
+          break
+        }
+      }
+    }
+    return hits
+  }
+
   getSession(sessionId: string): { session: OrbitChatSession; messages: OrbitChatMessage[] } | null {
     const session = this.sessions.get(sessionId)
     if (!session) return null
-    const messages = this.sessionsDir
-      ? readJson<OrbitChatMessage[]>(join(this.sessionsDir, `${sessionId}.json`), [])
-      : []
-    return { session, messages: Array.isArray(messages) ? messages : [] }
+    return { session, messages: this.readSessionMessages(sessionId) }
   }
 
   saveSession(session: OrbitChatSession, messages?: OrbitChatMessage[], opts?: { preserveTimestamp?: boolean }): OrbitChatSession {
@@ -1103,9 +1168,7 @@ export class OrbitStore {
     }
     if (Array.isArray(messages)) {
       next.messageCount = messages.length
-      if (this.sessionsDir) {
-        writeJson(join(this.sessionsDir, `${next.id}.json`), messages)
-      }
+      this.writeSessionMessages(next.id, messages)
     }
     this.sessions.set(next.id, next)
     this.flushSessionsIndex()
@@ -1115,7 +1178,7 @@ export class OrbitStore {
   replaceSyncedSessions(synced: OrbitChatSession[]): OrbitChatSession[] {
     const nextMap = new Map<string, OrbitChatSession>()
     for (const [id, existing] of this.sessions) {
-      if (!existing.upstreamChatId && !id.startsWith('jani_')) {
+      if (existing.localOnly || existing.rpg?.enabled || id.startsWith('rpg_') || (!existing.upstreamChatId && !id.startsWith('jani_'))) {
         nextMap.set(id, existing)
       }
     }
@@ -1141,15 +1204,30 @@ export class OrbitStore {
     return this.listSessions()
   }
 
+  applyChatSettingsPatchAll(patch: Partial<OrbitChatSettings>): number {
+    if (!patch || typeof patch !== 'object') return 0
+    let count = 0
+    for (const [id, sess] of this.sessions.entries()) {
+      const next: OrbitChatSession = {
+        ...sess,
+        settings: {
+          ...DEFAULT_ORBIT_CHAT_SETTINGS,
+          ...(sess.settings ?? {}),
+          ...patch,
+        },
+      }
+      this.sessions.set(id, next)
+      count++
+    }
+    if (count > 0) this.flushSessionsIndex()
+    return count
+  }
+
   deleteSession(sessionId: string): boolean {
     const existed = this.sessions.delete(sessionId)
     if (existed) {
       this.flushSessionsIndex()
-      if (this.sessionsDir) {
-        try {
-          rmSync(join(this.sessionsDir, `${sessionId}.json`), { force: true })
-        } catch {}
-      }
+      this.removeSessionMessages(sessionId)
     }
     return existed
   }

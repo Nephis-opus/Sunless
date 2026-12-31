@@ -44,11 +44,12 @@ export function check(text: string, events: Event[]): Proof[] {
     if (!hit || DENIED.test(text.slice(Math.max(0, hit.index! - 60), hit.index!)) || /^\S*\s*pushed (back|through|aside|out)\b/i.test(text.slice(hit.index!, hit.index! + 30))) continue
     const runs = steps.filter((s) => s.command && c.ran.test(s.command))
     const after = runs.filter((s) => s.seq > lastEdit)
-    const passed = after.filter((s) => s.exit === 0).pop()
-    if (passed) out.push({ claim: c.label, ok: true, text: `\`${passed.command}\` ran after the last edit, exit 0`, command: passed.command })
-    else if (after.length) {
-      const last = after[after.length - 1]
-      out.push({ claim: c.label, ok: false, text: `\`${last.command}\` exited ${last.exit ?? 'without a code'}`, command: last.command })
+    const last = after[after.length - 1]
+    if (last && last.exit === 0) out.push({ claim: c.label, ok: true, text: `\`${last.command}\` ran after the last edit, exit 0`, command: last.command })
+    else if (last) {
+      const earlierPass = after.slice(0, -1).some((s) => s.exit === 0)
+      const note = earlierPass ? ' (an earlier run passed)' : ''
+      out.push({ claim: c.label, ok: false, text: `\`${last.command}\` exited ${last.exit ?? 'without a code'}${note}`, command: last.command })
     } else if (runs.length) out.push({ claim: c.label, ok: false, text: 'the last matching command ran before the latest edit' })
     else out.push({ claim: c.label, ok: false, text: 'no matching command has run in this room' })
   }

@@ -384,8 +384,12 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
   const [aniMode, setAniMode] = useState<'sub' | 'dub'>('sub')
   const [aniQuality, setAniQuality] = useState<string>('best')
   const [playingEp, setPlayingEp] = useState<AniResolvedStream | null>(null)
+  const [resolvingEp, setResolvingEp] = useState<{ epNo: string; title: string; mode: 'sub' | 'dub' } | null>(null)
+  const [lastAttempt, setLastAttempt] = useState<{ anime: AniSearchResult; epNo: string; mode: 'sub' | 'dub'; quality: string } | null>(null)
+  const [pausedIdleEp, setPausedIdleEp] = useState<{ anime: AniSearchResult; epNo: string; mode: 'sub' | 'dub'; quality: string } | null>(null)
   const [termStage, setTermStage] = useState<'idle' | 'pick-anime' | 'pick-ep'>('idle')
   const [shellBusy, setShellBusy] = useState(false)
+  const reqSeqRef = useRef(0)
 
   // Sources: Bottom Comments panel state
   const [termHeight] = useState(215)
@@ -517,6 +521,7 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
     hlsRef.current = hls
     let networkRetries = 0
     let mediaRetries = 0
+    let retryTimer: number | null = null
     hls.loadSource(activeMedia.hlsUrl)
     hls.attachMedia(video)
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -532,9 +537,13 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
     })
     hls.on(Hls.Events.ERROR, (_ev, data) => {
       if (!data.fatal) return
-      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 2) {
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 3) {
         networkRetries += 1
-        hls.startLoad()
+        if (retryTimer !== null) window.clearTimeout(retryTimer)
+        retryTimer = window.setTimeout(() => {
+          retryTimer = null
+          if (hlsRef.current === hls) hls.startLoad()
+        }, 450 * networkRetries)
         return
       }
       if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
@@ -548,6 +557,7 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
       setActiveMedia((prev) => ({ ...prev, hlsUrl: undefined }))
     })
     return () => {
+      if (retryTimer !== null) window.clearTimeout(retryTimer)
       hls.destroy()
       if (hlsRef.current === hls) hlsRef.current = null
     }
@@ -575,11 +585,19 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
           hlsRef.current.destroy()
           hlsRef.current = null
         }
+        if (selectedAnime && playingEp) {
+          setPausedIdleEp({
+            anime: selectedAnime,
+            epNo: playingEp.epNo,
+            mode: playingEp.mode,
+            quality: playingEp.quality,
+          })
+        }
         setActiveMedia({ mode: 'none', src: '' })
         appendLine('info', '[player] Stream closed after 2 minutes away from Loregate.')
       }, 120_000)
     }
-  }, [active, activeMedia.mode])
+  }, [active, activeMedia.mode, selectedAnime, playingEp])
 
   useEffect(() => {
     return () => {
@@ -637,7 +655,7 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
         hls.destroy()
         if (previewHlsRef.current === hls) previewHlsRef.current = null
       }
-    } else if (activeMedia.src) {
+    } else if (activeMedia.src && !activeMedia.src.includes('/loregate/stream?')) {
       pv.src = activeMedia.src
     }
   }, [activeMedia.mode, activeMedia.hlsUrl, activeMedia.src])
@@ -1028,9 +1046,14 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
     mode: 'sub' | 'dub' = aniMode,
     quality: string = aniQuality,
     epList: AniEpisodeItem[] = aniEpisodes,
+    existingSeq?: number,
   ): Promise<{ ok: boolean; error?: string }> => {
+    const seq = existingSeq ?? ++reqSeqRef.current
     const epItem = epList.find((e) => e.epNo === epNo)
     setPlayerError(null)
+    setPausedIdleEp(null)
+    setLastAttempt({ anime, epNo, mode, quality })
+    setResolvingEp({ epNo, title: anime.title, mode })
     appendLine('info', `[anime] Resolving ${anime.title} · Ep ${epNo} (${mode}, ${quality})…`)
     try {
       const res = (await desk.call('loregate:ani:resolve', {
@@ -1040,6 +1063,8 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
         mode,
         quality,
       })) as AniResolvedStream
+      if (seq !== reqSeqRef.current) return { ok: false, error: 'Superseded' }
+      setResolvingEp(null)
       if (!res?.ok || !res.streamProxyUrl) {
         const msg = res?.error || 'Failed to resolve episode stream.'
         setPlayerError(msg)
@@ -1060,6 +1085,8 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
       )
       return { ok: true }
     } catch (e) {
+      if (seq !== reqSeqRef.current) return { ok: false, error: 'Superseded' }
+      setResolvingEp(null)
       const msg = reason(e)
       setPlayerError(msg)
       appendLine('err', msg)
@@ -1073,13 +1100,21 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
     modeOverride?: 'sub' | 'dub',
     qualOverride?: string,
   ): Promise<{ ok: boolean; error?: string }> => {
+    const seq = ++reqSeqRef.current
     setSelectedAnime(anime)
+    setAniEpisodes([])
+    setPlayingEp(null)
+    setPausedIdleEp(null)
+    setActiveMedia({ mode: 'none', src: '' })
     setPlayerError(null)
+    setResolvingEp({ epNo: autoEp || '', title: anime.title, mode: modeOverride ?? aniMode })
     appendLine('info', `[anime] Fetching episodes for "${anime.title}"…`)
     try {
       const eps = (await desk.call('loregate:ani:episodes', anime.id)) as AniEpisodeItem[]
+      if (seq !== reqSeqRef.current) return { ok: false, error: 'Superseded' }
       setAniEpisodes(eps)
       if (!eps.length) {
+        setResolvingEp(null)
         const msg = 'No episodes found for this title.'
         setPlayerError(msg)
         appendLine('err', msg)
@@ -1087,9 +1122,11 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
         return { ok: false, error: msg }
       }
       if (autoEp) {
+        const targetEp = eps.find((e) => e.epNo === autoEp)?.epNo ?? eps[0].epNo
         setTermStage('pick-ep')
-        return await playAnimeEpisode(anime, autoEp, modeOverride ?? aniMode, qualOverride ?? aniQuality, eps)
+        return await playAnimeEpisode(anime, targetEp, modeOverride ?? aniMode, qualOverride ?? aniQuality, eps, seq)
       }
+      setResolvingEp(null)
       setTermStage('pick-ep')
       const preview = eps.slice(0, 24).map((e) => e.epNo).join(', ')
       const more = eps.length > 24 ? ` … (${eps.length} total)` : ''
@@ -1099,6 +1136,8 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
       )
       return { ok: true }
     } catch (e) {
+      if (seq !== reqSeqRef.current) return { ok: false, error: 'Superseded' }
+      setResolvingEp(null)
       const msg = reason(e)
       setPlayerError(msg)
       appendLine('err', msg)
@@ -2016,21 +2055,6 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
                         )}
                       </video>
 
-                      {playerError && (
-                        <div className="loregate-player-error" role="alert">
-                          <span>{playerError}</span>
-                          {selectedAnime && playingEp && (
-                            <button
-                              type="button"
-                              className="btn small"
-                              onClick={() => void playAnimeEpisode(selectedAnime, playingEp.epNo, playingEp.mode, playingEp.quality)}
-                            >
-                              Retry
-                            </button>
-                          )}
-                        </div>
-                      )}
-
                       {/* Hidden lightweight preview video for instant timeline thumbnails */}
                       <video
                         ref={previewVideoRef}
@@ -2338,6 +2362,30 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
                       allowFullScreen
                       style={{ width: '100%', height: '100%', border: 'none', background: '#000' }}
                     />
+                  ) : pausedIdleEp ? (
+                    <div className="orbit-scripts-empty" style={{ border: 'none', background: 'transparent' }}>
+                      <p style={{ color: 'var(--ink)', fontWeight: 600, fontSize: 13.5 }}>
+                        Stream paused while away
+                      </p>
+                      <p>
+                        {pausedIdleEp.anime.title} · Ep {pausedIdleEp.epNo} ({pausedIdleEp.mode})
+                      </p>
+                      <button
+                        type="button"
+                        className="btn small"
+                        style={{ marginTop: 8 }}
+                        onClick={() =>
+                          void playAnimeEpisode(
+                            pausedIdleEp.anime,
+                            pausedIdleEp.epNo,
+                            pausedIdleEp.mode,
+                            pausedIdleEp.quality,
+                          )
+                        }
+                      >
+                        Resume Ep {pausedIdleEp.epNo}
+                      </button>
+                    </div>
                   ) : (
                     <div className="orbit-scripts-empty" style={{ border: 'none', background: 'transparent' }}>
                       <p style={{ color: 'var(--ink)', fontWeight: 600, fontSize: 13.5 }}>
@@ -2346,6 +2394,52 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
                       <p>
                         Use the search bar above to pick an anime and start watching.
                       </p>
+                    </div>
+                  )}
+
+                  {resolvingEp && !playerError && (
+                    <div className="loregate-player-error" role="status" style={{ background: 'rgba(5, 5, 6, 0.86)' }}>
+                      <span style={{ color: 'var(--ink)', font: '500 12.5px var(--mono)' }}>
+                        Loading {resolvingEp.title}
+                        {resolvingEp.epNo ? ` · Ep ${resolvingEp.epNo}` : ''}
+                        {resolvingEp.epNo ? ` (${resolvingEp.mode})` : ''}…
+                      </span>
+                    </div>
+                  )}
+
+                  {playerError && (
+                    <div className="loregate-player-error" role="alert">
+                      <span>{playerError}</span>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        {(lastAttempt || (selectedAnime && playingEp)) && (
+                          <button
+                            type="button"
+                            className="btn small"
+                            onClick={() => {
+                              const t = lastAttempt ?? {
+                                anime: selectedAnime!,
+                                epNo: playingEp!.epNo,
+                                mode: playingEp!.mode,
+                                quality: playingEp!.quality,
+                              }
+                              void playAnimeEpisode(t.anime, t.epNo, t.mode, t.quality)
+                            }}
+                          >
+                            Retry
+                          </button>
+                        )}
+                        {lastAttempt && lastAttempt.mode === 'dub' && (
+                          <button
+                            type="button"
+                            className="btn small quiet"
+                            onClick={() =>
+                              void playAnimeEpisode(lastAttempt.anime, lastAttempt.epNo, 'sub', lastAttempt.quality)
+                            }
+                          >
+                            Try Sub
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
                   </div>

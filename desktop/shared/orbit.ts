@@ -41,6 +41,7 @@ export interface DatacatCreatorRow {
   profileCreatedAt: string
   extractedUpdateAt: string
   topTags: Array<{ name: string; slug: string; count: number }>
+  formerName?: string
 }
 
 export interface DatacatTagOption {
@@ -110,10 +111,27 @@ export interface DatacatArchiveParams {
   limit?: number
   offset?: number
   sort?: DatacatArchiveSort
+  sortBy?: 'chat_count' | 'creation_date'
   search?: string
   tag?: string
+  creatorId?: string
+  byCreator?: boolean
+  availability?: 'all' | 'unavailable'
   hideDegraded?: boolean
   forceRefresh?: boolean
+}
+
+export interface DatacatCreatorInfoResult {
+  ok: boolean
+  creatorId: string
+  userName?: string
+  avatar?: string
+  followersCount: number
+  charCount: number
+  totalChats: number
+  totalMessages: number
+  error?: string
+  status?: number
 }
 
 export interface DatacatArchiveResult {
@@ -123,6 +141,8 @@ export interface DatacatArchiveResult {
   hasMore: boolean
   offset: number
   limit: number
+  unavailableTotal?: number
+  resolvedCreator?: { creatorId: string; userName: string }
   error?: string
   status?: number
 }
@@ -657,12 +677,413 @@ export interface OrbitChatSettings {
   presPenalty: number
   memorySummary: string
   lastSummarizedMsgId?: string
+  lastSummarizedHash?: string
   summaryPreset?: 'fast' | 'balanced' | 'best'
+  webSearch?: boolean
   enableAutoscroll: boolean
   textStreaming: boolean
   customBg: string
   bgOpacity: number
   bgBlur: number
+}
+
+export type OrbitRpgModuleId =
+  | 'episodes'
+  | 'scene_psyche'
+  | 'memories'
+  | 'dice_stats'
+  | 'gear_status'
+  | 'phone_sim'
+
+export type OrbitRpgGenrePreset = 'romance' | 'fantasy' | 'mystery' | 'custom'
+export type OrbitRpgDiceMode = 'prompt' | 'auto' | 'manual'
+export type OrbitRpgArcPace = 'slow' | 'medium' | 'fast'
+export type OrbitRpgWeather = 'clear' | 'rain' | 'storm' | 'petals' | 'night' | 'fog'
+export type OrbitRpgBodyZone = 'head' | 'torso' | 'l_arm' | 'r_arm' | 'l_leg' | 'r_leg'
+export type OrbitRpgInjurySeverity = 'healthy' | 'scratched' | 'injured' | 'critical'
+export type OrbitRpgCheckBand = 'crit_fail' | 'fail' | 'partial' | 'success' | 'crit_success'
+
+export interface OrbitRpgInnerThought {
+  speaker: string
+  text: string
+}
+
+export interface OrbitRpgEmotionLogEntry {
+  surface: string
+  trueEmotion: string
+  intensity: number
+  trigger?: string
+  clock: string
+}
+
+export interface OrbitRpgRelationshipEntry {
+  delta: number
+  dimension?: string
+  reason: string
+  clock: string
+}
+
+export interface OrbitRpgBondStats {
+  affection: number
+  trust: number
+  chemistry: number
+  comfort: number
+  respect: number
+  curiosity: number
+  tension: number
+}
+
+export type OrbitRpgCommitmentStage = 'none' | 'dating' | 'exclusive' | 'living_together' | 'married'
+export type OrbitRpgIntentId = 'flirt' | 'tease' | 'open_up' | 'reassure' | 'apologize'
+export type OrbitVnAccentId = 'alabaster' | 'bone' | 'crimson' | 'amber' | 'slate' | 'jade'
+export type OrbitVnMoodId = 'calm' | 'warm' | 'tense' | 'melancholy' | 'romantic' | 'combat' | 'night'
+export type OrbitVnPresentationMode = 'stage' | 'log'
+export type OrbitVnCharacterDisplay = 'auto' | 'portrait' | 'cinema'
+export type OrbitRpgScoringMode = 'judge' | 'single_pass'
+export type OrbitRpgContentRating = 'soft' | 'mature' | 'explicit'
+
+export type OrbitVnExpressionId =
+  | 'neutral'
+  | 'happy'
+  | 'smirk'
+  | 'laughing'
+  | 'sad'
+  | 'crying'
+  | 'angry'
+  | 'annoyed'
+  | 'surprised'
+  | 'scared'
+  | 'blush'
+  | 'loving'
+  | 'flirty'
+  | 'smitten'
+  | 'yearning'
+  | 'sultry'
+  | 'aroused'
+  | 'embarrassed'
+  | 'thinking'
+  | 'determined'
+  | 'sleepy'
+  | 'teasing'
+  | 'shy'
+  | 'guilty'
+  | 'relieved'
+
+export interface OrbitVnSpriteSlot {
+  url: string
+  minWarmth?: number
+}
+
+export interface OrbitVnOutfitSet {
+  id: string
+  label: string
+  minWarmth?: number
+  requiredFlag?: string
+  modelSelectable?: boolean
+  intimateDefault?: boolean
+  slots: Partial<Record<OrbitVnExpressionId, OrbitVnSpriteSlot>>
+}
+
+export interface OrbitVnSpriteMap {
+  activeOutfitId: string
+  outfits: Record<string, OrbitVnOutfitSet>
+}
+
+export interface OrbitVnSceneCatalogEntry {
+  id: string
+  label: string
+  outdoor: boolean
+  hasDay: boolean
+  hasNight: boolean
+  defaultWarmth: number
+  keywords: string[]
+}
+
+export interface OrbitVnCustomScene {
+  id: string
+  label: string
+  dayUrl: string
+  nightUrl?: string
+  outdoor?: boolean
+  minWarmth?: number
+}
+
+export interface OrbitVnBgResolution {
+  id: string
+  label: string
+  url: string
+  isNight: boolean
+  applyNightGrade: boolean
+  outdoor: boolean
+  source: 'tag' | 'location' | 'text' | 'world-default'
+}
+
+export interface OrbitVnSceneTag {
+  expression?: string
+  background?: string
+  mood?: OrbitVnMoodId
+  outfit?: string
+  speaker?: string
+}
+
+export interface OrbitVnCgEntry {
+  id: string
+  title: string
+  url: string
+  minWarmth?: number
+  requiredFlag?: string
+  unlocked?: boolean
+}
+
+export interface OrbitRpgWorldClock {
+  day: number
+  weekdayIdx: number
+  season: 'Spring' | 'Summer' | 'Autumn' | 'Winter'
+  phase: 'morning' | 'afternoon' | 'evening' | 'night'
+  energy: number
+  maxEnergy: number
+}
+
+export interface OrbitRpgRememberedFact {
+  id: string
+  text: string
+  clock: string
+  pinned?: boolean
+}
+
+export interface OrbitRpgDateState {
+  active: boolean
+  title: string
+  stakes: boolean
+  agenda?: string
+  rapport: number
+  turns: number
+  verdict?: 'great' | 'good' | 'awkward' | 'walkout'
+}
+
+export interface OrbitRpgAftercareState {
+  active: boolean
+  turnsLeft: number
+  verdict?: 'tender' | 'awkward' | 'cold'
+}
+
+export interface OrbitRpgRule {
+  id: string
+  name: string
+  enabled: boolean
+  repeatable?: boolean
+  fired?: boolean
+  condition: {
+    type: 'warmth_gte' | 'stat_gte' | 'flag_set' | 'phase_is' | 'episode_gte' | 'has_item'
+    stat?: keyof OrbitRpgBondStats
+    value: string | number
+  }
+  action: {
+    type: 'set_flag' | 'remember_fact' | 'unlock_cg' | 'notify' | 'send_text'
+    value: string
+  }
+}
+
+export interface OrbitRpgMemoryEntry {
+  id: string
+  fact: string
+  voice: string
+  emotion?: string
+  clock: string
+  pinned?: boolean
+}
+
+export interface OrbitRpgBodyPartState {
+  severity: OrbitRpgInjurySeverity
+  note: string
+}
+
+export interface OrbitRpgActorState {
+  name: string
+  isUser?: boolean
+  surfaceEmotion: string
+  trueEmotion: string
+  intensity: number
+  trigger?: string
+  passingMood?: string
+  unmetNeed?: string
+  privateIntention?: string
+  bond?: OrbitRpgBondStats
+  commitment?: OrbitRpgCommitmentStage
+  tensionWarning?: number
+  breakupScar?: boolean
+  likes?: string[]
+  dislikes?: string[]
+  loveLanguage?: string
+  expression?: OrbitVnExpressionId
+  outfitId?: string
+  sprites?: OrbitVnSpriteMap
+  emotionLog: OrbitRpgEmotionLogEntry[]
+  relationshipLabel: string
+  trust: number
+  relationshipLog: OrbitRpgRelationshipEntry[]
+  hp: number
+  maxHp: number
+  energy: number
+  maxEnergy: number
+  stats: Record<string, number>
+  body: Record<OrbitRpgBodyZone, OrbitRpgBodyPartState>
+  needs: {
+    hunger: number
+    fatigue: number
+  }
+  memories: OrbitRpgMemoryEntry[]
+}
+
+export interface OrbitRpgEpisode {
+  number: number
+  title: string
+  plan: string
+  events: string[]
+  summary?: string
+  closedAt?: number
+  messageCount: number
+}
+
+export interface OrbitRpgArc {
+  id: string
+  title: string
+  type: string
+  goals: string[]
+  pace: OrbitRpgArcPace
+  episodeNumbers: number[]
+}
+
+export interface OrbitRpgItem {
+  id: string
+  name: string
+  category: string
+  equipped: boolean
+  keyItem: boolean
+  qty: number
+  note?: string
+  pinned?: boolean
+}
+
+export interface OrbitRpgAbility {
+  id: string
+  name: string
+  description: string
+  cost: string
+  cooldown?: string
+  pinned?: boolean
+}
+
+export interface OrbitRpgPendingCheck {
+  id: string
+  stat: string
+  dc: number
+  reason: string
+  actor?: string
+  rolled?: boolean
+  die?: number
+  modifier?: number
+  total?: number
+  band?: OrbitRpgCheckBand
+}
+
+export interface OrbitRpgPhoneContact {
+  name: string
+  number: string
+  unknown?: boolean
+  muted?: boolean
+}
+
+export interface OrbitRpgPhoneMessage {
+  id: string
+  from: string
+  to: string
+  text: string
+  clock: string
+  read: boolean
+  anonymous?: boolean
+}
+
+export interface OrbitRpgPhonePostReply {
+  author: string
+  text: string
+  clock: string
+}
+
+export interface OrbitRpgPhonePost {
+  id: string
+  author: string
+  handle: string
+  text: string
+  clock: string
+  likes: number
+  liked?: boolean
+  replies: OrbitRpgPhonePostReply[]
+}
+
+export interface OrbitRpgState {
+  scene: {
+    location: string
+    clock: string
+    weather: OrbitRpgWeather
+    mood: string
+    bgId?: string
+    vnMood?: OrbitVnMoodId
+    activeSpeaker?: string
+  }
+  worldClock?: OrbitRpgWorldClock
+  actors: Record<string, OrbitRpgActorState>
+  episodes: OrbitRpgEpisode[]
+  currentEpisode: number
+  episodeThreshold: number
+  arcs: OrbitRpgArc[]
+  inventory: OrbitRpgItem[]
+  currency: {
+    name: string
+    amount: number
+  }
+  abilities: OrbitRpgAbility[]
+  pendingCheck?: OrbitRpgPendingCheck | null
+  choices: string[]
+  rememberedFacts?: OrbitRpgRememberedFact[]
+  storyFlags?: string[]
+  activeDate?: OrbitRpgDateState | null
+  aftercare?: OrbitRpgAftercareState | null
+  rules?: OrbitRpgRule[]
+  customScenes?: OrbitVnCustomScene[]
+  sceneWarmthLocks?: Record<string, number>
+  cgGallery?: OrbitVnCgEntry[]
+  bgmTracks?: Partial<Record<OrbitVnMoodId, { title: string; url: string }>>
+  phone: {
+    contacts: OrbitRpgPhoneContact[]
+    messages: OrbitRpgPhoneMessage[]
+    posts: OrbitRpgPhonePost[]
+    unreadCount: number
+  }
+}
+
+export interface OrbitRpgConfig {
+  enabled: boolean
+  preset: OrbitRpgGenrePreset
+  presentation?: OrbitVnPresentationMode
+  characterDisplay?: OrbitVnCharacterDisplay
+  vnCharacterImage?: string
+  vnPersonaImage?: string
+  autoCutout?: boolean
+  vnCutoutBypass?: Record<string, boolean>
+  accent?: OrbitVnAccentId
+  scoringMode?: OrbitRpgScoringMode
+  judgeModel?: string
+  contentRating?: OrbitRpgContentRating
+  antiSlop?: boolean
+  enableBgm?: boolean
+  attachedLorebookIds?: string[]
+  modules: Record<OrbitRpgModuleId, boolean>
+  diceMode: OrbitRpgDiceMode
+  showInnerThoughts: boolean
+  showActionChips: boolean
+  enableSfx: boolean
+  syncWeatherToPond: boolean
 }
 
 export interface OrbitChatSwipe {
@@ -671,11 +1092,18 @@ export interface OrbitChatSwipe {
   content: string
   reasoning?: string
   timestamp: number
+  rpgSnapshot?: OrbitRpgState
+  rpgDelta?: string[]
+  innerThoughts?: OrbitRpgInnerThought[]
+  rpgCheck?: OrbitRpgPendingCheck | null
+  rpgEpisodeStart?: number
+  vnTag?: OrbitVnSceneTag | null
 }
 
 export interface OrbitChatMessage {
   id: string
   upstreamMessageId?: number
+  syncPending?: boolean
   role: 'user' | 'assistant'
   author: string
   avatar?: string
@@ -684,11 +1112,32 @@ export interface OrbitChatMessage {
   timestamp: number
   swipes?: OrbitChatSwipe[]
   swipeIdx?: number
+  rpgSnapshot?: OrbitRpgState
+  rpgDelta?: string[]
+  innerThoughts?: OrbitRpgInnerThought[]
+  rpgCheck?: OrbitRpgPendingCheck | null
+  rpgEpisodeStart?: number
+  vnTag?: OrbitVnSceneTag | null
+  intent?: OrbitRpgIntentId | null
+}
+
+export interface OrbitChatBookmark {
+  id: string
+  msgId: string
+  label: string
+  createdAt: number
 }
 
 export interface OrbitChatSession {
   id: string
   upstreamChatId?: number
+  localOnly?: boolean
+  parentSessionId?: string
+  branchPointMsgId?: string
+  branchName?: string
+  bookmarks?: OrbitChatBookmark[]
+  rpg?: OrbitRpgConfig
+  rpgState?: OrbitRpgState
   botId: string
   botName: string
   botAvatar: string
@@ -885,6 +1334,50 @@ export interface OrbitSamplingParams {
 }
 
 export const ORBIT_SAMPLING_DEFAULTS_KEY = 'orbit:rp-sampling-defaults:v1'
+export const ORBIT_RP_DEFAULTS_KEY = 'orbit:rp-prompt-defaults:v1'
+
+export type OrbitPromptDefaultsPatch = Partial<
+  Pick<OrbitChatSettings, 'globalPromptPreset' | 'customSystemPrompt' | 'prefill' | 'forbiddenWords' | 'webSearch'>
+>
+
+export function sanitizeOrbitPromptDefaultsPatch(raw: unknown): OrbitPromptDefaultsPatch {
+  if (!raw || typeof raw !== 'object') return {}
+  const src = raw as Record<string, unknown>
+  const out: OrbitPromptDefaultsPatch = {}
+  if (src.globalPromptPreset === 'Standard' || src.globalPromptPreset === 'Ultimate' || src.globalPromptPreset === 'Custom') {
+    out.globalPromptPreset = src.globalPromptPreset
+  }
+  if (typeof src.customSystemPrompt === 'string') {
+    out.customSystemPrompt = src.customSystemPrompt.slice(0, 24_000)
+  }
+  if (typeof src.prefill === 'string') {
+    out.prefill = src.prefill.slice(0, 2_000)
+  }
+  if (Array.isArray(src.forbiddenWords)) {
+    out.forbiddenWords = src.forbiddenWords
+      .map((w) => String(w ?? '').trim())
+      .filter(Boolean)
+      .slice(0, 200)
+  }
+  if (typeof src.webSearch === 'boolean') {
+    out.webSearch = src.webSearch
+  }
+  return out
+}
+
+export function isKimiModelId(modelId?: string | null): boolean {
+  const clean = String(modelId ?? '').trim().toLowerCase()
+  return clean.startsWith('kimi/') || clean.startsWith('kimi-') || clean === 'kimi'
+}
+
+export function applyKimiWebSearchModelId(modelId: string, webSearch?: boolean): string {
+  const clean = String(modelId ?? '').trim()
+  if (!clean || !isKimiModelId(clean)) return clean
+  const hasSuffix = /-search$/i.test(clean)
+  if (webSearch === true) return hasSuffix ? clean : `${clean}-search`
+  if (webSearch === false && hasSuffix) return clean.replace(/-search$/i, '')
+  return clean
+}
 
 export const ORBIT_GENERATION_KEYS = [
   'contextSize',
@@ -1102,6 +1595,7 @@ export function computeCharacterTokenCounts(input: {
 
 export function parseSillyTavernCardJson(raw: unknown): {
   name: string
+  chat_name: string
   description: string
   personality: string
   scenario: string
@@ -1117,7 +1611,24 @@ export function parseSillyTavernCardJson(raw: unknown): {
       ? (obj.data as Record<string, any>)
       : obj
 
-  const name = String(d.name ?? d.char_name ?? '').trim()
+  const ext = d.extensions && typeof d.extensions === 'object' ? (d.extensions as Record<string, any>) : {}
+  const extSunless = ext.sunless && typeof ext.sunless === 'object' ? (ext.sunless as Record<string, any>) : {}
+  const extJanitor = ext.janitorai && typeof ext.janitorai === 'object' ? (ext.janitorai as Record<string, any>) : {}
+
+  const rawTitle = String(extSunless.title ?? d.title ?? '').trim()
+  const rawName = String(d.name ?? d.char_name ?? '').trim()
+  const rawChatName = String(
+    extSunless.chat_name ?? extJanitor.chat_name ?? d.chat_name ?? d.chatName ?? d.nickname ?? '',
+  ).trim()
+
+  const name = rawTitle || rawName
+  const chat_name =
+    rawChatName && rawChatName !== name
+      ? rawChatName
+      : rawTitle && rawName && rawName !== rawTitle
+        ? rawName
+        : ''
+
   const description = String(d.description ?? d.creator_notes ?? '').trim()
   const personality = String(d.personality ?? d.char_persona ?? '').trim()
   const scenario = String(d.scenario ?? d.world_scenario ?? '').trim()
@@ -1130,7 +1641,7 @@ export function parseSillyTavernCardJson(raw: unknown): {
   if (!name && !description && !personality && !scenario && !first_message && !example_dialogs) {
     return null
   }
-  return { name, description, personality, scenario, first_message, alternate_greetings, example_dialogs, tags }
+  return { name, chat_name, description, personality, scenario, first_message, alternate_greetings, example_dialogs, tags }
 }
 
 export type OrbitEventTheme = 'xmas' | 'ny2025' | 'kinktober' | 'valentine' | 'passport' | 'spring'
@@ -1334,11 +1845,15 @@ export function buildSillyTavernV2Payload(card: OrbitCard): Record<string, unkno
     seen.add(key)
     altGreetings.push(text)
   }
+  const title = (card.name || '').trim() || (card.chatName || '').trim() || 'Character'
+  const chatName = (card.chatName || '').trim()
+  const distinctChatName = chatName && chatName !== title ? chatName : ''
   return {
     spec: 'chara_card_v2',
     spec_version: '2.0',
     data: {
-      name: card.chatName || card.name || 'Character',
+      name: title,
+      ...(distinctChatName ? { nickname: distinctChatName, chat_name: distinctChatName } : {}),
       description: card.description || '',
       personality: card.personality || '',
       scenario: card.scenario || '',
@@ -1356,6 +1871,12 @@ export function buildSillyTavernV2Payload(card: OrbitCard): Record<string, unkno
         janitor_bot_id: card.id,
         tokens: card.tokens,
         exported_at: Math.floor(Date.now() / 1000),
+        sunless: {
+          title,
+          chat_name: distinctChatName,
+          bot_id: card.id,
+        },
+        ...(distinctChatName ? { janitorai: { chat_name: distinctChatName } } : {}),
       },
     },
   }
@@ -1510,28 +2031,51 @@ export function buildOrbitChatTurns(
   const maxContextTokens = Math.max(2048, Number(settings.contextSize) || 128000)
   const est = (text: string) => Math.ceil((text || '').length / 3.5)
 
-  let used = est(system)
+  const prefill = settings.prefill && settings.prefill !== 'Off' && settings.prefill.trim()
+    ? settings.prefill.trim()
+    : ''
+  let used = est(system) + (prefill ? est(prefill) : 0)
+
   const firstTurn = history[0]
   const rest = history.slice(1)
-  if (firstTurn) used += est(firstTurn.content)
+  const latestTurn = rest.length > 0 ? rest[rest.length - 1] : null
+  const older = rest.length > 1 ? rest.slice(0, -1) : []
+
+  // Always reserve the newest turn first so a tight context budget never drops the latest prompt.
+  if (latestTurn) used += est(latestTurn.content)
+
+  let keepFirst = false
+  if (firstTurn) {
+    const firstTokens = est(firstTurn.content)
+    if (!latestTurn || used + firstTokens < maxContextTokens) {
+      keepFirst = true
+      used += firstTokens
+    }
+  }
 
   const kept: OrbitChatMessage[] = []
-  for (let i = rest.length - 1; i >= 0; i--) {
-    const t = est(rest[i].content)
+  for (let i = older.length - 1; i >= 0; i--) {
+    const t = est(older[i].content)
     if (used + t < maxContextTokens) {
       used += t
-      kept.unshift(rest[i])
+      kept.unshift(older[i])
     } else {
       break
     }
   }
 
   const turns: { role: 'user' | 'assistant'; content: string }[] = []
-  if (firstTurn) turns.push({ role: firstTurn.role, content: replaceMacros(firstTurn.content, charName, userName, persona.pronouns) })
-  for (const m of kept) turns.push({ role: m.role, content: replaceMacros(m.content, charName, userName, persona.pronouns) })
-
-  if (settings.prefill && settings.prefill !== 'Off' && settings.prefill.trim()) {
-    turns.push({ role: 'assistant', content: replaceMacros(settings.prefill.trim(), charName, userName, persona.pronouns) })
+  if (firstTurn && keepFirst) {
+    turns.push({ role: firstTurn.role, content: replaceMacros(firstTurn.content, charName, userName, persona.pronouns) })
+  }
+  for (const m of kept) {
+    turns.push({ role: m.role, content: replaceMacros(m.content, charName, userName, persona.pronouns) })
+  }
+  if (latestTurn) {
+    turns.push({ role: latestTurn.role, content: replaceMacros(latestTurn.content, charName, userName, persona.pronouns) })
+  }
+  if (prefill) {
+    turns.push({ role: 'assistant', content: replaceMacros(prefill, charName, userName, persona.pronouns) })
   }
 
   return { system, turns }
@@ -1561,64 +2105,121 @@ Key Milestones:
 Active Threads & Secrets:
 - [Unresolved plot points, promises, debts, goals, hidden motives, or foreshadowing]`
 
+export function hashOrbitMessages(messages: OrbitChatMessage[]): string {
+  let h = 0x811c9dc5
+  const feed = (s: string) => {
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i)
+      h = Math.imul(h, 0x01000193)
+    }
+  }
+  for (const m of messages) {
+    feed(String(m.id || ''))
+    feed('\x1f')
+    feed(String(m.role || ''))
+    feed('\x1f')
+    const c = String(m.content || '')
+    feed(String(c.length))
+    feed('\x1f')
+    feed(c)
+    feed('\x1e')
+  }
+  return `${messages.length}:${(h >>> 0).toString(16).padStart(8, '0')}`
+}
+
 export function buildOrbitSummaryTurns(
   charNameRaw: string,
   persona: OrbitPersona,
   history: OrbitChatMessage[],
   existingSummary?: string,
   lastSummarizedMsgId?: string,
+  lastSummarizedHash?: string,
 ): {
   system: string
   turns: { role: 'user' | 'assistant'; content: string }[]
   incremental: boolean
+  invalidated: boolean
   upToDate: boolean
   msgCount: number
+  remainingCount: number
   inputChars: number
   lastMsgId: string
+  lastMsgHash: string
 } {
   const charName = charNameRaw || 'Character'
   const userName = persona.name || 'User'
   const system = replaceMacros(ORBIT_AUTO_SUMMARY_SYSTEM_PROMPT, charName, userName, persona.pronouns)
   const prev = String(existingSummary || '').trim()
-  const lastMsgId = history.length > 0 ? String(history[history.length - 1].id || '') : ''
 
-  // Incremental path: if we already have a summary and know where it ended, send only newer messages.
-  let sourceMsgs: OrbitChatMessage[] = history.slice(-120)
-  let incremental = false
+  // Verify the saved marker and prefix hash so edits/swipes/deletions invalidate incremental mode.
+  let markerIdx = -1
+  let invalidated = false
   if (prev && lastSummarizedMsgId) {
-    const markerIdx = history.findIndex((m) => m.id === lastSummarizedMsgId)
-    if (markerIdx >= 0) {
-      const newer = history.slice(markerIdx + 1)
-      if (newer.length === 0) {
-        return {
-          system,
-          turns: [],
-          incremental: true,
-          upToDate: true,
-          msgCount: 0,
-          inputChars: 0,
-          lastMsgId,
-        }
+    const idx = history.findIndex((m) => m.id === lastSummarizedMsgId)
+    if (idx < 0) {
+      invalidated = true
+    } else if (lastSummarizedHash) {
+      const currentHash = hashOrbitMessages(history.slice(0, idx + 1))
+      if (currentHash === lastSummarizedHash) {
+        markerIdx = idx
+      } else {
+        invalidated = true
       }
-      sourceMsgs = newer.slice(-120)
-      incremental = true
+    } else {
+      markerIdx = idx
     }
   }
 
+  let sourceStart = 0
+  let incremental = false
+  if (markerIdx >= 0) {
+    const newerCount = history.length - (markerIdx + 1)
+    if (newerCount === 0) {
+      const covered = history.slice(0, markerIdx + 1)
+      return {
+        system,
+        turns: [],
+        incremental: true,
+        invalidated: false,
+        upToDate: true,
+        msgCount: 0,
+        remainingCount: 0,
+        inputChars: 0,
+        lastMsgId: String(history[markerIdx].id || ''),
+        lastMsgHash: hashOrbitMessages(covered),
+      }
+    }
+    sourceStart = markerIdx + 1
+    incremental = true
+  }
+
+  // Batch chronologically from the oldest uncovered message so nothing is ever skipped silently.
+  const MAX_BATCH_MSGS = 120
   const MAX_CHARS = incremental ? 18_000 : 36_000
   const lines: string[] = []
   let totalChars = 0
-  for (let i = sourceMsgs.length - 1; i >= 0; i--) {
-    const m = sourceMsgs[i]
+  let lastIncludedIdx = sourceStart - 1
+  for (let i = sourceStart; i < history.length; i++) {
+    if (lines.length >= MAX_BATCH_MSGS) break
+    const m = history[i]
     const speaker = m.role === 'user' ? userName : charName
     const content = String(m.content || '').trim()
-    if (!content) continue
+    if (!content) {
+      lastIncludedIdx = i
+      continue
+    }
     const block = `${speaker}: ${content}`
     if (totalChars + block.length > MAX_CHARS && lines.length > 0) break
     lines.push(block)
     totalChars += block.length + 2
+    lastIncludedIdx = i
   }
-  lines.reverse()
+
+  const endIdx = Math.max(sourceStart, lastIncludedIdx)
+  const remainingCount = Math.max(0, history.length - (endIdx + 1))
+  const covered = history.length > 0 ? history.slice(0, endIdx + 1) : []
+  const lastMsgId = covered.length > 0 ? String(covered[covered.length - 1].id || '') : ''
+  const lastMsgHash = covered.length > 0 ? hashOrbitMessages(covered) : ''
 
   const parts: string[] = []
   if (prev) {
@@ -1630,9 +2231,11 @@ export function buildOrbitSummaryTurns(
       : `<transcript>\n${lines.join('\n\n')}\n</transcript>`,
   )
   parts.push(
-    incremental
-      ? 'Merge the new messages into the existing summary, overwriting outdated facts. Output ONLY the updated required sections.'
-      : 'Write the updated memory summary now using the exact required sections.',
+    invalidated
+      ? 'An earlier message changed since the previous summary. Rebuild the summary faithfully from the transcript above and discard any contradicted facts from the existing summary. Output ONLY the required sections.'
+      : incremental
+        ? 'Merge the new messages into the existing summary, overwriting outdated facts. Output ONLY the updated required sections.'
+        : 'Write the updated memory summary now using the exact required sections.',
   )
   const content = parts.join('\n\n')
 
@@ -1640,10 +2243,13 @@ export function buildOrbitSummaryTurns(
     system,
     turns: [{ role: 'user', content }],
     incremental,
+    invalidated,
     upToDate: false,
     msgCount: lines.length,
+    remainingCount,
     inputChars: content.length,
     lastMsgId,
+    lastMsgHash,
   }
 }
 
@@ -1653,10 +2259,74 @@ export type OrbitRpSegment =
   | { kind: 'italic'; children: OrbitRpSegment[] }
   | { kind: 'dialogue'; children: OrbitRpSegment[] }
   | { kind: 'spaced'; children: OrbitRpSegment[] }
+  | { kind: 'image'; alt: string; url: string }
+
+function isSafeEmbeddedImgUrl(raw: string): boolean {
+  const clean = String(raw || '').trim()
+  if (!clean) return false
+  if (!/^(?:https?:\/\/|bio-asset:\/\/|data:image\/)/i.test(clean)) return false
+  if (/[\r\n"'<>\\]/.test(clean)) return false
+  return true
+}
+
+const MD_IMG_RE = /!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/g
+const HTML_IMG_RE = /<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>/gi
+
+/** Extracts all safe embedded Markdown `![alt](url)` and HTML `<img src="url">` images from a greeting/message. */
+export function extractOrbitEmbeddedImages(text: string): Array<{ url: string; alt: string }> {
+  const raw = String(text || '')
+  if (!raw) return []
+  const found: Array<{ url: string; alt: string }> = []
+  const seen = new Set<string>()
+  const push = (url: string, alt: string) => {
+    const clean = url.trim()
+    if (!isSafeEmbeddedImgUrl(clean) || seen.has(clean)) return
+    seen.add(clean)
+    found.push({ url: clean, alt: alt.trim() })
+  }
+  let m: RegExpExecArray | null
+  MD_IMG_RE.lastIndex = 0
+  while ((m = MD_IMG_RE.exec(raw)) !== null) {
+    push(m[2] || '', m[1] || '')
+  }
+  HTML_IMG_RE.lastIndex = 0
+  while ((m = HTML_IMG_RE.exec(raw)) !== null) {
+    const url = m[1] || m[2] || m[3] || ''
+    const altMatch = m[0].match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+    push(url, altMatch?.[1] || altMatch?.[2] || '')
+  }
+  return found
+}
+
+/** Strips embedded Markdown/HTML images cleanly (used in VN Stage dialogue prose where art is shown on stage). */
+/** Strips Kimi/OpenAI inline web-search citation tokens (`\uE3A0cite🛠web_search:...\uE3A8` and `\uE200...\uE201`). */
+export function stripWebSearchCitations(text: string): string {
+  if (!text) return ''
+  const src = String(text)
+  if (!/[\uE000-\uF8FF]/.test(src)) return src
+  return src
+    .replace(
+      /[ \t]*\uE3A0[\s\S]*?\uE3A8|[ \t]*\uE200[\s\S]*?\uE201|[ \t]*[\uE000-\uF8FF]cite(?:[\uE000-\uF8FF]|\u{1F6E0})[\s\S]*?[\uE000-\uF8FF]/giu,
+      '',
+    )
+    .replace(/[ \t]+([.,!?;:])/g, '$1')
+    .replace(/[ \t]+\n/g, '\n')
+}
+
+export function stripOrbitEmbeddedImages(text: string): string {
+  const raw = String(text || '')
+  if (!raw) return ''
+  return raw
+    .replace(MD_IMG_RE, '')
+    .replace(HTML_IMG_RE, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
 
 /**
  * Recursive inline markdown parser for Orbit RP prose.
- * Preserves enclosing styles (italics, dialogue quotes, spaced notes) around **bold** spans
+ * Preserves enclosing styles (italics, dialogue quotes, spaced notes) around **bold** spans,
+ * parses Markdown/HTML images (`![alt](url)`, `<img src="...">`),
  * and renders `...` / ```...``` spans as clean slightly-smaller spaced text without code boxes.
  */
 export function parseOrbitRpInline(text: string, depth = 0): OrbitRpSegment[] {
@@ -1675,6 +2345,32 @@ export function parseOrbitRpInline(text: string, depth = 0): OrbitRpSegment[] {
   }
 
   while (i < text.length) {
+    // 0. Embedded Markdown image: ![alt](url)
+    if (text[i] === '!' && text[i + 1] === '[') {
+      const rest = text.slice(i)
+      const mdMatch = rest.match(/^!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/)
+      if (mdMatch && isSafeEmbeddedImgUrl(mdMatch[2])) {
+        flush()
+        out.push({ kind: 'image', alt: mdMatch[1].trim(), url: mdMatch[2].trim() })
+        i += mdMatch[0].length
+        continue
+      }
+    }
+
+    // 0b. Embedded HTML <img src="...">
+    if (text[i] === '<' && /^<img\b/i.test(text.slice(i, i + 5))) {
+      const rest = text.slice(i)
+      const htmlMatch = rest.match(/^<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>/i)
+      const url = htmlMatch ? (htmlMatch[1] || htmlMatch[2] || htmlMatch[3] || '').trim() : ''
+      if (htmlMatch && isSafeEmbeddedImgUrl(url)) {
+        const altMatch = htmlMatch[0].match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i)
+        flush()
+        out.push({ kind: 'image', alt: (altMatch?.[1] || altMatch?.[2] || '').trim(), url })
+        i += htmlMatch[0].length
+        continue
+      }
+    }
+
     // 1. Triple-backtick fenced blocks -> clean spaced text (strip optional language tag)
     if (text.startsWith('```', i)) {
       const end = text.indexOf('```', i + 3)
@@ -1912,6 +2608,12 @@ export function ensureMessageSwipes(msg: OrbitChatMessage): OrbitChatSwipe[] {
       content: msg.content,
       ...(msg.reasoning ? { reasoning: msg.reasoning } : {}),
       timestamp: msg.timestamp,
+      ...(msg.rpgSnapshot ? { rpgSnapshot: msg.rpgSnapshot } : {}),
+      ...(msg.rpgDelta ? { rpgDelta: msg.rpgDelta } : {}),
+      ...(msg.innerThoughts ? { innerThoughts: msg.innerThoughts } : {}),
+      ...(msg.rpgCheck !== undefined ? { rpgCheck: msg.rpgCheck } : {}),
+      ...(msg.rpgEpisodeStart !== undefined ? { rpgEpisodeStart: msg.rpgEpisodeStart } : {}),
+      ...(msg.vnTag !== undefined ? { vnTag: msg.vnTag } : {}),
     },
   ]
 }
@@ -1933,6 +2635,12 @@ export function appendMessageSwipe(msg: OrbitChatMessage, nextSwipe: OrbitChatSw
     ...(nextSwipe.reasoning ? { reasoning: nextSwipe.reasoning } : { reasoning: undefined }),
     timestamp: nextSwipe.timestamp,
     ...(nextSwipe.upstreamMessageId ? { upstreamMessageId: nextSwipe.upstreamMessageId } : {}),
+    rpgSnapshot: nextSwipe.rpgSnapshot,
+    rpgDelta: nextSwipe.rpgDelta,
+    innerThoughts: nextSwipe.innerThoughts,
+    rpgCheck: nextSwipe.rpgCheck,
+    rpgEpisodeStart: nextSwipe.rpgEpisodeStart,
+    vnTag: nextSwipe.vnTag,
     swipes,
     swipeIdx,
   }
@@ -1949,6 +2657,12 @@ export function switchMessageSwipe(msg: OrbitChatMessage, targetIdx: number): Or
     ...(active.reasoning ? { reasoning: active.reasoning } : { reasoning: undefined }),
     timestamp: active.timestamp,
     upstreamMessageId: active.upstreamMessageId,
+    rpgSnapshot: active.rpgSnapshot,
+    rpgDelta: active.rpgDelta,
+    innerThoughts: active.innerThoughts,
+    rpgCheck: active.rpgCheck,
+    rpgEpisodeStart: active.rpgEpisodeStart,
+    vnTag: active.vnTag,
     swipes,
     swipeIdx,
   }
@@ -1978,6 +2692,127 @@ export function deleteMessagesFrom(
     next: messages.slice(0, idx),
     removed: messages.slice(idx),
   }
+}
+
+function deepCloneJson<T>(val: T): T {
+  if (val === undefined || val === null) return val
+  return JSON.parse(JSON.stringify(val)) as T
+}
+
+/**
+ * Forks a local-only alternate RP timeline from `branchAtMsgId` (inclusive).
+ * Deep-clones messages, swipes, and RPG snapshots so the parent timeline is never mutated.
+ */
+export function buildOrbitBranchSession(
+  sourceSession: OrbitChatSession,
+  sourceMessages: OrbitChatMessage[],
+  branchAtMsgId: string,
+  opts?: { branchName?: string; now?: number; rand?: string },
+): { session: OrbitChatSession; messages: OrbitChatMessage[] } | null {
+  const idx = sourceMessages.findIndex((m) => m.id === branchAtMsgId)
+  if (idx < 0) return null
+
+  const now = opts?.now ?? Date.now()
+  const rand = (opts?.rand ?? Math.random().toString(36).slice(2, 6)).replace(/[^a-z0-9]/gi, '').slice(0, 6) || 'br'
+  const id = `${sourceSession.rpg?.enabled ? 'rpg_' : ''}br_${now.toString(36)}_${rand}`
+  const branchedMessages = deepCloneJson(sourceMessages.slice(0, idx + 1))
+
+  // Resolve the head RPG snapshot strictly at the fork point.
+  let headRpgState: OrbitRpgState | undefined
+  if (sourceSession.rpg?.enabled) {
+    for (let i = branchedMessages.length - 1; i >= 0; i--) {
+      if (branchedMessages[i].rpgSnapshot) {
+        headRpgState = deepCloneJson(branchedMessages[i].rpgSnapshot)
+        break
+      }
+    }
+    if (!headRpgState && sourceSession.rpgState) {
+      headRpgState = deepCloneJson(sourceSession.rpgState)
+    }
+  }
+
+  const nextSettings = deepCloneJson(sourceSession.settings)
+  // Keep summary marker only if it still falls inside the branched prefix and matches its hash.
+  if (nextSettings.lastSummarizedMsgId) {
+    const markerIdx = branchedMessages.findIndex((m) => m.id === nextSettings.lastSummarizedMsgId)
+    if (markerIdx < 0) {
+      nextSettings.lastSummarizedMsgId = ''
+      nextSettings.lastSummarizedHash = ''
+    } else if (
+      nextSettings.lastSummarizedHash &&
+      hashOrbitMessages(branchedMessages.slice(0, markerIdx + 1)) !== nextSettings.lastSummarizedHash
+    ) {
+      nextSettings.lastSummarizedMsgId = ''
+      nextSettings.lastSummarizedHash = ''
+    }
+  }
+
+  const lastMsg = branchedMessages[branchedMessages.length - 1]
+  const rawName = String(opts?.branchName ?? '').trim()
+  const branchName = (rawName || `Branch · Turn ${idx + 1}`).slice(0, 80)
+  const keptMsgIds = new Set(branchedMessages.map((m) => m.id))
+  const keptBookmarks = Array.isArray(sourceSession.bookmarks)
+    ? deepCloneJson(sourceSession.bookmarks.filter((b) => keptMsgIds.has(b.msgId)))
+    : undefined
+
+  const session: OrbitChatSession = {
+    ...deepCloneJson(sourceSession),
+    id,
+    upstreamChatId: undefined,
+    localOnly: true,
+    parentSessionId: sourceSession.id,
+    branchPointMsgId: branchAtMsgId,
+    branchName,
+    ...(keptBookmarks && keptBookmarks.length > 0 ? { bookmarks: keptBookmarks } : { bookmarks: undefined }),
+    createdAt: now,
+    updatedAt: now,
+    messageCount: branchedMessages.length,
+    lastMessagePreview: String(lastMsg?.content || '').trim().slice(0, 140),
+    messagesHydrated: true,
+    settings: nextSettings,
+    ...(headRpgState ? { rpgState: headRpgState } : { rpgState: undefined }),
+  }
+
+  return { session, messages: branchedMessages }
+}
+
+/** Returns the root session and all descendant timelines sharing the same lineage tree. */
+export function resolveOrbitTimelineFamily(
+  current: OrbitChatSession,
+  allSessions: OrbitChatSession[],
+): { root: OrbitChatSession; timelines: OrbitChatSession[] } {
+  const byId = new Map<string, OrbitChatSession>()
+  for (const s of allSessions) byId.set(s.id, s)
+  if (!byId.has(current.id)) byId.set(current.id, current)
+
+  let root = byId.get(current.id) ?? current
+  const seen = new Set<string>([root.id])
+  while (root.parentSessionId && byId.has(root.parentSessionId) && !seen.has(root.parentSessionId)) {
+    root = byId.get(root.parentSessionId)!
+    seen.add(root.id)
+  }
+
+  const childrenByParent = new Map<string, OrbitChatSession[]>()
+  for (const s of byId.values()) {
+    if (!s.parentSessionId) continue
+    const list = childrenByParent.get(s.parentSessionId)
+    if (list) list.push(s)
+    else childrenByParent.set(s.parentSessionId, [s])
+  }
+
+  const timelines: OrbitChatSession[] = []
+  const visited = new Set<string>()
+  const queue: OrbitChatSession[] = [root]
+  while (queue.length > 0) {
+    const node = queue.shift()!
+    if (visited.has(node.id)) continue
+    visited.add(node.id)
+    timelines.push(node)
+    const kids = (childrenByParent.get(node.id) ?? []).slice().sort((a, b) => a.createdAt - b.createdAt)
+    for (const k of kids) queue.push(k)
+  }
+
+  return { root, timelines }
 }
 
 export type OrbitScriptKind = 'lorebook' | 'script'
@@ -2226,9 +3061,32 @@ export function evaluateLorebookTriggers(
   messages: string[],
   defaultDepth = 3,
   simulatedMessageCount?: number,
+  opts?: {
+    rng?: () => number
+    conditionEvaluator?: (entry: OrbitLorebookEntry) => boolean
+  },
 ): LorebookTriggerMatch[] {
   const msgCount = simulatedMessageCount ?? messages.length
   const candidates: LorebookTriggerMatch[] = []
+  const rng = opts?.rng ?? Math.random
+
+  const passesProbability = (entry: OrbitLorebookEntry): boolean => {
+    const raw = entry.probability
+    const prob = Number.isFinite(raw) ? Math.max(0, Math.min(100, raw)) : 100
+    if (prob <= 0) return false
+    if (prob >= 100) return true
+    return rng() * 100 < prob
+  }
+
+  const passesCondition = (entry: OrbitLorebookEntry): boolean => {
+    if (entry.activationMode !== 'advanced') return true
+    const src = String(entry.conditionScript ?? '').trim()
+    if (!src) return true
+    if (opts?.conditionEvaluator) return Boolean(opts.conditionEvaluator(entry))
+    // Pure fallback when no VM evaluator is supplied (e.g. renderer preview)
+    if (/^(?:return\s+)?false\s*;?$/i.test(src)) return false
+    return true
+  }
 
   for (const entry of entries) {
     if (!entry.enabled) continue
@@ -2239,6 +3097,7 @@ export function evaluateLorebookTriggers(
     const tokens = entry.content.trim() ? Math.ceil(entry.content.trim().length / 4) : 0
 
     if (entry.constant) {
+      if (!passesProbability(entry) || !passesCondition(entry)) continue
       candidates.push({ entry, reason: 'constant', matchedKeys: ['[Constant]'], tokens })
       continue
     }
@@ -2260,6 +3119,7 @@ export function evaluateLorebookTriggers(
       if (logic === 3 && matchedSec.length < entry.secondaryKeys.length) continue
     }
 
+    if (!passesProbability(entry) || !passesCondition(entry)) continue
     candidates.push({ entry, reason: 'keyword', matchedKeys: matchedPrimary, tokens })
   }
 

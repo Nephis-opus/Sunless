@@ -890,11 +890,13 @@ export function AccessView({ say }: { say: (text: string) => void }) {
     ? `${binLabel} not installed`
     : online
       ? 'Online'
-      : needsLogin
-        ? 'Waiting for browser sign-in'
-        : status.state === 'error'
-          ? 'Error'
-          : 'Offline'
+      : status.state === 'starting'
+        ? 'Starting…'
+        : needsLogin
+          ? 'Waiting for browser sign-in'
+          : status.state === 'error'
+            ? 'Error'
+            : 'Offline'
 
   const idleEndpointHint = isTailscale
     ? 'Click Go live to get your permanent HTTPS link for JanitorAI.'

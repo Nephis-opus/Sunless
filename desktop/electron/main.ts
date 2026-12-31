@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, safeStorage, session, shell } from 'electron'
@@ -39,8 +39,11 @@ import { Toolbox } from './tools'
 import { Store, type Cipher } from './store'
 import {
   appendMessageSwipe,
+  applyKimiWebSearchModelId,
+  buildOrbitBranchSession,
   buildOrbitChatTurns,
   buildOrbitSummaryTurns,
+  sanitizeOrbitPromptDefaultsPatch,
   DEFAULT_ORBIT_CHAT_SETTINGS,
   extractOrbitSampling,
   JANI_WEB_URL,
@@ -57,15 +60,34 @@ import {
   type OrbitChatSession,
   type OrbitCreator,
   type OrbitPersona,
+  type OrbitRpgIntentId,
   type OrbitScript,
+  type OrbitVnSceneTag,
   type OrbitCreatorSearchParams,
   type OrbitSearchParams,
 } from '../shared/orbit'
+import {
+  applyRpgDirectorPatch,
+  buildRpgSystemPrompt,
+  buildRpgTurnExtractionPrompt,
+  createInitialRpgState,
+  parseRpgDirectorJson,
+  resolveHeadRpgState,
+  stripStreamingRpgTags,
+} from '../shared/rpg'
+import {
+  applyJudgeVerdict,
+  buildRelationshipJudgePrompt,
+  formatIntentCue,
+} from '../shared/vn'
 import type { RoomMeta } from '../shared/types'
 import { fetchSoundCloudAudio, matchMetadataToSoundCloud, resolveSoundCloudTrack, searchMusicCatalog } from './orbit/soundcloud'
 import {
   disposeDatacatClient,
   fetchDatacatArchive,
+  fetchDatacatCreatorArchive,
+  fetchDatacatCreatorInfo,
+  searchDatacatArchivedCreators,
   fetchDatacatCharacterMeta,
   fetchDatacatRanking,
   findDatacatCreatorRank,
@@ -243,13 +265,18 @@ function writeScriptOrderForBot(botId: string, scriptIds: string[]) {
   return map
 }
 
-function resolveBotScripts(botId: string): OrbitScript[] {
+function resolveBotScripts(botId: string, extraScriptIds?: string[]): OrbitScript[] {
   const botLower = String(botId || '').trim().toLowerCase()
-  if (!botLower) return []
+  const extraSet = new Set((extraScriptIds || []).map((id) => String(id || '').trim()).filter(Boolean))
+  if (!botLower && extraSet.size === 0) return []
   const list = orbitClient
     .getCachedScripts()
     .map((s) => liveScriptDrafts.get(s.id) ?? s)
-    .filter((s) => s.attachedCharacters.some((c) => String(c.id || '').trim().toLowerCase() === botLower))
+    .filter(
+      (s) =>
+        (botLower && s.attachedCharacters.some((c) => String(c.id || '').trim().toLowerCase() === botLower)) ||
+        extraSet.has(s.id),
+    )
   const savedOrder = readScriptOrderMap()[botLower]
   if (!savedOrder?.length) return list
   const rank = new Map(savedOrder.map((id, i) => [id, i]))
@@ -339,7 +366,7 @@ function pruneOrphanedBioAssets() {
     }
     const cutoff = Date.now() - 60_000
     for (const file of readdirSync(assetsDir)) {
-      if (referenced.has(file)) continue
+      if (file.startsWith('vn_') || referenced.has(file)) continue
       const full = join(assetsDir, file)
       try {
         const st = statSync(full)
@@ -1553,54 +1580,11 @@ function wire() {
 
   // ---- Orbit (Character Hub, SillyTavern Cards, Proxy Unmask & Dedicated RP Chat) ----
   const runOrbitTurn = async (sessionId: string, modelOverride?: string, retryTargetMsgId?: string) => {
-    let data = orbitStore.getSession(sessionId)
-    if (data?.session.upstreamChatId && (!data.session.messagesHydrated || data.messages.length === 0)) {
-      data = (await orbitClient.hydrateSessionUpstream(sessionId).catch(() => null)) ?? data
-    }
-    if (!data) throw new Error('Orbit chat session not found')
-    const { session, messages } = data
-    const card = (await orbitClient.fetchBotDetails(session.botId)) ?? orbitStore.getCard(session.botId)
-    if (!card) throw new Error('Character card not found')
-
+    // Register cancellation BEFORE any async hydration/card fetch so Stop works immediately.
     orbitChatRuns.get(sessionId)?.abort()
     const ac = new AbortController()
     orbitChatRuns.set(sessionId, ac)
     const runAuthGen = orbitClient.getAuthGeneration()
-
-    const personas = orbitStore.listPersonas()
-    const persona = personas.items.find((p) => p.id === session.personaId) ?? orbitStore.getActivePersona()
-    const retryIdx = retryTargetMsgId ? messages.findIndex((m) => m.id === retryTargetMsgId) : -1
-    const promptHistory = retryIdx >= 0 ? messages.slice(0, retryIdx) : messages
-
-    // Execute attached Scripts & Lorebooks in persisted priority order and inject mutated fields into this turn's prompt
-    const botScripts = resolveBotScripts(session.botId)
-    let effectiveCard = card
-    if (botScripts.length > 0) {
-      const exec = executeScriptsForTurn({
-        scripts: botScripts,
-        character: {
-          name: card.chatName || card.name,
-          personality: card.personality || '',
-          scenario: card.scenario || '',
-          example_dialogs: card.exampleDialogs || '',
-        },
-        messages: promptHistory.map((m) => ({ role: m.role, content: m.content })),
-        personaName: persona.name || 'User',
-      })
-      effectiveCard = {
-        ...card,
-        personality: exec.character.personality,
-        scenario: exec.character.scenario,
-        exampleDialogs: exec.character.example_dialogs,
-      }
-      lastScriptDebugBySession.set(sessionId, exec.results)
-      emit('orbit:script-debug-results', exec.results)
-    } else {
-      lastScriptDebugBySession.delete(sessionId)
-    }
-
-    const { system, turns } = buildOrbitChatTurns(effectiveCard, persona, promptHistory, session.settings)
-    const targetModel = (modelOverride || session.settings.model || '').trim() || 'default'
 
     const msgId = retryTargetMsgId || `msg_${Date.now().toString(36)}_${randomUUID().slice(0, 4)}`
     let accumulated = ''
@@ -1608,6 +1592,69 @@ function wire() {
     let lastEmit = 0
 
     try {
+      let data = orbitStore.getSession(sessionId)
+      if (data?.session.upstreamChatId && (!data.session.messagesHydrated || data.messages.length === 0)) {
+        data = (await orbitClient.hydrateSessionUpstream(sessionId).catch(() => null)) ?? data
+      }
+      if (ac.signal.aborted || orbitClient.getAuthGeneration() !== runAuthGen) return null
+      if (!data) throw new Error('Orbit chat session not found')
+      const { session, messages } = data
+      const card = (await orbitClient.fetchBotDetails(session.botId)) ?? orbitStore.getCard(session.botId)
+      if (ac.signal.aborted || orbitClient.getAuthGeneration() !== runAuthGen) return null
+      if (!card) throw new Error('Character card not found')
+
+      const personas = orbitStore.listPersonas()
+      const persona = personas.items.find((p) => p.id === session.personaId) ?? orbitStore.getActivePersona()
+      const retryIdx = retryTargetMsgId ? messages.findIndex((m) => m.id === retryTargetMsgId) : -1
+      const promptHistory = retryIdx >= 0 ? messages.slice(0, retryIdx) : messages
+
+      // Execute attached Scripts & Lorebooks (bot-attached + RPG session-attached) in persisted priority order
+      const botScripts = resolveBotScripts(session.botId, session.rpg?.attachedLorebookIds)
+      let effectiveCard = card
+      if (botScripts.length > 0) {
+        const exec = executeScriptsForTurn({
+          scripts: botScripts,
+          character: {
+            name: card.chatName || card.name,
+            personality: card.personality || '',
+            scenario: card.scenario || '',
+            example_dialogs: card.exampleDialogs || '',
+          },
+          messages: promptHistory.map((m) => ({ role: m.role, content: m.content })),
+          personaName: persona.name || 'User',
+        })
+        effectiveCard = {
+          ...card,
+          personality: exec.character.personality,
+          scenario: exec.character.scenario,
+          exampleDialogs: exec.character.example_dialogs,
+        }
+        lastScriptDebugBySession.set(sessionId, exec.results)
+        emit('orbit:script-debug-results', exec.results)
+      } else {
+        lastScriptDebugBySession.delete(sessionId)
+      }
+
+      const { system: baseSystem, turns } = buildOrbitChatTurns(effectiveCard, persona, promptHistory, session.settings)
+      const isRpg = Boolean(session.rpg?.enabled)
+      const charName = effectiveCard.chatName || effectiveCard.name || session.botName || 'Character'
+      const personaName = persona.name || session.personaName || 'User'
+      const baseRpgState = isRpg
+        ? (resolveHeadRpgState(promptHistory, session.rpgState) ?? createInitialRpgState(charName, personaName, session.rpg!))
+        : null
+      const recentAssistantTexts = promptHistory.filter((m) => m.role === 'assistant').slice(-3).map((m) => m.content)
+      const lastUserMsg = [...promptHistory].reverse().find((m) => m.role === 'user')
+      const rpgPrompt = isRpg
+        ? buildRpgSystemPrompt(session.rpg, baseRpgState, charName, personaName, {
+            recentAssistantTexts,
+            lastUserText: lastUserMsg?.content,
+            activeIntentCue: formatIntentCue(lastUserMsg?.intent),
+          })
+        : ''
+      const system = rpgPrompt ? `${baseSystem}\n\n${rpgPrompt}` : baseSystem
+      const rawModel = (modelOverride || session.settings.model || '').trim() || 'default'
+      const targetModel = applyKimiWebSearchModelId(rawModel, session.settings.webSearch)
+
       const result = await gateway.complete({
         model: targetModel,
         system,
@@ -1620,58 +1667,156 @@ function wire() {
           const now = Date.now()
           if (now - lastEmit >= 24) {
             lastEmit = now
-            emit('orbit:chat', { sessionId, messageId: msgId, kind: 'delta', delta, content: accumulated, reasoning })
+            const visibleContent = isRpg ? stripStreamingRpgTags(accumulated, false).visibleText : accumulated
+            emit('orbit:chat', { sessionId, messageId: msgId, kind: 'delta', delta, content: visibleContent, reasoning })
           }
         },
       })
 
       if (orbitClient.getAuthGeneration() !== runAuthGen) return null
-      const latest = orbitStore.getSession(sessionId)?.messages ?? messages
+      const latestData = orbitStore.getSession(sessionId)
+      // Never resurrect a session that was deleted while generation was running.
+      if (!latestData) return null
+      const latestSession = latestData.session
+      const latest = latestData.messages
       const existingTarget = retryTargetMsgId ? latest.find((m) => m.id === retryTargetMsgId) : undefined
+
+      let finalContent = accumulated.trim() || '...'
+      let rpgExtras: {
+        rpgSnapshot?: typeof baseRpgState extends null ? never : NonNullable<typeof baseRpgState>
+        rpgDelta?: string[]
+        innerThoughts?: Array<{ speaker: string; text: string }>
+        rpgCheck?: OrbitChatMessage['rpgCheck']
+        rpgEpisodeStart?: number
+        vnTag?: OrbitVnSceneTag | null
+      } = {}
+
+      if (isRpg && latestSession.rpg?.enabled && baseRpgState) {
+        const parsedStream = stripStreamingRpgTags(accumulated, true)
+        finalContent = parsedStream.visibleText || '...'
+        const patchObj = parseRpgDirectorJson(parsedStream.completedRpgRaw)
+        const applied = applyRpgDirectorPatch(
+          baseRpgState,
+          patchObj,
+          latestSession.rpg,
+          promptHistory.length + 1,
+          charName,
+          personaName,
+          parsedStream.vnTag,
+        )
+        let workingState = applied.nextState
+        let workingDeltas = [...applied.deltaLabels]
+
+        // App-Owned Judge Pass (default when scoringMode !== 'single_pass') — anti-cheese 7-stat scoring
+        if (latestSession.rpg.scoringMode !== 'single_pass' && lastUserMsg?.content) {
+          try {
+            const judgeBuilt = buildRelationshipJudgePrompt({
+              charName,
+              personaName,
+              userMessage: lastUserMsg.content,
+              assistantReply: finalContent,
+              intent: lastUserMsg.intent,
+              state: workingState,
+              config: latestSession.rpg,
+            })
+            const judgeAc = new AbortController()
+            const judgeTimer = setTimeout(() => judgeAc.abort(), 11000)
+            let judgeRaw = ''
+            try {
+              await gateway.complete({
+                model: (latestSession.rpg.judgeModel || '').trim() || targetModel,
+                system: judgeBuilt.system,
+                turns: [{ role: 'user', content: judgeBuilt.user }],
+                sampling: { temperature: 0.35, maxTokens: 260 },
+                signal: judgeAc.signal,
+                onDelta: (d, kind = 'content') => {
+                  if (kind !== 'reasoning') judgeRaw += d
+                },
+              })
+            } finally {
+              clearTimeout(judgeTimer)
+            }
+            const verdictObj = parseRpgDirectorJson(judgeRaw)
+            if (verdictObj) {
+              const judged = applyJudgeVerdict(workingState, verdictObj, latestSession.rpg, charName)
+              workingState = judged.nextState
+              if (judged.whispers.length > 0) {
+                workingDeltas = [...judged.whispers, ...workingDeltas].slice(0, 5)
+              }
+            }
+          } catch {
+            // Non-fatal: keep deterministic patch state cleanly if judge times out or errors
+          }
+        }
+
+        rpgExtras = {
+          rpgSnapshot: workingState,
+          ...(workingDeltas.length > 0 ? { rpgDelta: workingDeltas } : {}),
+          ...(parsedStream.innerThoughts.length > 0 ? { innerThoughts: parsedStream.innerThoughts } : {}),
+          ...(applied.pendingCheck ? { rpgCheck: applied.pendingCheck } : {}),
+          ...(applied.openedNewEpisode ? { rpgEpisodeStart: applied.openedNewEpisode } : {}),
+          ...(parsedStream.vnTag ? { vnTag: parsedStream.vnTag } : {}),
+        }
+      }
 
       if (existingTarget) {
         if (existingTarget.upstreamMessageId) {
-          await orbitClient.setChatMessageMainUpstream(session, existingTarget.upstreamMessageId, false).catch(() => {})
+          await orbitClient.setChatMessageMainUpstream(latestSession, existingTarget.upstreamMessageId, false).catch(() => {})
         }
         const swipeId = `sw_${Date.now().toString(36)}_${randomUUID().slice(0, 4)}`
         const draftSwipeMsg: OrbitChatMessage = {
           id: swipeId,
           role: 'assistant',
-          author: card.chatName || card.name,
+          author: charName,
           avatar: card.avatar,
-          content: accumulated.trim() || '...',
+          content: finalContent,
           ...(reasoning.trim() ? { reasoning: reasoning.trim() } : {}),
+          ...rpgExtras,
           timestamp: Date.now(),
         }
-        const syncedSwipe = await orbitClient.pushChatMessageUpstream(session, draftSwipeMsg).catch(() => draftSwipeMsg)
+        const syncedSwipe = await orbitClient.pushChatMessageUpstream(latestSession, draftSwipeMsg).catch(() => ({ ...draftSwipeMsg, syncPending: true }))
         if (orbitClient.getAuthGeneration() !== runAuthGen) return null
-        const updatedBotMsg = appendMessageSwipe(existingTarget, {
+        // Re-read after async upload so deleted chats never reappear and concurrent setting edits stick.
+        const freshAfterSwipe = orbitStore.getSession(sessionId)
+        if (!freshAfterSwipe) return null
+        const targetAfterSwipe = freshAfterSwipe.messages.find((m) => m.id === existingTarget.id) ?? existingTarget
+        const updatedBotMsg = appendMessageSwipe(targetAfterSwipe, {
           id: syncedSwipe.id,
           ...(syncedSwipe.upstreamMessageId ? { upstreamMessageId: syncedSwipe.upstreamMessageId } : {}),
           content: syncedSwipe.content,
           ...(syncedSwipe.reasoning ? { reasoning: syncedSwipe.reasoning } : {}),
+          ...rpgExtras,
           timestamp: syncedSwipe.timestamp,
         })
-        const nextMsgs = latest.map((m) => (m.id === updatedBotMsg.id ? updatedBotMsg : m))
-        orbitStore.saveSession(session, nextMsgs)
-        emit('orbit:chat', { sessionId, messageId: updatedBotMsg.id, kind: 'done', message: updatedBotMsg, model: result.model })
+        const nextMsgs = freshAfterSwipe.messages.map((m) => (m.id === updatedBotMsg.id ? updatedBotMsg : m))
+        const mergedSwipeSession: OrbitChatSession = isRpg && rpgExtras.rpgSnapshot
+          ? { ...freshAfterSwipe.session, localOnly: true, rpgState: rpgExtras.rpgSnapshot, updatedAt: Date.now() }
+          : freshAfterSwipe.session
+        const savedSess = orbitStore.saveSession(mergedSwipeSession, nextMsgs)
+        emit('orbit:chat', { sessionId, messageId: updatedBotMsg.id, kind: 'done', message: updatedBotMsg, session: savedSess, model: result.model })
         return updatedBotMsg
       }
 
       const draftBotMsg: OrbitChatMessage = {
         id: msgId,
         role: 'assistant',
-        author: card.chatName || card.name,
+        author: charName,
         avatar: card.avatar,
-        content: accumulated.trim() || '...',
+        content: finalContent,
         ...(reasoning.trim() ? { reasoning: reasoning.trim() } : {}),
+        ...rpgExtras,
         timestamp: Date.now(),
       }
-      const syncedBotMsg = await orbitClient.pushChatMessageUpstream(session, draftBotMsg).catch(() => draftBotMsg)
+      const syncedBotMsg = await orbitClient.pushChatMessageUpstream(latestSession, draftBotMsg).catch(() => ({ ...draftBotMsg, syncPending: true }))
       if (orbitClient.getAuthGeneration() !== runAuthGen) return null
-      const nextMsgs = [...latest, syncedBotMsg]
-      orbitStore.saveSession(session, nextMsgs)
-      emit('orbit:chat', { sessionId, messageId: msgId, kind: 'done', message: syncedBotMsg, model: result.model })
+      const freshAfterPost = orbitStore.getSession(sessionId)
+      if (!freshAfterPost) return null
+      const nextMsgs = [...freshAfterPost.messages, syncedBotMsg]
+      const mergedPostSession: OrbitChatSession = isRpg && rpgExtras.rpgSnapshot
+        ? { ...freshAfterPost.session, localOnly: true, rpgState: rpgExtras.rpgSnapshot, updatedAt: Date.now() }
+        : freshAfterPost.session
+      const savedSess = orbitStore.saveSession(mergedPostSession, nextMsgs)
+      emit('orbit:chat', { sessionId, messageId: msgId, kind: 'done', message: syncedBotMsg, session: savedSess, model: result.model })
       return syncedBotMsg
     } catch (err) {
       const msg = ac.signal.aborted ? 'Stopped' : err instanceof Error ? err.message : String(err)
@@ -1976,19 +2121,67 @@ function wire() {
   h('orbit:review:like', (kind: 'review' | 'comment', targetId: string) =>
     orbitClient.toggleReviewLike(kind === 'comment' ? 'comment' : 'review', String(targetId ?? '')),
   )
+  let ensureAccessPromise: Promise<{
+    action: 'already_online' | 'starting' | 'started' | 'fallback_tailscale' | 'needs_setup'
+    status: Awaited<ReturnType<typeof accessTunnel.status>>
+  }> | null = null
   const ensureOrbitAccessOnline = async () => {
-    if (!accessTunnel.hasSavedProvider()) {
-      const tsSignedIn = await accessTunnel.isTailscaleLoggedIn().catch(() => false)
-      await accessTunnel.setProvider(tsSignedIn ? 'tailscale' : 'cloudflare').catch(() => {})
-    }
-    const st = await accessTunnel.status()
-    if (st.state === 'online') return { action: 'already_online' as const, status: st }
-    if (st.installed && (st.provider === 'cloudflare' || st.loggedIn)) {
-      await gateway.start(accessTunnel.getPort())
-      const next = await accessTunnel.start()
-      return { action: next.state === 'online' ? ('started' as const) : ('needs_setup' as const), status: next }
-    }
-    return { action: 'needs_setup' as const, status: st }
+    if (ensureAccessPromise) return ensureAccessPromise
+    const task = (async () => {
+      const pre = await accessTunnel.status()
+      if (pre.state === 'online') return { action: 'already_online' as const, status: pre }
+      if (pre.state === 'starting') return { action: 'starting' as const, status: pre }
+      if (!accessTunnel.hasSavedProvider()) {
+        const tsReady = await accessTunnel.canUseTailscaleSilently().catch(() => false)
+        await accessTunnel.setProvider(tsReady ? 'tailscale' : 'cloudflare').catch(() => {})
+      }
+      const st = await accessTunnel.status()
+      if (st.state === 'online') return { action: 'already_online' as const, status: st }
+      if (st.state === 'starting') return { action: 'starting' as const, status: st }
+      if (st.provider === 'cloudflare' && accessTunnel.isCloudflareRateLimited()) {
+        if (await accessTunnel.canUseTailscaleSilently().catch(() => false)) {
+          await accessTunnel.setProvider('tailscale')
+          await gateway.start(accessTunnel.getPort())
+          const tsNext = await accessTunnel.start()
+          return {
+            action: tsNext.state === 'online' ? ('fallback_tailscale' as const) : ('needs_setup' as const),
+            status: tsNext,
+          }
+        }
+      }
+      if (st.installed && (st.provider === 'cloudflare' || st.loggedIn)) {
+        await gateway.start(accessTunnel.getPort())
+        const next = await accessTunnel.start()
+        if (
+          next.state !== 'online' &&
+          next.provider === 'cloudflare' &&
+          /\b429\b|rate[- ]?limit|too many requests/i.test(next.error || '') &&
+          (await accessTunnel.canUseTailscaleSilently().catch(() => false))
+        ) {
+          await accessTunnel.setProvider('tailscale')
+          await gateway.start(accessTunnel.getPort())
+          const tsNext = await accessTunnel.start()
+          return {
+            action: tsNext.state === 'online' ? ('fallback_tailscale' as const) : ('needs_setup' as const),
+            status: tsNext,
+          }
+        }
+        return {
+          action:
+            next.state === 'online'
+              ? ('started' as const)
+              : next.state === 'starting'
+                ? ('starting' as const)
+                : ('needs_setup' as const),
+          status: next,
+        }
+      }
+      return { action: 'needs_setup' as const, status: st }
+    })().finally(() => {
+      if (ensureAccessPromise === task) ensureAccessPromise = null
+    })
+    ensureAccessPromise = task
+    return task
   }
 
   h('orbit:access:ensure', () => ensureOrbitAccessOnline())
@@ -2293,6 +2486,9 @@ function wire() {
   h('orbit:leaderboard', (params?: Record<string, unknown>) => fetchDatacatRanking(params as any))
   h('orbit:leaderboard:rank', (params?: Record<string, unknown>) => findDatacatCreatorRank(params as any))
   h('orbit:archive:list', (params?: Record<string, unknown>) => fetchDatacatArchive(params as any))
+  h('orbit:archive:byCreator', (params?: Record<string, unknown>) => fetchDatacatCreatorArchive(params as any))
+  h('orbit:archive:creatorInfo', (creatorId: string) => fetchDatacatCreatorInfo(String(creatorId ?? '')))
+  h('orbit:archive:creators', (params?: Record<string, unknown>) => searchDatacatArchivedCreators(params as any))
 
   // ---- Orbit Exclusive Covers (verified creators only) ----
   h('orbit:covers:batch', (ids: string[], opts?: { forceRefresh?: boolean }) =>
@@ -2441,7 +2637,7 @@ function wire() {
     const nextCard: OrbitCard = {
       id: storageId,
       name: existing?.name || sessionFallback?.botName || metaName || parsed.name || 'Unnamed Character',
-      chatName: existing?.chatName || (parsed.name && (existing?.name || metaName) && parsed.name !== (existing?.name || metaName) ? parsed.name : undefined),
+      chatName: existing?.chatName || parsed.chat_name || (parsed.name && (existing?.name || metaName) && parsed.name !== (existing?.name || metaName) ? parsed.name : undefined),
       avatar: existing?.avatar || sessionFallback?.botAvatar || String(preview?.avatar ?? '').trim() || '',
       creatorId: existing?.creatorId || creatorId || creatorMatch?.[1]?.toLowerCase() || '',
       creatorName:
@@ -2806,6 +3002,12 @@ function wire() {
     return true
   })
   h('orbit:sessions', (botId?: string) => orbitStore.listSessions(botId))
+  h('orbit:sessions:search', (q: string) => orbitStore.searchSessionTranscripts(String(q ?? '')))
+  h('orbit:sessions:applyDefaults', (rawPatch: unknown) => {
+    const clean = sanitizeOrbitPromptDefaultsPatch(rawPatch)
+    const updated = orbitStore.applyChatSettingsPatchAll(clean)
+    return { ok: true, updated }
+  })
   h('orbit:sessions:sync', () => orbitClient.syncChats())
   h('orbit:session:get', (sessionId: string) => orbitClient.hydrateSessionUpstream(String(sessionId ?? '')))
   h('orbit:session:create', (session: OrbitChatSession, messages?: OrbitChatMessage[]) =>
@@ -2820,6 +3022,17 @@ function wire() {
   h('orbit:session:delete', (sessionId: string) => {
     orbitChatRuns.get(sessionId)?.abort()
     return orbitClient.deleteSessionUpstream(String(sessionId ?? ''))
+  })
+  h('orbit:session:branch', (sessionId: string, msgId: string, branchName?: string) => {
+    const src = orbitStore.getSession(String(sessionId ?? ''))
+    if (!src) return { ok: false, error: 'Source chat session not found' }
+    const built = buildOrbitBranchSession(src.session, src.messages, String(msgId ?? ''), {
+      branchName: typeof branchName === 'string' ? branchName : undefined,
+      rand: randomUUID().slice(0, 4),
+    })
+    if (!built) return { ok: false, error: 'Branch message not found in timeline' }
+    const saved = orbitStore.saveSession(built.session, built.messages)
+    return { ok: true, session: saved, messages: built.messages }
   })
   h('orbit:account:status', () => orbitClient.getFreshAccountStatusWithProfile())
   h('orbit:accounts:list', () => orbitClient.listSavedAccounts())
@@ -2936,7 +3149,7 @@ function wire() {
   })
 
   runOrbitTurnRef = runOrbitTurn
-  h('orbit:chat:send', async (sessionId: string, userText: string, modelOverride?: string, clientMsgId?: string) => {
+  h('orbit:chat:send', async (sessionId: string, userText: string, modelOverride?: string, clientMsgId?: string, intent?: OrbitRpgIntentId | null) => {
     let data = orbitStore.getSession(sessionId)
     if (data?.session.upstreamChatId && (!data.session.messagesHydrated || data.messages.length === 0)) {
       data = (await orbitClient.hydrateSessionUpstream(sessionId).catch(() => null)) ?? data
@@ -2953,6 +3166,7 @@ function wire() {
         author: persona.name || 'User',
         avatar: persona.avatar,
         content: clean,
+        ...(intent ? { intent } : {}),
         timestamp: Date.now(),
       }
       const syncedUserMsg = await orbitClient.pushChatMessageUpstream(session, draftUserMsg).catch(() => draftUserMsg)
@@ -2979,6 +3193,298 @@ function wire() {
     orbitChatRuns.get(sessionId)?.abort()
     return true
   })
+  h('orbit:rpg:syncTurn', async (sessionId: string, msgId: string) => {
+    const data = orbitStore.getSession(sessionId)
+    const rpgConfig = data?.session.rpg
+    if (!data || !rpgConfig?.enabled) return { ok: false, error: 'RPG mode is not active on this chat' }
+    const { session, messages } = data
+    const idx = messages.findIndex((m) => m.id === msgId)
+    if (idx < 0) return { ok: false, error: 'Message not found' }
+    const targetMsg = messages[idx]
+    const charName = session.botName || 'Character'
+    const personaName = session.personaName || 'User'
+    const prevState = resolveHeadRpgState(messages.slice(0, idx), session.rpgState) ?? createInitialRpgState(charName, personaName, rpgConfig)
+    const built = buildRpgTurnExtractionPrompt(targetMsg.content, rpgConfig, prevState, charName, personaName)
+    const targetModel = (session.settings.model || '').trim() || 'default'
+    let raw = ''
+    const ac = new AbortController()
+    try {
+      await gateway.complete({
+        model: targetModel,
+        system: built.system,
+        turns: [{ role: 'user', content: built.user }],
+        signal: ac.signal,
+        onDelta: (d, kind = 'content') => {
+          if (kind !== 'reasoning') raw += d
+        },
+      })
+      const stripped = stripStreamingRpgTags(raw, true)
+      const patchObj = parseRpgDirectorJson(stripped.completedRpgRaw || raw)
+      if (!patchObj) return { ok: false, error: 'No state changes detected in this turn' }
+      const applied = applyRpgDirectorPatch(prevState, patchObj, rpgConfig, idx + 1, charName, personaName)
+      const activeSwipeIdx = Array.isArray(targetMsg.swipes) && targetMsg.swipes.length > 0
+        ? Math.max(0, Math.min(targetMsg.swipes.length - 1, targetMsg.swipeIdx ?? targetMsg.swipes.length - 1))
+        : -1
+      const updatedMsg: OrbitChatMessage = {
+        ...targetMsg,
+        rpgSnapshot: applied.nextState,
+        ...(applied.deltaLabels.length > 0 ? { rpgDelta: applied.deltaLabels } : {}),
+        ...(applied.pendingCheck ? { rpgCheck: applied.pendingCheck } : {}),
+        ...(activeSwipeIdx >= 0 && targetMsg.swipes
+          ? {
+              swipes: targetMsg.swipes.map((sw, sIdx) =>
+                sIdx === activeSwipeIdx
+                  ? {
+                      ...sw,
+                      rpgSnapshot: applied.nextState,
+                      ...(applied.deltaLabels.length > 0 ? { rpgDelta: applied.deltaLabels } : {}),
+                      ...(applied.pendingCheck ? { rpgCheck: applied.pendingCheck } : {}),
+                    }
+                  : sw,
+              ),
+            }
+          : {}),
+      }
+      const nextMsgs = messages.map((m, i) => (i === idx ? updatedMsg : m))
+      const nextSess: OrbitChatSession = {
+        ...session,
+        localOnly: true,
+        rpgState: idx === messages.length - 1 ? applied.nextState : (resolveHeadRpgState(nextMsgs, applied.nextState) ?? applied.nextState),
+        updatedAt: Date.now(),
+      }
+      const saved = orbitStore.saveSession(nextSess, nextMsgs)
+      return { ok: true, session: saved, message: updatedMsg, deltas: applied.deltaLabels }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'RPG sync failed' }
+    }
+  })
+  h('orbit:rpg:import', (payload: { session?: OrbitChatSession; messages?: OrbitChatMessage[]; card?: OrbitCard | null }) => {
+    if (!payload?.session || !Array.isArray(payload.messages)) {
+      return { ok: false, error: 'Invalid RPG campaign JSON file' }
+    }
+    if (payload.card?.id) {
+      try { orbitStore.saveCard(payload.card) } catch {}
+    }
+    const importedId = `rpg_${payload.session.botId || 'local'}_${Date.now().toString(36)}`
+    const nextSess: OrbitChatSession = {
+      ...payload.session,
+      id: importedId,
+      upstreamChatId: undefined,
+      localOnly: true,
+      updatedAt: Date.now(),
+      createdAt: payload.session.createdAt || Date.now(),
+      messageCount: payload.messages.length,
+    }
+    const saved = orbitStore.saveSession(nextSess, payload.messages)
+    return { ok: true, session: saved }
+  })
+  h('orbit:vn:saveAsset', (payload: { dataUrl?: string; filename?: string }) => {
+    const raw = String(payload?.dataUrl || '').trim()
+    const match = raw.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,(.+)$/i)
+    if (!match) return { ok: false, error: 'Unsupported image payload' }
+    const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase()
+    const buf = Buffer.from(match[2], 'base64')
+    const dir = join(orbitStore.rootDir, 'bio_assets')
+    mkdirSync(dir, { recursive: true })
+    const safeStem = String(payload?.filename || 'asset')
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^a-z0-9_-]+/gi, '_')
+      .slice(0, 36)
+    const file = `vn_${safeStem}_${Date.now().toString(36)}_${randomUUID().slice(0, 4)}.${ext}`
+    writeFileSync(join(dir, file), buf)
+    return { ok: true, url: `bio-asset://local/${encodeURIComponent(file)}` }
+  })
+
+  // ---- Local Anime Cutout (rembg ISNet-Anime ONNX) ----
+  const ISNET_ANIME_URL = 'https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-anime.onnx'
+  const ISNET_ANIME_FILE = 'isnet-anime.onnx'
+  const cutoutModelPath = () => join(orbitStore.rootDir, 'models', ISNET_ANIME_FILE)
+  const cutoutCacheFileFor = (srcUrl: string) => {
+    const hash = createHash('sha256').update(`isnet-anime:v2:${srcUrl.trim()}`).digest('hex').slice(0, 20)
+    return `vn_cut_${hash}.webp`
+  }
+  let cutoutDownloadPromise: Promise<{ ok: boolean; modelUrl?: string; error?: string }> | null = null
+  let cutoutDownloadPct = 0
+
+  h('orbit:vn:cutout:modelStatus', () => {
+    const p = cutoutModelPath()
+    const ready = existsSync(p) && statSync(p).size > 50 * 1024 * 1024
+    return {
+      ready,
+      downloading: Boolean(cutoutDownloadPromise),
+      progress: ready ? 100 : cutoutDownloadPct,
+      modelUrl: `bio-asset://model/${ISNET_ANIME_FILE}`,
+      sizeBytes: ready ? statSync(p).size : 0,
+    }
+  })
+
+  h('orbit:vn:cutout:ensureModel', async () => {
+    const p = cutoutModelPath()
+    if (existsSync(p) && statSync(p).size > 50 * 1024 * 1024) {
+      return { ok: true, modelUrl: `bio-asset://model/${ISNET_ANIME_FILE}` }
+    }
+    if (cutoutDownloadPromise) return cutoutDownloadPromise
+    cutoutDownloadPct = 0
+    cutoutDownloadPromise = (async () => {
+      const modelsDir = join(orbitStore.rootDir, 'models')
+      mkdirSync(modelsDir, { recursive: true })
+      const partPath = `${p}.part`
+      try {
+        const res = await net.fetch(ISNET_ANIME_URL, { redirect: 'follow' })
+        if (!res.ok || !res.body) {
+          throw new Error(`Model download failed (HTTP ${res.status})`)
+        }
+        const totalBytes = Number(res.headers.get('content-length') || 0) || 176_000_000
+        let downloadedBytes = 0
+        let lastEmitMs = 0
+        const ws = createWriteStream(partPath)
+        const reader = res.body.getReader()
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          if (value && value.byteLength > 0) {
+            ws.write(Buffer.from(value))
+            downloadedBytes += value.byteLength
+            const now = Date.now()
+            const pct = Math.min(99, Math.round((downloadedBytes / totalBytes) * 100))
+            cutoutDownloadPct = pct
+            if (now - lastEmitMs >= 160) {
+              lastEmitMs = now
+              emit('orbit:vn:cutout-progress', { progress: pct, downloadedBytes, totalBytes })
+            }
+          }
+        }
+        await new Promise<void>((resolveWrite, rejectWrite) => {
+          ws.on('finish', () => resolveWrite())
+          ws.on('error', rejectWrite)
+          ws.end()
+        })
+        if (!existsSync(partPath) || statSync(partPath).size < 50 * 1024 * 1024) {
+          try { unlinkSync(partPath) } catch {}
+          throw new Error('Downloaded model file was incomplete')
+        }
+        renameSync(partPath, p)
+        cutoutDownloadPct = 100
+        emit('orbit:vn:cutout-progress', { progress: 100, downloadedBytes: statSync(p).size, totalBytes: statSync(p).size })
+        return { ok: true, modelUrl: `bio-asset://model/${ISNET_ANIME_FILE}` }
+      } catch (err) {
+        try { if (existsSync(partPath)) unlinkSync(partPath) } catch {}
+        return { ok: false, error: err instanceof Error ? err.message : 'Model download failed' }
+      } finally {
+        cutoutDownloadPromise = null
+      }
+    })()
+    return cutoutDownloadPromise
+  })
+
+  h('orbit:vn:cutout:checkCache', (srcUrl: string) => {
+    const clean = String(srcUrl || '').trim()
+    if (!clean) return { hit: false }
+    if (clean.includes('vn_cut_')) return { hit: true, url: clean }
+    const file = cutoutCacheFileFor(clean)
+    const full = join(orbitStore.rootDir, 'bio_assets', file)
+    if (existsSync(full) && statSync(full).size > 256) {
+      return { hit: true, url: `bio-asset://local/${encodeURIComponent(file)}` }
+    }
+    return { hit: false }
+  })
+
+  h('orbit:vn:cutout:fetchImage', async (srcUrl: string) => {
+    const clean = String(srcUrl || '').trim()
+    if (!clean) return { ok: false, error: 'Empty URL' }
+    try {
+      if (clean.startsWith('data:image/')) return { ok: true, dataUrl: clean }
+      if (clean.startsWith('bio-asset://')) {
+        const parsed = new URL(clean)
+        const safeFile = basename(decodeURIComponent(parsed.pathname))
+        const full = join(orbitStore.rootDir, 'bio_assets', safeFile)
+        if (!existsSync(full)) return { ok: false, error: 'Local asset not found' }
+        const ext = extname(safeFile).toLowerCase()
+        const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/jpeg'
+        return { ok: true, dataUrl: `data:${mime};base64,${readFileSync(full).toString('base64')}` }
+      }
+      if (!/^https?:\/\//i.test(clean)) return { ok: false, error: 'Unsupported URL scheme' }
+      const res = await net.fetch(clean, { redirect: 'follow' })
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }
+      const ct = (res.headers.get('content-type') || 'image/webp').split(';')[0].trim()
+      const buf = Buffer.from(await res.arrayBuffer())
+      return { ok: true, dataUrl: `data:${ct};base64,${buf.toString('base64')}` }
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : 'Failed to fetch image' }
+    }
+  })
+
+  h('orbit:vn:cutout:saveCache', (payload: { srcUrl?: string; dataUrl?: string }) => {
+    const cleanSrc = String(payload?.srcUrl || '').trim()
+    const raw = String(payload?.dataUrl || '').trim()
+    const match = raw.match(/^data:image\/(png|webp);base64,(.+)$/i)
+    if (!cleanSrc || !match) return { ok: false, error: 'Invalid cutout image' }
+    const dir = join(orbitStore.rootDir, 'bio_assets')
+    mkdirSync(dir, { recursive: true })
+    const file = cutoutCacheFileFor(cleanSrc)
+    writeFileSync(join(dir, file), Buffer.from(match[2], 'base64'))
+    return { ok: true, url: `bio-asset://local/${encodeURIComponent(file)}` }
+  })
+  h('orbit:vn:inspectPrompt', async (sessionId: string) => {
+    const data = orbitStore.getSession(sessionId)
+    if (!data) return { ok: false, error: 'Session not found' }
+    const { session, messages } = data
+    const card = orbitStore.getCard(session.botId)
+    if (!card) return { ok: false, error: 'Card not cached locally' }
+    const persona = orbitStore.listPersonas().items.find((p) => p.id === session.personaId) ?? orbitStore.getActivePersona()
+    const botScripts = resolveBotScripts(session.botId, session.rpg?.attachedLorebookIds)
+    let effectiveCard = card
+    if (botScripts.length > 0) {
+      const exec = executeScriptsForTurn({
+        scripts: botScripts,
+        character: {
+          name: card.chatName || card.name,
+          personality: card.personality || '',
+          scenario: card.scenario || '',
+          example_dialogs: card.exampleDialogs || '',
+        },
+        messages: messages.map((m) => ({ role: m.role, content: m.content })),
+        personaName: persona.name || 'User',
+      })
+      effectiveCard = {
+        ...card,
+        personality: exec.character.personality,
+        scenario: exec.character.scenario,
+        exampleDialogs: exec.character.example_dialogs,
+      }
+    }
+    const { system: baseSystem, turns } = buildOrbitChatTurns(effectiveCard, persona, messages, session.settings)
+    const charName = effectiveCard.chatName || effectiveCard.name || session.botName || 'Character'
+    const personaName = persona.name || session.personaName || 'User'
+    const isRpg = Boolean(session.rpg?.enabled)
+    const baseState = isRpg
+      ? (resolveHeadRpgState(messages, session.rpgState) ?? createInitialRpgState(charName, personaName, session.rpg!))
+      : null
+    const recentAssistant = messages.filter((m) => m.role === 'assistant').slice(-3).map((m) => m.content)
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user')
+    const rpgPrompt = isRpg
+      ? buildRpgSystemPrompt(session.rpg, baseState, charName, personaName, {
+          recentAssistantTexts: recentAssistant,
+          lastUserText: lastUser?.content,
+          activeIntentCue: formatIntentCue(lastUser?.intent),
+        })
+      : ''
+    const historyChars = turns.reduce((acc, t) => acc + t.content.length, 0)
+    const estTok = (s: string) => Math.ceil(s.length / 4)
+    return {
+      ok: true,
+      baseSystem,
+      rpgPrompt,
+      scriptsCount: botScripts.length,
+      turnsCount: turns.length,
+      tokens: {
+        base: estTok(baseSystem),
+        rpg: estTok(rpgPrompt),
+        history: Math.ceil(historyChars / 4),
+        total: estTok(baseSystem) + estTok(rpgPrompt) + Math.ceil(historyChars / 4),
+      },
+    }
+  })
   h('orbit:chat:summarize', async (sessionId: string, modelOverride?: string, presetOverride?: 'fast' | 'balanced' | 'best') => {
     const t0 = Date.now()
     let data = orbitStore.getSession(sessionId)
@@ -3004,6 +3510,7 @@ function wire() {
       messages,
       session.settings.memorySummary,
       session.settings.lastSummarizedMsgId,
+      session.settings.lastSummarizedHash,
     )
     if (built.upToDate) {
       const timing = {
@@ -3012,11 +3519,20 @@ function wire() {
         llmMs: 0,
         totalMs: Date.now() - t0,
         msgCount: 0,
+        remainingCount: 0,
         inputChars: 0,
         incremental: true,
         modelUsed: 'cached',
       }
-      return { ok: true, summary: session.settings.memorySummary, lastMsgId: built.lastMsgId, upToDate: true, timing }
+      return {
+        ok: true,
+        summary: session.settings.memorySummary,
+        lastMsgId: built.lastMsgId,
+        lastMsgHash: built.lastMsgHash,
+        remainingCount: 0,
+        upToDate: true,
+        timing,
+      }
     }
 
     // Resolve summary model preset (default: Kimi K3 Low, balanced: Kimi K3 High, best: Kimi K3 Max).
@@ -3093,12 +3609,21 @@ function wire() {
         llmMs,
         totalMs: Date.now() - t0,
         msgCount: built.msgCount,
+        remainingCount: built.remainingCount,
         inputChars: built.inputChars,
         incremental: built.incremental,
+        invalidated: built.invalidated,
         modelUsed: targetModel,
       }
       emit('orbit:chat:summary', { sessionId, kind: 'done', content: summary, timing })
-      return { ok: true, summary, lastMsgId: built.lastMsgId, timing }
+      return {
+        ok: true,
+        summary,
+        lastMsgId: built.lastMsgId,
+        lastMsgHash: built.lastMsgHash,
+        remainingCount: built.remainingCount,
+        timing,
+      }
     } catch (err) {
       emit('orbit:chat:summary', { sessionId, kind: 'error' })
       return { ok: false, error: err instanceof Error ? err.message : 'Auto summary failed' }
@@ -3277,8 +3802,20 @@ app.whenReady().then(async () => {
     try {
       const parsed = new URL(req.url)
       const safeFile = basename(decodeURIComponent(parsed.pathname))
-      const fullPath = join(orbitStore.rootDir, 'bio_assets', safeFile)
-      if (!safeFile || !existsSync(fullPath)) {
+      let fullPath = ''
+      if (parsed.hostname === 'ort') {
+        const candidates = [
+          join(app.getAppPath(), 'out', 'renderer', 'ort', safeFile),
+          join(app.getAppPath(), 'public', 'ort', safeFile),
+          join(__dirname, 'renderer', 'ort', safeFile),
+          join(process.cwd(), 'public', 'ort', safeFile),
+        ]
+        fullPath = candidates.find((p) => existsSync(p)) || ''
+      } else {
+        const folder = parsed.hostname === 'model' ? 'models' : 'bio_assets'
+        fullPath = join(orbitStore.rootDir, folder, safeFile)
+      }
+      if (!safeFile || !fullPath || !existsSync(fullPath)) {
         return new Response('Not found', { status: 404 })
       }
       const ext = extname(safeFile).toLowerCase()
@@ -3288,7 +3825,9 @@ app.whenReady().then(async () => {
             : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg'
               : ext === '.webp' ? 'image/webp'
                 : ext === '.gif' ? 'image/gif'
-                  : 'application/octet-stream'
+                  : ext === '.wasm' ? 'application/wasm'
+                    : ext === '.mjs' || ext === '.js' ? 'text/javascript; charset=utf-8'
+                      : 'application/octet-stream'
       return new Response(readFileSync(fullPath), {
         status: 200,
         headers: {

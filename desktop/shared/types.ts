@@ -315,7 +315,7 @@ export type CookieStackResult = {
 }
 
 export type AccessProvider = 'tailscale' | 'cloudflare'
-export type AccessTunnelState = 'not_installed' | 'needs_login' | 'offline' | 'online' | 'error'
+export type AccessTunnelState = 'not_installed' | 'needs_login' | 'starting' | 'offline' | 'online' | 'error'
 
 export type AccessStatus = {
   provider: AccessProvider
@@ -329,4 +329,5 @@ export type AccessStatus = {
   startedAt: number | null
   uptimeSeconds: number
   error: string
+  fallbackProvider?: AccessProvider
 }

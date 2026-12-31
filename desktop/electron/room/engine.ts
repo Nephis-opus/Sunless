@@ -64,7 +64,7 @@ type Hooks = {
 
 // cut carries what an agent wrote before a usage limit stopped it, for whoever takes the task over.
 type Task = (
-  | { kind: 'reply' }
+  | { kind: 'reply'; targetEventId?: string; targetPreview?: string }
   | { kind: 'answer'; from: string; ask: string; via?: 'tool'; quiet?: boolean; label?: string; size?: string }
   | { kind: 'continue'; skipped?: { to: string; ask: string }[] }
   | { kind: 'retry'; tools: string[] }
@@ -430,11 +430,34 @@ export class Engine {
     if (!meta) return null
     const events = this.store.events(room)
     const cut = events.findIndex((e) => e.id === at)
+    const forkedEvents = events.slice(0, cut < 0 ? events.length : cut + 1)
+    const keptIds = new Set(forkedEvents.map((e) => e.id))
+    const cutTs = forkedEvents[forkedEvents.length - 1]?.at ?? Date.now()
+    const cloned = structuredClone(meta)
+    // Filter checkpoints and memory blocks so future pins/decisions never leak into an earlier fork.
+    const checkpoints = cloned.checkpoints?.filter((c) => keptIds.has(c.event))
+    const blocks = Array.isArray(cloned.blocks)
+      ? cloned.blocks.filter((b) => {
+          if (b.id === 'brief') return true
+          if (b.id.startsWith('pin-')) return keptIds.has(b.id.slice(4))
+          return b.at <= cutTs
+        })
+      : cloned.blocks
     const copy: RoomMeta = {
-      ...structuredClone(meta), id: uid(), name: `${meta.name}, fork`, created: Date.now(), updated: Date.now(),
-      sessions: {}, seen: {}, heard: {}, forkedFrom: { room, event: at }, project: undefined,
+      ...cloned,
+      id: uid(),
+      name: `${meta.name}, fork`,
+      created: Date.now(),
+      updated: Date.now(),
+      sessions: {},
+      seen: {},
+      heard: {},
+      forkedFrom: { room, event: at },
+      project: undefined,
+      checkpoints,
+      blocks,
     }
-    this.store.create(copy, events.slice(0, cut < 0 ? events.length : cut + 1))
+    this.store.create(copy, forkedEvents)
     this.list()
     return copy
   }
@@ -535,17 +558,18 @@ export class Engine {
       if ((this.gens.get(room) ?? 0) !== gen) return
       const multiTarget = mentioned.length > 1
       const ctx: Ctx = { gen, hops: { n: 0 }, main, allowHandoffs: !multiTarget }
+      const replyTask: Task = { kind: 'reply', targetEventId: said.id, targetPreview: title(text) }
       if (arena) {
         const id = uid()
         const crew = meta.crew.filter((c) => !this.why(c))
         if (!crew.length) this.add(room, { kind: 'note', tone: 'warn', text: 'Nobody in the crew can answer right now. Each agent is out or turned off.' })
-        await Promise.all(crew.map((who) => this.turn(room, who, { kind: 'reply' }, access, { ...ctx, arena: id })))
+        await Promise.all(crew.map((who) => this.turn(room, who, replyTask, access, { ...ctx, arena: id })))
       } else {
-        await this.conversation(room, lead, { kind: 'reply' }, access, ctx)
+        await this.conversation(room, lead, replyTask, access, ctx)
         // Everyone else named answers in turn, each seeing what came before.
         for (const who of mentioned.slice(1)) {
           if ((this.gens.get(room) ?? 0) !== gen) break
-          await this.conversation(room, who, { kind: 'reply' }, access, ctx)
+          await this.conversation(room, who, replyTask, access, ctx)
         }
       }
       this.settle(room)
@@ -648,7 +672,10 @@ export class Engine {
 
   private what(t: Task) {
     switch (t.kind) {
-      case 'reply': return 'You are up. Reply to the person\'s latest message, and do the work it asks for.'
+      case 'reply':
+        return t.targetPreview
+          ? `You are up. Reply specifically to this message from the person ("${t.targetPreview}"), and do the work it asks for.`
+          : 'You are up. Reply to the person\'s latest message, and do the work it asks for.'
       case 'answer': return `${this.name(t.from)} asks you: ${t.ask}\n\nAnswer ${this.name(t.from)} directly and completely. Your answer goes straight back to them, so do not ask anyone else.`
       case 'continue': return `Your crewmates answered above. Carry on with the work and reply to the person.${t.skipped ? ` These asks were not sent, to keep the message from running on, so do that part yourself: ${t.skipped.map((a) => `@${a.to} ${title(a.ask)}`).join('; ')}.` : ''}`
       case 'retry': return `You now have permission for: ${t.tools.join(', ')}. Carry on where you stopped.`
@@ -712,7 +739,13 @@ export class Engine {
     const session = meta.sessions[who]
     // Only the CLIs Singularity knows how to resume get a delta; a connector always gets the whole room.
     const resumed = false
-    const events = this.store.events(room)
+    const allEvents = this.store.events(room)
+    // Scope queued replies strictly up to their bound message so later queued messages never hijack them.
+    let events = allEvents
+    if (task.kind === 'reply' && task.targetEventId) {
+      const targetIdx = allEvents.findIndex((e) => e.id === task.targetEventId)
+      if (targetIdx >= 0) events = allEvents.slice(0, targetIdx + 1)
+    }
     // The log is live and grows while the agent works; only what it was sent counts as heard.
     const upto = events.length
     // Crewmates who are out right now are named in the request, not the protocol, so the cached

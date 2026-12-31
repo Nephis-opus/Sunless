@@ -1700,7 +1700,10 @@ function Review({ e, actions }: { e: Extract<Event, { kind: 'say' | 'hands' }>; 
           {others.map((a) => (
             <button key={a.id} className="item" onClick={() => {
               close()
-              actions.ask(`@${a.id} Review ${name}'s answer above before I use it. Check the facts, the code and any claim that something works. List only real problems, most serious first, or say plainly that it holds up.`)
+              const raw = (e.kind === 'say' ? e.text : e.answer).trim()
+              const excerpt = raw.length > 600 ? `${raw.slice(0, 600)}…` : raw
+              const quoteBlock = excerpt ? `\n\nSelected answer from ${name} (${e.id}):\n> ${excerpt.replace(/\n/g, '\n> ')}` : ''
+              actions.ask(`@${a.id} Review this specific answer from ${name} before I use it. Check the facts, the code and any claim that something works. List only real problems, most serious first, or say plainly that it holds up.${quoteBlock}`)
             }}>
               <Mark seed={a.mark} size={14} /><span className="grow"><b>{a.short}</b><span>{a.good}</span></span>
             </button>

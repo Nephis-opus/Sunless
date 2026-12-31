@@ -7,10 +7,12 @@ import {
   boostFeedPond,
   formatFedAgo,
   getLivingEnabled,
+  getPondHudEnabled,
   getPondStats,
   POND_EVENT,
   resetPond,
   setLivingEnabled,
+  setPondHudEnabled,
   setPondWeather,
   type PondStats,
   type PondWeather,
@@ -37,12 +39,14 @@ export function Settings({ theme, setTheme, takeTour, restart, say }: {
   const [dragOver, setDragOver] = useState(false)
   const fileRef = useRef<HTMLInputElement>(null)
   const [livingPond, setLivingPond] = useState<boolean>(() => getLivingEnabled())
+  const [pondHud, setPondHud] = useState<boolean>(() => getPondHudEnabled())
   const [pondStats, setPondStats] = useState<PondStats>(() => getPondStats())
 
   useEffect(() => {
     desk.call('keys:secure').then((v: boolean | null) => setSecure(v !== false)).catch(() => {})
     const onPond = () => {
       setLivingPond(getLivingEnabled())
+      setPondHud(getPondHudEnabled())
       setPondStats(getPondStats())
     }
     window.addEventListener(POND_EVENT, onPond)
@@ -246,18 +250,53 @@ export function Settings({ theme, setTheme, takeTour, restart, say }: {
                 </div>
                 <div className="settings-row">
                   <div className="grow">
-                    <b>{pondStats.moodLabel} · {Math.round(pondStats.vitality * 100)}% fed</b>
+                    <b>Show hunger on home screen</b>
+                    <span>Accessibility option. Shows a quiet fullness percentage over the main pond.</span>
+                  </div>
+                  <Toggle
+                    on={pondHud}
+                    set={(on) => {
+                      setPondHudEnabled(on)
+                      setPondHud(on)
+                      say?.(on ? 'Hunger display turned on' : 'Hunger display turned off')
+                    }}
+                    label="Show hunger on home screen"
+                  />
+                </div>
+                <div className="settings-row">
+                  <div className="grow">
+                    <b
+                      style={
+                        pondStats.allLost
+                          ? { color: '#ef6b6b' }
+                          : pondStats.moodLabel === 'Bloated' || pondStats.moodLabel === 'Critical'
+                            ? { color: '#e6b25c' }
+                            : undefined
+                      }
+                    >
+                      {pondStats.moodLabel} · {pondStats.fedPct}% fed
+                    </b>
                     <span>
-                      Last fed {formatFedAgo(pondStats.lastFedAt)} · click pond to feed · right-click for arc · double-click to splash.
+                      {pondStats.allLost
+                        ? `All ${pondStats.lostCount} koi were overfed. Reset to repopulate the pond.`
+                        : `Last fed ${formatFedAgo(pondStats.lastFedAt)}${pondStats.lostCount > 0 ? ` · ${pondStats.lostCount} lost` : ''} · click pond to ripple · right-click to feed · double-click to splash.`}
                     </span>
                   </div>
                   <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
                     <button
                       type="button"
                       className="btn small quiet"
+                      disabled={pondStats.allLost}
                       onClick={() => {
-                        setPondStats(boostFeedPond())
-                        say?.('Fed the koi')
+                        const prevLost = pondStats.lostCount
+                        const next = boostFeedPond()
+                        setPondStats(next)
+                        if (next.allLost) say?.('Every koi was overfed. Reset the pond to start over.')
+                        else if (next.lostCount > prevLost) say?.('A koi was overfed and floated off')
+                        else if (next.moodLabel === 'Critical') say?.('Critically bloated. Stop feeding.')
+                        else if (next.moodLabel === 'Bloated') say?.('They are getting bloated and slow')
+                        else if (next.moodLabel === 'Chonky') say?.('Getting chonky')
+                        else say?.('Fed the koi')
                       }}
                     >
                       Feed

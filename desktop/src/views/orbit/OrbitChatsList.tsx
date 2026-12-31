@@ -18,12 +18,14 @@ import {
   IconSearch,
 } from '../../ui/icons'
 import { OrbitCardFallbackAscii } from './OrbitAscii'
+import { IconRpgCompass } from './OrbitRpgWidgets'
 import { formatOrbitDate, sanitizeOrbitBio } from './utils'
 
 type TopSort = 'latest' | 'chats' | 'name'
 type DrawerSort = 'latest' | 'oldest' | 'count'
 type ChatsViewMode =
   | { kind: 'all' }
+  | { kind: 'rpg' }
   | { kind: 'published' }
   | { kind: 'folder'; folderId: string }
 
@@ -66,6 +68,8 @@ export function OrbitChatsList({
   onOpenBotId,
   onOpenCreatorId,
   onDeleteSession,
+  onStartNewChat,
+  onImportedSession,
   onOpenSettings: _onOpenSettings,
   say,
 }: {
@@ -74,6 +78,8 @@ export function OrbitChatsList({
   onOpenBotId: (botId: string) => void
   onOpenCreatorId: (creatorId: string) => void
   onDeleteSession: (sessionId: string) => void
+  onStartNewChat?: (botId: string, fallback?: OrbitChatSession) => void
+  onImportedSession?: (session: OrbitChatSession) => void
   onOpenSettings?: () => void
   say?: (msg: string) => void
 }) {
@@ -88,6 +94,33 @@ export function OrbitChatsList({
   const [showAll, setShowAll] = useState(false)
   const [pullingDatacatId, setPullingDatacatId] = useState<string | null>(null)
   const [botMeta, setBotMeta] = useState<Record<string, { description: string; creatorId?: string }>>({})
+  const [transcriptHitBots, setTranscriptHitBots] = useState<Record<string, string>>({})
+  const searchGenRef = useRef(0)
+
+  useEffect(() => {
+    const q = query.trim()
+    const gen = ++searchGenRef.current
+    if (q.length < 2) {
+      setTranscriptHitBots({})
+      return
+    }
+    const timer = window.setTimeout(() => {
+      void (desk.call('orbit:sessions:search', q) as Promise<{ sessionId: string; botId: string; msgId: string; snippet: string }[]>)
+        .then((hits) => {
+          if (searchGenRef.current !== gen) return
+          const map: Record<string, string> = {}
+          for (const h of Array.isArray(hits) ? hits : []) {
+            const k = String(h.botId || '').toLowerCase()
+            if (k && !map[k]) map[k] = h.snippet
+          }
+          setTranscriptHitBots(map)
+        })
+        .catch(() => {
+          if (searchGenRef.current === gen) setTranscriptHitBots({})
+        })
+    }, 220)
+    return () => window.clearTimeout(timer)
+  }, [query])
 
   // Folders state (live JanitorAI sync)
   const [folders, setFolders] = useState<OrbitChatFolder[]>([])
@@ -115,7 +148,25 @@ export function OrbitChatsList({
   const rootRef = useRef<HTMLDivElement>(null)
   const createInputRef = useRef<HTMLInputElement>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
+  const importRpgInputRef = useRef<HTMLInputElement>(null)
   const folderReqSeqRef = useRef(0)
+
+  const handleImportRpgFile = async (file: File | undefined) => {
+    if (!file) return
+    try {
+      const raw = await file.text()
+      const parsed = JSON.parse(raw) as { session?: OrbitChatSession; messages?: unknown[]; card?: OrbitCard | null }
+      const res = (await desk.call('orbit:rpg:import', parsed)) as { ok: boolean; session?: OrbitChatSession; error?: string }
+      if (!res?.ok || !res.session) {
+        say?.(res?.error || 'Could not import RPG campaign')
+        return
+      }
+      say?.(`Imported RPG campaign (${res.session.botName})`)
+      onImportedSession?.(res.session)
+    } catch {
+      say?.('Invalid RPG campaign JSON file')
+    }
+  }
 
   const loadFolders = async () => {
     setLoadingFolders(true)
@@ -221,11 +272,13 @@ export function OrbitChatsList({
     return () => { alive = false }
   }, [expandedBotId, botMeta])
 
-  const { totalCharacters, totalChats, publishedCount, filteredEntries } = useMemo(() => {
+  const { totalCharacters, totalChats, publishedCount, rpgCount, filteredEntries } = useMemo(() => {
     const byBot = new Map<string, OrbitChatSession[]>()
     let pubCount = 0
+    let rpgTotal = 0
     for (const s of sessions) {
       if (s.isPublished) pubCount++
+      if (s.rpg?.enabled || s.localOnly || s.id.startsWith('rpg_')) rpgTotal++
       const bId = String(s.botId || s.id).toLowerCase()
       const list = byBot.get(bId)
       if (list) list.push(s)
@@ -255,10 +308,15 @@ export function OrbitChatsList({
       entries = entries
         .map((e) => ({ ...e, sessions: e.sessions.filter((s) => Boolean(s.isPublished)) }))
         .filter((e) => e.sessions.length > 0)
+    } else if (viewMode.kind === 'rpg') {
+      entries = entries
+        .map((e) => ({ ...e, sessions: e.sessions.filter((s) => Boolean(s.rpg?.enabled || s.localOnly || s.id.startsWith('rpg_'))) }))
+        .filter((e) => e.sessions.length > 0)
     }
     if (q) {
       entries = entries.filter(
         (e) =>
+          Boolean(transcriptHitBots[e.botId.toLowerCase()]) ||
           e.botName.toLowerCase().includes(q) ||
           e.botDescription.toLowerCase().includes(q) ||
           e.sessions.some(
@@ -281,9 +339,10 @@ export function OrbitChatsList({
       totalCharacters: byBot.size,
       totalChats: sessions.length,
       publishedCount: pubCount,
+      rpgCount: rpgTotal,
       filteredEntries: entries,
     }
-  }, [sessions, viewMode.kind, query, sortBy, botMeta])
+  }, [sessions, viewMode.kind, query, sortBy, botMeta, transcriptHitBots])
 
   const activeFolder = viewMode.kind === 'folder' ? folders.find((f) => f.id === viewMode.folderId) || null : null
   const activeFolderSessions = useMemo(() => {
@@ -812,6 +871,16 @@ export function OrbitChatsList({
                                 : 'Open Character Page to inspect full scenario and definition details.'}
                             </div>
                             <div className="my-chats-dossier-actions">
+                              {onStartNewChat && (
+                                <button
+                                  type="button"
+                                  className="my-chats-action-pill-btn"
+                                  onClick={() => onStartNewChat(entry.botId, entry.sessions[0])}
+                                  title="Start a new chat with this character and choose your persona"
+                                >
+                                  + New Chat
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 className="my-chats-action-pill-btn"
@@ -946,9 +1015,16 @@ export function OrbitChatsList({
                                           <span className="my-chat-chat-icon"><IconChat /></span>
                                         )}
                                         <div className="my-chat-text-col">
-                                          <span className="my-chat-time-label">{formatOrbitDate(s.updatedAt || s.createdAt)}</span>
+                                          <span className="my-chat-time-label">
+                                            {formatOrbitDate(s.updatedAt || s.createdAt)}
+                                            {(s.rpg?.enabled || s.localOnly || s.id.startsWith('rpg_')) && (
+                                              <span className="orbit-rpg-badge">RPG · LOCAL</span>
+                                            )}
+                                          </span>
                                           <span className="my-chat-summary-preview">
-                                            {s.summary?.trim() || s.lastMessagePreview?.trim() || 'No summary'}
+                                            {s.rpgState?.scene?.location
+                                              ? `Ep. ${String(s.rpgState.currentEpisode).padStart(2, '0')} · ${s.rpgState.scene.location} · ${s.rpgState.scene.clock}`
+                                              : s.summary?.trim() || s.lastMessagePreview?.trim() || 'No summary'}
                                           </span>
                                         </div>
                                       </div>
@@ -1078,12 +1154,41 @@ export function OrbitChatsList({
           </button>
           <button
             type="button"
+            className={`orbit-chats-rail-item${viewMode.kind === 'rpg' ? ' on' : ''}`}
+            onClick={() => setViewMode({ kind: 'rpg' })}
+          >
+            <IconRpgCompass size={14} />
+            <span className="grow">RPG Chats</span>
+            <small>{rpgCount}</small>
+          </button>
+          <button
+            type="button"
             className={`orbit-chats-rail-item${viewMode.kind === 'published' ? ' on' : ''}`}
             onClick={() => setViewMode({ kind: 'published' })}
           >
             <IconGlobe />
             <span className="grow">Published Chats</span>
             <small>{publishedCount}</small>
+          </button>
+          <input
+            ref={importRpgInputRef}
+            type="file"
+            accept=".json,application/json"
+            hidden
+            onChange={(e) => {
+              const f = e.target.files?.[0]
+              e.target.value = ''
+              void handleImportRpgFile(f)
+            }}
+          />
+          <button
+            type="button"
+            className="orbit-chats-rail-item"
+            onClick={() => importRpgInputRef.current?.click()}
+            title="Import a local .json RPG campaign backup"
+          >
+            <IconPlus />
+            <span className="grow">Import RPG</span>
           </button>
         </div>
 

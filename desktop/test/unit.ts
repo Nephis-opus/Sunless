@@ -98,6 +98,11 @@ test('proof: a claim needs a passing command after the last edit', () => {
   assert.equal(check('All tests pass.', [edited, tested(0)].map(ev))[0].ok, true)
   assert.equal(check('All tests pass.', [tested(0), edited].map(ev))[0].ok, false)
   assert.equal(check('The tests are passing now', [edited, tested(1)].map(ev))[0].ok, false)
+  // A newer failure after an earlier pass must fail proof verification.
+  const passThenFail = check('All tests pass.', [edited, tested(0), tested(1)].map(ev))[0]
+  assert.equal(passThenFail.ok, false)
+  assert.ok(passThenFail.text.includes('earlier run passed'))
+  assert.equal(check('All tests pass.', [edited, tested(1), tested(0)].map(ev))[0].ok, true)
   assert.equal(check('Done, looks good.', [edited].map(ev)).length, 0)
   const run = { kind: 'run', who: 'you', command: 'npm run build', cwd: '/', verdict: { kind: 'write', decision: 'allow', reason: '' }, code: 0, ms: 1, out: '', how: 'auto' }
   assert.equal(check('The build succeeds.', [edited, run].map(ev))[0].ok, true)
@@ -1334,6 +1339,43 @@ test('orbit: RP prompt assembly, macro substitution, personas, and dedicated cha
     assert.equal(built.turns.length, 3) // greeting + user + prefill
     assert.equal(built.turns[2].role, 'assistant')
     assert.ok(built.turns[2].content.includes('looks at Kaelen'))
+
+    // Tight context budget must never drop the newest user message.
+    const bigCard = { ...card, personality: 'x'.repeat(12_000) }
+    const tightBuilt = orbitShared.buildOrbitChatTurns(
+      bigCard,
+      oStore.getActivePersona(),
+      history,
+      { ...settings, contextSize: 4096, prefill: 'Off' },
+    )
+    assert.ok(tightBuilt.turns.some((t) => t.role === 'user' && t.content.includes('stone railing')))
+
+    // Summary batching must advance chronologically without skipping, and edits invalidate the marker.
+    const many = Array.from({ length: 150 }, (_, i) => ({
+      id: `m${i + 1}`,
+      role: (i % 2 === 0 ? 'assistant' : 'user') as 'assistant' | 'user',
+      author: i % 2 === 0 ? 'Lyra' : 'Kaelen',
+      content: `Turn ${i + 1} event.`,
+      timestamp: i + 1,
+    }))
+    const batch1 = orbitShared.buildOrbitSummaryTurns('Lyra', oStore.getActivePersona(), many)
+    assert.equal(batch1.msgCount, 120)
+    assert.equal(batch1.remainingCount, 30)
+    assert.equal(batch1.lastMsgId, 'm120')
+    assert.ok(batch1.turns[0].content.includes('Turn 1 event.'))
+    const batch2 = orbitShared.buildOrbitSummaryTurns('Lyra', oStore.getActivePersona(), many, 'summary1', batch1.lastMsgId, batch1.lastMsgHash)
+    assert.equal(batch2.incremental, true)
+    assert.equal(batch2.upToDate, false)
+    assert.equal(batch2.msgCount, 30)
+    assert.equal(batch2.remainingCount, 0)
+    assert.equal(batch2.lastMsgId, 'm150')
+    const upToDate = orbitShared.buildOrbitSummaryTurns('Lyra', oStore.getActivePersona(), many, 'summary2', batch2.lastMsgId, batch2.lastMsgHash)
+    assert.equal(upToDate.upToDate, true)
+    const editedMany = many.map((m) => (m.id === 'm10' ? { ...m, content: 'Edited promise.' } : m))
+    const afterEdit = orbitShared.buildOrbitSummaryTurns('Lyra', oStore.getActivePersona(), editedMany, 'summary2', batch2.lastMsgId, batch2.lastMsgHash)
+    assert.equal(afterEdit.invalidated, true)
+    assert.equal(afterEdit.incremental, false)
+    assert.equal(afterEdit.upToDate, false)
 
     const sess: import('../shared/orbit').OrbitChatSession = {
       id: 'chat_lyra_1',

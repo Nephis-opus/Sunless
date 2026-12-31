@@ -53,7 +53,12 @@ function prose(text: string) {
 function card(e: Event, name: Names): string | null {
   const meta = (who: string, extra = '') => `<div class="who"><b>${esc(who)}</b>${extra}<span>${new Date(e.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</span></div>`
   switch (e.kind) {
-    case 'you': return `<div class="ev you">${prose(e.text)}</div>`
+    case 'you': {
+      const quotes = (e.quotes ?? [])
+        .map((q) => `<div class="ask">${q.who ? `<b>${esc(name(q.who))}</b>: ` : ''}${esc(q.text)}</div>`)
+        .join('')
+      return `<div class="ev you">${quotes}${prose(e.text)}</div>`
+    }
     case 'say': {
       const a = actsLine(e.acts)
       const proof = (e.proof ?? []).map((p) => `<div class="proof${p.ok ? '' : ' bad'}">${p.ok ? 'Proved' : 'Not proved'}: ${esc(p.claim)}</div>`).join('')

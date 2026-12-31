@@ -25,6 +25,44 @@ function cleanSnippet(raw?: string): string {
     .trim()
 }
 
+export function OrbitMyChatsStripSkeleton() {
+  const open = loadOpen()
+  return (
+    <section className="orbit-mychats" aria-busy="true" aria-label="Loading recent chats">
+      <div className="orbit-mychats-head">
+        <span className="orbit-skel-bar" style={{ width: 96, height: 15, borderRadius: 5 }} />
+        {open && <span className="orbit-skel-bar" style={{ width: 42, height: 13, borderRadius: 5 }} />}
+      </div>
+      {open && (
+        <div className="orbit-mychats-rail" aria-hidden="true">
+          {Array.from({ length: 4 }, (_, idx) => (
+            <div key={idx} className="orbit-mc-card" style={{ pointerEvents: 'none' }}>
+              <div className="orbit-mc-title-row">
+                <span className="orbit-skel-bar" style={{ width: '54%', height: 13, borderRadius: 5 }} />
+              </div>
+              <div className="orbit-mc-body">
+                <span className="orbit-skel-bar orbit-mc-art" style={{ borderRadius: 8 }} />
+                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 2 }}>
+                  <span className="orbit-skel-bar" style={{ width: '92%', height: 11, borderRadius: 4 }} />
+                  <span className="orbit-skel-bar" style={{ width: '78%', height: 11, borderRadius: 4 }} />
+                  <span className="orbit-skel-bar" style={{ width: '60%', height: 11, borderRadius: 4 }} />
+                </div>
+              </div>
+              <div className="orbit-mc-foot">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                  <span className="orbit-skel-bar" style={{ width: 34, height: 10, borderRadius: 4 }} />
+                  <span className="orbit-skel-bar" style={{ width: 64, height: 10, borderRadius: 4 }} />
+                </div>
+                <span className="orbit-skel-bar" style={{ width: 70, height: 26, borderRadius: 7 }} />
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
 export function OrbitMyChatsStrip({
   sessions,
   onOpenSession,
@@ -135,6 +173,9 @@ export function OrbitMyChatsStrip({
                 title={s.botName}
               >
                 <div className="orbit-mc-title-row">
+                  {(s.rpg?.enabled || s.localOnly || s.id.startsWith('rpg_')) && (
+                    <span className="orbit-rpg-badge" title="Local RPG Campaign">RPG</span>
+                  )}
                   {isPrivate && (
                     <span className="orbit-mc-lock" title="Private / unpublished">
                       <IconLock />

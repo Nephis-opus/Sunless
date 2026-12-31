@@ -1,6 +1,6 @@
 /* Based on ascii-animals (MIT License, Copyright (c) 2026 drewdi). */
 import { Flock, type Animal, type Creature, type Tuning } from "./flock";
-import { koi, setKoiCursor, splashKoiPond, syncLivingStats, tossFoodArc, type Koi } from "./koi";
+import { koi, rippleKoiPond, setKoiCursor, setKoiWeatherOverride, splashKoiPond, syncLivingStats, tossFoodArc, triggerKoiDeath, type Koi } from "./koi";
 import { AsciiRenderer, type Theme } from "./renderer";
 
 const STEP = 1 / 60;
@@ -86,11 +86,21 @@ export class KoiEngine<C extends Creature = Creature> {
     syncLivingStats(this.flock as unknown as Flock<Koi>);
   }
 
+  setWeatherOverride(weather: "calm" | "rain" | "petals" | null) {
+    if (this.flock.animal.key !== "koi") return;
+    setKoiWeatherOverride(this.flock as unknown as Flock<Koi>, weather);
+  }
+
   feedNow() {
     if (this.flock.animal.key !== "koi") return;
     const f = this.flock as unknown as Flock<Koi>;
     if (f.width < 10 || f.height < 10) return;
     tossFoodArc(f, f.width * 0.5, f.height * 0.42, 16);
+  }
+
+  triggerDeath(allLost = false) {
+    if (this.flock.animal.key !== "koi" || !this.tuning.living) return;
+    triggerKoiDeath(this.flock as unknown as Flock<Koi>, allLost);
   }
 
   private resize() {
@@ -124,9 +134,15 @@ export class KoiEngine<C extends Creature = Creature> {
   };
 
   private onPointerDown = (e: PointerEvent) => {
-    if (e.target !== this.canvas) return;
+    if (e.button !== 0 || e.target !== this.canvas) return;
     const rect = this.canvas.getBoundingClientRect();
-    this.flock.startle(e.clientX - rect.left, e.clientY - rect.top);
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    if (this.tuning.living && this.flock.animal.key === "koi") {
+      rippleKoiPond(this.flock as unknown as Flock<Koi>, x, y);
+      return;
+    }
+    this.flock.startle(x, y);
   };
 
   private onPointerMove = (e: PointerEvent) => {

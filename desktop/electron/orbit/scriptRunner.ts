@@ -176,7 +176,35 @@ export function executeScriptsForTurn(input: ScriptDebugTurnInput): ScriptTurnEx
         }
       }
 
-      const matches = evaluateLorebookTriggers(list, msgTexts, sc.depth ?? 3, input.messages.length)
+      const evalCondition = (entry: (typeof list)[number]): boolean => {
+        const src = String(entry.conditionScript ?? '').trim()
+        if (!src) return true
+        try {
+          const sandbox = Object.create(null) as Record<string, unknown>
+          sandbox.__initJson = JSON.stringify({
+            character: charState,
+            chat: {
+              last_message: lastMsg,
+              lastMessage: lastMsg,
+              message_count: input.messages.length,
+              messageCount: input.messages.length,
+              messages: input.messages.map((m) => ({ role: m.role, content: m.content, message: m.content })),
+            },
+            user: { name: String(input.personaName || 'User') },
+          })
+          const vmCtx = vm.createContext(sandbox, { codeGeneration: { strings: false, wasm: false } })
+          vm.runInContext('var context = JSON.parse(__initJson); delete globalThis.__initJson;', vmCtx, { timeout: 60 })
+          const expr = /\breturn\b/.test(src) ? `(function(){ ${src} })()` : src
+          return Boolean(vm.runInContext(expr, vmCtx, { timeout: 100 }))
+        } catch (err) {
+          errors.push(`Entry "${entry.name}": condition error (${err instanceof Error ? err.message : String(err)})`)
+          return false
+        }
+      }
+
+      const matches = evaluateLorebookTriggers(list, msgTexts, sc.depth ?? 3, input.messages.length, {
+        conditionEvaluator: evalCondition,
+      })
       for (const m of matches) {
         entriesHits.push({
           entryId: m.entry.id,
@@ -186,21 +214,23 @@ export function executeScriptsForTurn(input: ScriptDebugTurnInput): ScriptTurnEx
           content: m.entry.content,
           reason: m.reason,
         })
-        if (m.entry.content.trim()) {
-          if (m.entry.placement === 'before_char' || m.entry.placement === 'after_char') {
-            charState.personality = clampField(
-              charState.personality
-                ? `${charState.personality}\n\n${m.entry.content.trim()}`
-                : m.entry.content.trim(),
-              charState.personality,
-            )
+        const snippet = m.entry.content.trim()
+        if (snippet) {
+          const place = String(m.entry.placement ?? 'default').toLowerCase()
+          const pos = String(m.entry.placementPosition ?? 'after').toLowerCase()
+          const insertText = (base: string, before: boolean) => {
+            if (!base) return snippet
+            return before ? `${snippet}\n\n${base}` : `${base}\n\n${snippet}`
+          }
+          if (place === 'before_char' || place === 'after_char') {
+            const before = place === 'before_char'
+            charState.personality = clampField(insertText(charState.personality, before), charState.personality)
+          } else if (place === 'before_scenario' || place === 'after_scenario') {
+            const before = place === 'before_scenario'
+            charState.scenario = clampField(insertText(charState.scenario, before), charState.scenario)
           } else {
-            charState.scenario = clampField(
-              charState.scenario
-                ? `${charState.scenario}\n\n${m.entry.content.trim()}`
-                : m.entry.content.trim(),
-              charState.scenario,
-            )
+            const before = pos === 'before'
+            charState.scenario = clampField(insertText(charState.scenario, before), charState.scenario)
           }
         }
       }

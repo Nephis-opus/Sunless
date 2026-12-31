@@ -2,6 +2,7 @@ import { useEffect, useState, type CSSProperties } from 'react'
 import type { Skill } from '../../shared/types'
 import { AsciiHeadline } from '../ui/AsciiHeadline'
 import { KoiPond } from '../ui/KoiPond'
+import { getLivingEnabled, getPondHudEnabled, getPondStats, POND_EVENT, type PondStats } from '../lib/koi/living'
 import { IconFolder, IconFolderPlus } from '../ui/icons'
 import { Menu } from '../ui/Access'
 import { desk, machine, short, unavailable, useApp, type Access, reason } from '../lib/desk'
@@ -28,6 +29,25 @@ export function NewRoom({ onCreated, go, say, access, setAccess, workspace, setW
   const usable = agents.filter((a) => !unavailable(a)).sort((a, b) => Number(b.tools) - Number(a.tools)).map((a) => a.id)
   const [chosen, setChosen] = useState<string[] | null>(() => (skill && skill.crew.every((c) => usable.includes(c)) ? skill.crew : null))
   const crew = chosen ?? defaultCrew(usable, settings.defaultCrew)
+  const [pondHud, setPondHud] = useState<{ show: boolean; stats: PondStats }>(() => ({
+    show: getLivingEnabled() && getPondHudEnabled(),
+    stats: getPondStats(),
+  }))
+
+  useEffect(() => {
+    const sync = () => {
+      setPondHud({
+        show: getLivingEnabled() && getPondHudEnabled(),
+        stats: getPondStats(),
+      })
+    }
+    window.addEventListener(POND_EVENT, sync)
+    const timer = window.setInterval(sync, 30_000)
+    return () => {
+      window.removeEventListener(POND_EVENT, sync)
+      window.clearInterval(timer)
+    }
+  }, [])
   const [pack, setPack] = useState<string | undefined>(skill?.pack ?? startPack)
   const [draft, setDraft] = useState<{ text: string; files?: string[]; n: number } | undefined>(() => (skill ? { text: skillText(skill), n: 1 } : text ? { text, n: 1 } : undefined))
   const useSkill = (s: Skill) => {
@@ -103,6 +123,35 @@ export function NewRoom({ onCreated, go, say, access, setAccess, workspace, setW
       </header>
       <div className="newstage">
         <KoiPond />
+        {pondHud.show && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              position: 'absolute',
+              right: 18,
+              bottom: 16,
+              zIndex: 4,
+              pointerEvents: 'none',
+              padding: '5px 10px',
+              borderRadius: 999,
+              border: '1px solid var(--line)',
+              background: 'color-mix(in srgb, var(--ground) 72%, transparent)',
+              backdropFilter: 'blur(8px)',
+              font: '500 11px var(--mono)',
+              fontVariantNumeric: 'tabular-nums',
+              letterSpacing: '0.02em',
+              color: pondHud.stats.allLost
+                ? '#ef6b6b'
+                : pondHud.stats.moodLabel === 'Bloated' || pondHud.stats.moodLabel === 'Critical'
+                  ? '#e6b25c'
+                  : 'var(--dim)',
+            }}
+          >
+            {pondHud.stats.moodLabel} · {pondHud.stats.fedPct}% fed
+            {pondHud.stats.lostCount > 0 ? ` · ${pondHud.stats.lostCount} lost` : ''}
+          </div>
+        )}
         <div className="newbody">
         <h1 className={`rise newheadline${compactHeadline ? ' compact' : ''}`} style={{ '--i': 1 } as CSSProperties}>
           <AsciiHeadline text={headline} />

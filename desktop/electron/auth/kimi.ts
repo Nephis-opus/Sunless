@@ -1,4 +1,5 @@
 import type { StackedAccount, Usage } from '../../shared/types'
+import { stripWebSearchCitations } from '../../shared/orbit'
 
 const KIMI_AUTH_REFRESH_URL = 'https://auth.kimi.com/api/account.gateway.v1.AuthService/RefreshToken'
 const KIMI_LEGACY_REFRESH_URL = 'https://www.kimi.ai/api/auth/token/refresh'
@@ -565,12 +566,36 @@ export function createKimiStreamGuard(emit: (chunk: string) => void) {
     if (out) emit(out)
   }
 
+  const stripCitations = (s: string) => stripWebSearchCitations(s)
+
+  const hasOpenCitation = (s: string) => {
+    const openIdx = s.search(/\uE3A0|\uE200|[\uE000-\uF8FF]cite/i)
+    if (openIdx < 0) return -1
+    const tail = s.slice(openIdx)
+    if (tail.length > 2_000) return -1
+    if (tail.startsWith('\uE3A0')) return tail.includes('\uE3A8') ? -1 : openIdx
+    if (tail.startsWith('\uE200')) return tail.includes('\uE201') ? -1 : openIdx
+    const m = /^[\uE000-\uF8FF]cite(?:[\uE000-\uF8FF]|\u{1F6E0})[\s\S]*?[\uE000-\uF8FF]/iu.exec(tail)
+    return m ? -1 : openIdx
+  }
+
   return {
     get stopped() { return stopped },
     get reason() { return reason },
     push(delta: string) {
       if (stopped || !delta) return
-      pending += delta
+      pending = stripCitations(pending + delta)
+
+      // Hold back an incomplete PUA citation block so raw web_search tokens never flicker live.
+      const openCiteAt = hasOpenCitation(pending)
+      if (openCiteAt >= 0) {
+        const safePrefix = pending.slice(0, openCiteAt)
+        if (safePrefix) {
+          pending = pending.slice(openCiteAt)
+          releaseSafe(safePrefix)
+        }
+        return
+      }
 
       // Process complete lines in order so code-fence state stays accurate even when
       // an opening ``` and quoted markers arrive in the same chunk.
@@ -613,9 +638,10 @@ export function createKimiStreamGuard(emit: (chunk: string) => void) {
     },
     flush() {
       if (!stopped && pending) {
-        const rest = pending
+        const rest = stripCitations(pending)
+          .replace(/[ \t]*(?:\uE3A0|\uE200|[\uE000-\uF8FF]cite)[\s\S]*$/i, '')
         pending = ''
-        releaseSafe(rest)
+        if (rest) releaseSafe(rest)
       }
     },
   }

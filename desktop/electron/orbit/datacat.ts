@@ -8,6 +8,7 @@ import {
   type DatacatArchiveParams,
   type DatacatArchiveResult,
   type DatacatArchiveSort,
+  type DatacatCreatorInfoResult,
   type DatacatCreatorRankResult,
   type DatacatCreatorRow,
   type DatacatRankingParams,
@@ -770,6 +771,149 @@ function normalizeArchiveItem(raw: any): DatacatArchiveItem | null {
   }
 }
 
+const creatorInfoCache = new Map<string, { exp: number; data: DatacatCreatorInfoResult }>()
+
+export async function fetchDatacatCreatorInfo(creatorIdRaw: string): Promise<DatacatCreatorInfoResult> {
+  const creatorId = String(creatorIdRaw ?? '').trim().toLowerCase()
+  const empty: DatacatCreatorInfoResult = {
+    ok: false,
+    creatorId,
+    followersCount: 0,
+    charCount: 0,
+    totalChats: 0,
+    totalMessages: 0,
+  }
+  if (!creatorId) return { ...empty, error: 'Missing creator ID' }
+  if (isPrebannedCreator(creatorId)) return { ...empty, error: 'Creator is blocked.' }
+
+  const cached = creatorInfoCache.get(creatorId)
+  if (cached && Date.now() < cached.exp) return cached.data
+
+  try {
+    const pathAndQuery = `/api/creators/${encodeURIComponent(creatorId)}?sourceKind=janitor`
+    let bw = await ensureDatacatWindow(false)
+    if (bw.isDestroyed()) return { ...empty, error: 'Datacat session window closed' }
+    let res = await runPageFetch(bw, pathAndQuery)
+    if (res?.status === 401) {
+      bw = await ensureDatacatWindow(true)
+      if (!bw.isDestroyed()) res = await runPageFetch(bw, pathAndQuery)
+    }
+    if (!res || !res.ok || !res.json?.creator) {
+      return { ...empty, status: res?.status, error: res?.status === 404 ? 'Not indexed on Datacat' : 'Failed to load creator info' }
+    }
+    const c = res.json.creator as Record<string, any>
+    const userName = String(c.userName ?? c.user_name ?? '').trim()
+    if (userName && isPrebannedCreator(userName)) return { ...empty, error: 'Creator is blocked.' }
+    const avatar = String(c.avatarDisplayUrl ?? c.avatar_display_url ?? c.avatar ?? c.avatarSelfArchiveUrl ?? '').trim()
+    const data: DatacatCreatorInfoResult = {
+      ok: true,
+      creatorId,
+      userName: userName || undefined,
+      avatar: avatar.startsWith('http://') || avatar.startsWith('https://') ? avatar : undefined,
+      followersCount: Number(c.followersCount ?? c.followers_count ?? 0) || 0,
+      charCount: Number(c.charCount ?? c.char_count ?? 0) || 0,
+      totalChats: Number(c.totalChats ?? c.total_chats ?? 0) || 0,
+      totalMessages: Number(c.totalMessages ?? c.total_messages ?? 0) || 0,
+    }
+    creatorInfoCache.set(creatorId, { exp: Date.now() + ARCHIVE_CACHE_TTL_MS, data })
+    return data
+  } catch (err) {
+    return { ...empty, error: err instanceof Error ? err.message : 'Failed to load creator info' }
+  }
+}
+
+export async function fetchDatacatCreatorArchive(params: {
+  creatorId: string
+  limit?: number
+  offset?: number
+  sortBy?: 'chat_count' | 'creation_date'
+  availability?: 'all' | 'unavailable'
+  forceRefresh?: boolean
+}): Promise<DatacatArchiveResult> {
+  const creatorId = String(params.creatorId ?? '').trim().toLowerCase()
+  const limit = Math.max(1, Math.min(48, Math.round(Number(params.limit ?? 24) || 24)))
+  const offset = Math.max(0, Math.round(Number(params.offset ?? 0) || 0))
+  const availability: 'all' | 'unavailable' = params.availability === 'unavailable' ? 'unavailable' : 'all'
+  const sortBy: 'chat_count' | 'creation_date' = params.sortBy === 'creation_date' ? 'creation_date' : 'chat_count'
+
+  const empty: DatacatArchiveResult = {
+    ok: false,
+    items: [],
+    count: 0,
+    hasMore: false,
+    offset,
+    limit,
+  }
+  if (!creatorId) return { ...empty, error: 'Missing creator ID' }
+  if (isPrebannedCreator(creatorId)) return { ...empty, error: 'Creator is blocked.' }
+
+  const cacheKey = `creator:${creatorId}:${limit}:${offset}:${availability}:${sortBy}`
+  if (!params.forceRefresh) {
+    const cached = archiveCache.get(cacheKey)
+    if (cached && Date.now() < cached.exp) return cached.data
+  }
+
+  try {
+    const qs = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+      availability,
+      sortBy,
+      sortDir: 'desc',
+    })
+    const pathAndQuery = `/api/creators/${encodeURIComponent(creatorId)}/characters?${qs.toString()}`
+    let bw = await ensureDatacatWindow(false)
+    if (bw.isDestroyed()) return { ...empty, error: 'Datacat session window closed' }
+
+    let res = await runPageFetch(bw, pathAndQuery)
+    if (res?.status === 401) {
+      bw = await ensureDatacatWindow(true)
+      if (!bw.isDestroyed()) res = await runPageFetch(bw, pathAndQuery)
+    }
+
+    if (!res || !res.ok || !res.json || res.json.success === false) {
+      if (res?.status === 404) {
+        return { ok: true, items: [], count: 0, hasMore: false, offset, limit, unavailableTotal: 0 }
+      }
+      const msg =
+        res?.json?.message ||
+        res?.json?.error ||
+        (res?.status ? `Datacat returned HTTP ${res.status}` : res?.text || 'Datacat creator archive failed')
+      return { ...empty, status: res?.status, error: String(msg) }
+    }
+
+    const rawList = Array.isArray(res.json.list)
+      ? res.json.list
+      : Array.isArray(res.json.characters)
+        ? res.json.characters
+        : []
+    const items = rawList
+      .map(normalizeArchiveItem)
+      .filter((x: DatacatArchiveItem | null): x is DatacatArchiveItem => Boolean(x))
+      .filter((x: DatacatArchiveItem) => !isPrebannedCreator(x.creatorName) && !isPrebannedCreator(x.creatorId))
+    const total = Number(res.json.total ?? items.length) || 0
+    const unavailableTotal = Number(res.json.unavailableTotal ?? 0) || 0
+    const hasMore = offset + rawList.length < total && rawList.length > 0
+
+    const result: DatacatArchiveResult = {
+      ok: true,
+      items,
+      count: total,
+      unavailableTotal,
+      hasMore,
+      offset,
+      limit,
+    }
+    archiveCache.set(cacheKey, { exp: Date.now() + ARCHIVE_CACHE_TTL_MS, data: result })
+    return result
+  } catch (err) {
+    return {
+      ...empty,
+      error: err instanceof Error ? err.message : 'Failed to load creator archive',
+    }
+  }
+}
+
 export async function fetchDatacatArchive(params: DatacatArchiveParams = {}): Promise<DatacatArchiveResult> {
   const limit = Math.max(1, Math.min(48, Math.round(Number(params.limit ?? 24) || 24)))
   const offset = Math.max(0, Math.round(Number(params.offset ?? 0) || 0))
@@ -777,6 +921,43 @@ export async function fetchDatacatArchive(params: DatacatArchiveParams = {}): Pr
   const search = String(params.search ?? '').trim()
   const tag = String(params.tag ?? '').trim().toLowerCase()
   const hideDegraded = params.hideDegraded !== false
+
+  if (params.creatorId) {
+    return fetchDatacatCreatorArchive({
+      creatorId: params.creatorId,
+      limit,
+      offset,
+      sortBy: params.sortBy,
+      availability: params.availability,
+      forceRefresh: params.forceRefresh,
+    })
+  }
+
+  if (params.byCreator && search) {
+    const rank = await fetchDatacatRanking({ search, limit: 8, forceRefresh: params.forceRefresh })
+    if (!rank.ok) {
+      return { ok: false, items: [], count: 0, hasMore: false, offset, limit, status: rank.status, error: rank.error }
+    }
+    const lower = search.toLowerCase()
+    const match =
+      rank.list.find((c) => c.userName.toLowerCase() === lower) ??
+      rank.list.find((c) => c.userName.toLowerCase().startsWith(lower)) ??
+      rank.list[0]
+    if (!match) {
+      return { ok: true, items: [], count: 0, hasMore: false, offset, limit }
+    }
+    const creatorRes = await fetchDatacatCreatorArchive({
+      creatorId: match.creatorId,
+      limit,
+      offset,
+      availability: params.availability ?? 'all',
+      forceRefresh: params.forceRefresh,
+    })
+    return {
+      ...creatorRes,
+      resolvedCreator: { creatorId: match.creatorId, userName: match.userName },
+    }
+  }
 
   const cacheKey = `${limit}:${offset}:${sort}:${hideDegraded ? 1 : 0}:${tag}:${search.toLowerCase()}`
   if (!params.forceRefresh) {
@@ -799,8 +980,12 @@ export async function fetchDatacatArchive(params: DatacatArchiveParams = {}): Pr
       offset: String(offset),
       summary: '1',
       skipCount: '1',
-      sort,
+      sort: sort === 'fresh' ? 'fresh' : 'chat_count',
     })
+    if (sort !== 'fresh') {
+      qs.set('sortBy', 'chat_count')
+      qs.set('sortDir', 'desc')
+    }
     if (hideDegraded) qs.set('hideDegraded', '1')
     if (tag && tag !== 'all') qs.set('tags', tag)
     if (search) qs.set('search', search)
@@ -860,9 +1045,124 @@ export async function fetchDatacatArchive(params: DatacatArchiveParams = {}): Pr
   }
 }
 
+/** Searches Datacat creators by BOTH current handle and former snapshot names stored on archived bots. */
+export async function searchDatacatArchivedCreators(params: {
+  search?: string
+  limit?: number
+  offset?: number
+  forceRefresh?: boolean
+}): Promise<DatacatRankingResult> {
+  const limit = Math.max(1, Math.min(50, Math.round(Number(params.limit ?? 12) || 12)))
+  const offset = Math.max(0, Math.round(Number(params.offset ?? 0) || 0))
+  const search = String(params.search ?? '').trim()
+  if (!search) {
+    return fetchDatacatRanking({
+      limit,
+      offset,
+      sortBy: 'total_chats',
+      sortDir: 'desc',
+      forceRefresh: params.forceRefresh,
+    })
+  }
+
+  const needle = search.toLowerCase()
+  const [rankRes, archRes] = await Promise.all([
+    fetchDatacatRanking({
+      search,
+      limit: 20,
+      offset: 0,
+      sortBy: 'total_chats',
+      sortDir: 'desc',
+      forceRefresh: params.forceRefresh,
+    }),
+    fetchDatacatArchive({
+      search,
+      limit: 48,
+      offset: 0,
+      sort: 'chats',
+      hideDegraded: true,
+      forceRefresh: params.forceRefresh,
+    }),
+  ])
+
+  if (!rankRes.ok && !archRes.ok) return rankRes
+
+  const byId = new Map<string, DatacatCreatorRow>()
+  if (rankRes.ok) {
+    for (const row of rankRes.list) {
+      byId.set(row.creatorId.toLowerCase(), { ...row })
+    }
+  }
+
+  const formerByCreatorId = new Map<string, string>()
+  const missingIds: string[] = []
+  if (archRes.ok) {
+    for (const item of archRes.items) {
+      const cid = item.creatorId.trim().toLowerCase()
+      const cName = item.creatorName.trim()
+      if (!cid || !cName || !cName.toLowerCase().includes(needle)) continue
+      if (isPrebannedCreator(cid) || isPrebannedCreator(cName)) continue
+      if (!formerByCreatorId.has(cid)) formerByCreatorId.set(cid, cName)
+      if (!byId.has(cid) && !missingIds.includes(cid) && missingIds.length < 6) {
+        missingIds.push(cid)
+      }
+    }
+  }
+
+  if (missingIds.length > 0) {
+    const hydrated = await Promise.all(missingIds.map((cid) => fetchDatacatCreatorInfo(cid)))
+    for (const info of hydrated) {
+      if (!info.ok) continue
+      const cid = info.creatorId.toLowerCase()
+      const snapshotName = formerByCreatorId.get(cid)
+      const currentName = info.userName || snapshotName || 'Creator'
+      const formerName =
+        snapshotName && snapshotName.toLowerCase() !== currentName.toLowerCase() ? snapshotName : undefined
+      byId.set(cid, {
+        creatorId: info.creatorId,
+        userName: currentName,
+        avatar: info.avatar || '',
+        charCount: info.charCount,
+        followersCount: info.followersCount,
+        totalChats: info.totalChats,
+        totalMessages: info.totalMessages,
+        avgMessagesPerChat: info.totalChats > 0 ? info.totalMessages / info.totalChats : 0,
+        profileUrl: `https://janitorai.com/profiles/${info.creatorId}`,
+        profileCreatedAt: '',
+        extractedUpdateAt: '',
+        topTags: [],
+        ...(formerName ? { formerName } : {}),
+      })
+    }
+  }
+
+  for (const [cid, snapshotName] of formerByCreatorId.entries()) {
+    const existing = byId.get(cid)
+    if (existing && !existing.formerName && snapshotName.toLowerCase() !== existing.userName.toLowerCase()) {
+      existing.formerName = snapshotName
+    }
+  }
+
+  const merged = [...byId.values()].sort((a, b) => (b.totalChats || 0) - (a.totalChats || 0))
+  const total = Math.max(merged.length, rankRes.ok ? rankRes.total : 0)
+  return {
+    ok: true,
+    list: merged.slice(offset, offset + limit),
+    total,
+    limit,
+    offset,
+    sortBy: 'total_chats',
+    sortDir: 'desc',
+    lastUpdatedAt: rankRes.ok ? rankRes.lastUpdatedAt : '',
+    tags: rankRes.ok ? rankRes.tags : [],
+    sourceTotals: rankRes.ok ? rankRes.sourceTotals : undefined,
+  }
+}
+
 export function disposeDatacatClient(): void {
   rankingCache.clear()
   archiveCache.clear()
+  creatorInfoCache.clear()
   genderBuckets.clear()
   rankCache.clear()
   rankChunkCache.clear()

@@ -1,5 +1,13 @@
 [
   {
+    "id": "v0-1-8-update",
+    "date": "2026-12-31",
+    "tag": "update",
+    "version": "0.1.8",
+    "title": "Archive Overhaul, Tunnel Reliability, Windows Fix & WIP VN/RPG Preview",
+    "body": "Major reliability and Archive update, plus an early work-in-progress drop of VN Stage and RPG Mode.\n\n• Datacat Archive overhaul: split Discover into Characters | Creators | Archived Characters | Archived Creators, added archived creator search (with former-name snapshot matching), creator archive view with chat/message stats, Most Chats default sort, and always-clean filtering.\n• Cloudflare & Tailscale tunnel fixes: single-flight startup, 5-minute Cloudflare 429 cooldown with silent Tailscale failover, fixed Tailscale cold-start NoState handling, and a slim status strip instead of the oversized offline banner.\n• Windows EINVAL fix: sanitized datacat: session filenames so starting chats with archived bots works cleanly on Windows.\n• Living Koi Pond updates: overfeeding stages and death state, separate left-click ripple / right-click feed / double-click splash controls, optional home hunger pill (off by default), and koi now swim under lily pads.\n• LoreGate Anime & UI polish: multi-mirror retries, readable error states, idle resume, unboxed AsciiWaves empty states, layout-matched skeleton loaders across Orbit views, and aligned sidebar Support button height.\n• Early WIP Visual Novel Stage, Dating Sim & RPG Mode: local-only preview with 60 MIT anime backgrounds, expression sprites, local isnet-anime cutout support, and modular RPG state. Marked under heavy work via a one-time launch notice; regular JanitorAI-synced Orbit chats are unaffected."
+  },
+  {
     "id": "v0-1-7-update",
     "date": "2026-12-29",
     "tag": "update",

@@ -1,7 +1,7 @@
 {
   "name": "sunless",
   "productName": "Sunless",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "Kimi & Codex desktop companion with Orbit, Creator Hub, Loregate, and an OpenAI-compatible Access gateway.",
   "author": {
@@ -125,6 +125,7 @@
   },
   "dependencies": {
     "dompurify": "^3.5.2",
-    "hls.js": "^1.7.5"
+    "hls.js": "^1.7.5",
+    "onnxruntime-web": "^1.31.1"
   }
 }

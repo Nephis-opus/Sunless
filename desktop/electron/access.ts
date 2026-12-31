@@ -195,10 +195,22 @@ export class AccessTunnel {
   private watchdogBusy = false
   private consecutiveProbeFailures = 0
   private restarting = false
+  private starting = false
+  private startPromise: Promise<AccessStatus> | null = null
+  private startPromisePort: number | null = null
   private lastTailscaleBins: TailscaleBins | null = null
+  private lastTailscaleLoggedIn = false
+  private lastCloudflaredBin: string | null = null
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private retryAttempt = 0
   private wantOnline = false
+  private cfRateLimitedUntil = 0
+  private cachedTsReady = false
+  private cachedTsReadyAt = 0
+
+  private isProcAlive(): boolean {
+    return Boolean(this.proc && !this.proc.killed && this.proc.exitCode === null)
+  }
 
   private async probePublicHealth(url: string, timeoutMs = 8000): Promise<boolean> {
     if (!url) return false
@@ -228,6 +240,7 @@ export class AccessTunnel {
   private scheduleReconnect(expectedGen: number) {
     this.clearRetryTimer()
     if (!this.wantOnline || this.shuttingDown) return
+    if (this.provider === 'cloudflare' && Date.now() < this.cfRateLimitedUntil) return
     const delays = [10_000, 30_000, 60_000]
     const delay = delays[Math.min(this.retryAttempt, delays.length - 1)]
     this.retryAttempt++
@@ -245,8 +258,8 @@ export class AccessTunnel {
     this.retryAttempt = 0
     this.clearRetryTimer()
     this.watchdogTimer = setInterval(() => {
-      if (this.generation !== gen || this.watchdogBusy || this.restarting) return
-      if (!this.proc || this.proc.killed || !this.publicUrl) {
+      if (this.generation !== gen || this.watchdogBusy || this.restarting || this.starting) return
+      if (!this.isProcAlive() || !this.publicUrl) {
         this.stopHealthWatchdog()
         return
       }
@@ -255,7 +268,7 @@ export class AccessTunnel {
         try {
           const url = this.publicUrl
           const healthy = await this.checkLiveReachable(url)
-          if (this.generation !== gen || !this.proc || this.proc.killed) return
+          if (this.generation !== gen || !this.isProcAlive()) return
           if (healthy) {
             this.consecutiveProbeFailures = 0
             this.retryAttempt = 0
@@ -282,7 +295,7 @@ export class AccessTunnel {
   }
 
   private async checkLiveReachable(url: string): Promise<boolean> {
-    if (!url || !this.proc || this.proc.killed) return false
+    if (!url || !this.isProcAlive()) return false
     // Prefer the real end-to-end HTTPS probe first — never kill a working tunnel because a local CLI probe timed out.
     if (await this.probePublicHealth(url)) return true
     if (this.provider === 'tailscale') {
@@ -294,12 +307,13 @@ export class AccessTunnel {
   }
 
   private async restartInternal(expectedGen: number): Promise<AccessStatus> {
-    if (this.restarting) return this.status()
+    if (this.restarting || this.starting) return this.status()
     this.restarting = true
     const targetPort = this.port
     const wasWanted = this.wantOnline
     try {
-      await this.stopInternal({ turnOffFunnel: false, keepWantOnline: wasWanted })
+      await this.emitStatus()
+      await this.stopInternal({ turnOffFunnel: false, keepWantOnline: wasWanted, suppressEmit: true })
       if (this.generation !== expectedGen + 1) {
         // A manual stop/start/provider switch superseded this restart.
         return this.status()
@@ -316,10 +330,11 @@ export class AccessTunnel {
 
   /** Probes end-to-end tunnel reachability and automatically restarts dead/stalled tunnels. */
   async refresh(): Promise<AccessStatus> {
-    if (this.proc && !this.proc.killed && this.publicUrl) {
+    if (this.starting || this.restarting) return this.status()
+    if (this.isProcAlive() && this.publicUrl) {
       const gen = this.generation
       const healthy = await this.checkLiveReachable(this.publicUrl)
-      if (!healthy && this.generation === gen && this.proc && !this.proc.killed) {
+      if (!healthy && this.generation === gen && this.isProcAlive()) {
         return this.restartInternal(gen)
       }
       if (healthy) this.consecutiveProbeFailures = 0
@@ -354,6 +369,29 @@ export class AccessTunnel {
     if (!bins) return false
     const ts = await this.queryTailscaleStatus(bins)
     return Boolean(ts.loggedIn)
+  }
+
+  /** True if Tailscale is installed locally with a saved profile (Linux userspace) or active login. */
+  async canUseTailscaleSilently(): Promise<boolean> {
+    const bins = await this.resolveTailscaleBinaries()
+    if (!bins) {
+      this.cachedTsReady = false
+      this.cachedTsReadyAt = Date.now()
+      return false
+    }
+    if (bins.daemon && this.hasSavedTailscaleState()) {
+      this.cachedTsReady = true
+      this.cachedTsReadyAt = Date.now()
+      return true
+    }
+    const ts = await this.queryTailscaleStatus(bins)
+    this.cachedTsReady = Boolean(ts.loggedIn)
+    this.cachedTsReadyAt = Date.now()
+    return this.cachedTsReady
+  }
+
+  isCloudflareRateLimited(): boolean {
+    return Date.now() < this.cfRateLimitedUntil
   }
 
   private loadPrefs() {
@@ -430,6 +468,9 @@ export class AccessTunnel {
   }
 
   private async findCloudflaredBinary(): Promise<string | null> {
+    if (this.lastCloudflaredBin && existsSync(this.lastCloudflaredBin)) {
+      return this.lastCloudflaredBin
+    }
     const binName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared'
     const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
     const candidates: string[] = [
@@ -442,13 +483,22 @@ export class AccessTunnel {
     if (prefix) candidates.push(join(prefix, 'bin', binName))
     candidates.push('/usr/local/bin/' + binName, '/opt/homebrew/bin/' + binName, join(homedir(), '.local', 'bin', binName))
 
+    let firstExisting: string | null = null
     const seen = new Set<string>()
     for (const c of candidates) {
       if (!c || seen.has(c)) continue
       seen.add(c)
-      if (!existsSync(c) || !(await this.isRunnable(c))) continue
+      if (!existsSync(c)) continue
+      if (!firstExisting) firstExisting = c
+      if (!(await this.isRunnable(c))) continue
+      this.lastCloudflaredBin = c
       return c
     }
+    if (firstExisting) {
+      this.lastCloudflaredBin = firstExisting
+      return firstExisting
+    }
+    this.lastCloudflaredBin = null
     return null
   }
 
@@ -469,11 +519,14 @@ export class AccessTunnel {
     const localCli = resolve(join(this.binDir, binName))
     const localDaemon = resolve(join(this.binDir, process.platform === 'win32' ? 'tailscaled.exe' : 'tailscaled'))
 
-    // Fast path: if we already resolved a valid binary and it still exists on disk, trust it
-    // instead of risking a transient timeout falsely reporting "Tailscale is not installed".
+    // Fast path: reuse cached binary if it still exists on disk — unless we're offline on Linux
+    // with the fallback userspace daemon, in which case allow re-detecting a newly started system tailscaled.
     if (this.lastTailscaleBins && existsSync(this.lastTailscaleBins.cli)) {
-      if (!this.lastTailscaleBins.daemon || existsSync(this.lastTailscaleBins.daemon)) {
-        return this.lastTailscaleBins
+      const usingLocalFallback = process.platform === 'linux' && Boolean(this.lastTailscaleBins.daemon)
+      if (!usingLocalFallback || this.isProcAlive() || this.starting) {
+        if (!this.lastTailscaleBins.daemon || existsSync(this.lastTailscaleBins.daemon)) {
+          return this.lastTailscaleBins
+        }
       }
     }
 
@@ -620,17 +673,19 @@ export class AccessTunnel {
   }
 
   private snapshot(installed: boolean, loggedIn: boolean, publicUrl: string): AccessStatus {
-    const online = Boolean(this.proc && !this.proc.killed && publicUrl && this.startedAt !== null)
+    const online = Boolean(this.isProcAlive() && publicUrl && this.startedAt !== null)
     const needsLogin = this.provider === 'tailscale' && installed && Boolean(this.authUrl)
     const state: AccessTunnelState = !installed
       ? 'not_installed'
       : online
         ? 'online'
-        : needsLogin
-          ? 'needs_login'
-          : this.lastError
-            ? 'error'
-            : 'offline'
+        : this.starting || this.restarting
+          ? 'starting'
+          : needsLogin
+            ? 'needs_login'
+            : this.lastError
+              ? 'error'
+              : 'offline'
     const startedAt = online ? this.startedAt : null
     const uptimeSeconds = startedAt ? Math.max(0, Math.floor((Date.now() - startedAt) / 1000)) : 0
     return {
@@ -644,7 +699,8 @@ export class AccessTunnel {
       endpointUrl: online ? `${publicUrl}/v1/chat/completions` : '',
       startedAt,
       uptimeSeconds,
-      error: online ? '' : this.lastError,
+      error: online || state === 'starting' ? '' : this.lastError,
+      ...(!online && this.provider === 'cloudflare' && this.cachedTsReady ? { fallbackProvider: 'tailscale' as const } : {}),
     }
   }
 
@@ -657,16 +713,21 @@ export class AccessTunnel {
   async status(): Promise<AccessStatus> {
     if (this.provider === 'cloudflare') {
       const installed = Boolean(await this.findCloudflaredBinary())
-      if (!this.proc || this.proc.killed) this.publicUrl = ''
+      if (!this.isProcAlive()) {
+        this.publicUrl = ''
+        if (Date.now() - this.cachedTsReadyAt > 30_000) {
+          await this.canUseTailscaleSilently().catch(() => false)
+        }
+      }
       return this.snapshot(installed, true, this.publicUrl)
     }
 
     const bins = await this.resolveTailscaleBinaries()
     if (!bins) {
-      if (this.proc && !this.proc.killed && this.publicUrl) {
+      if (this.isProcAlive() && this.publicUrl) {
         return this.snapshot(true, true, this.publicUrl)
       }
-      this.publicUrl = ''
+      if (!this.starting && !this.restarting) this.publicUrl = ''
       return this.snapshot(false, false, '')
     }
     let ts = await this.queryTailscaleStatus(bins)
@@ -674,22 +735,27 @@ export class AccessTunnel {
       try {
         await this.ensureTailscaledRunning(bins)
         ts = await this.queryTailscaleStatus(bins)
-        if (ts.reachable && !ts.loggedIn && (!ts.backendState || ts.backendState === 'Starting')) {
+        if (ts.reachable && !ts.loggedIn && (!ts.backendState || ts.backendState === 'NoState' || ts.backendState === 'Starting')) {
           const waitDeadline = Date.now() + 5000
           while (Date.now() < waitDeadline && !this.shuttingDown) {
             await new Promise((r) => setTimeout(r, 200))
             ts = await this.queryTailscaleStatus(bins)
-            if (ts.loggedIn || (ts.backendState && ts.backendState !== 'Starting')) break
+            if (ts.loggedIn || (ts.backendState && ts.backendState !== 'NoState' && ts.backendState !== 'Starting')) break
           }
         }
       } catch {}
     }
-    if (!this.proc || this.proc.killed) {
-      this.publicUrl = ''
-      if (ts.loggedIn && this.authProc) this.authUrl = ''
-      return this.snapshot(true, ts.loggedIn, '')
+    if (ts.reachable) {
+      this.lastTailscaleLoggedIn = ts.loggedIn
     }
-    return this.snapshot(true, ts.loggedIn, this.publicUrl)
+    // Avoid flipping loggedIn=false on a transient CLI timeout while the tunnel is already healthy.
+    const loggedIn = ts.reachable ? ts.loggedIn : (this.isProcAlive() || this.starting || this.restarting ? true : this.lastTailscaleLoggedIn)
+    if (!this.isProcAlive()) {
+      this.publicUrl = ''
+      if (loggedIn && this.authProc) this.authUrl = ''
+      return this.snapshot(true, loggedIn, '')
+    }
+    return this.snapshot(true, loggedIn, this.publicUrl)
   }
 
   async install(): Promise<AccessStatus> {
@@ -856,24 +922,58 @@ export class AccessTunnel {
     }
     this.wantOnline = true
     this.clearRetryTimer()
+    // Reuse an already in-flight start for the same port instead of killing it mid-connect.
+    if (this.startPromise && this.startPromisePort === nextPort) {
+      return this.startPromise
+    }
     if (nextPort !== this.port) {
-      if (this.proc && !this.proc.killed) await this.stopInternal({ turnOffFunnel: true, keepWantOnline: true })
+      if (this.isProcAlive()) await this.stopInternal({ turnOffFunnel: true, keepWantOnline: true, suppressEmit: true })
       this.port = nextPort
       this.savePrefs()
     }
-    if (this.provider === 'cloudflare') return this.startCloudflare()
-    return this.startTailscale()
+    if (this.isProcAlive() && this.publicUrl) {
+      return this.emitStatus()
+    }
+
+    let task!: Promise<AccessStatus>
+    task = (async () => {
+      this.starting = true
+      this.lastError = ''
+      await this.emitStatus()
+      try {
+        return this.provider === 'cloudflare' ? await this.startCloudflare() : await this.startTailscale()
+      } finally {
+        this.starting = false
+        if (this.startPromise === task) {
+          this.startPromise = null
+          this.startPromisePort = null
+        }
+      }
+    })()
+    this.startPromise = task
+    this.startPromisePort = nextPort
+    return task
   }
 
   private async startCloudflare(): Promise<AccessStatus> {
     const bin = await this.findCloudflaredBinary()
     if (!bin) {
       this.lastError = 'cloudflared is not installed yet'
+      this.starting = false
       return this.emitStatus()
     }
-    if (this.proc && !this.proc.killed && this.publicUrl) return this.emitStatus()
-    if (this.proc && !this.proc.killed) await this.stopInternal({ turnOffFunnel: false, keepWantOnline: true })
+    if (this.isProcAlive() && this.publicUrl) return this.emitStatus()
+    const remainMs = this.cfRateLimitedUntil - Date.now()
+    if (remainMs > 0) {
+      const mins = Math.floor(remainMs / 60_000)
+      const secs = Math.ceil((remainMs % 60_000) / 1000)
+      this.lastError = `Cloudflare rate-limited (429). Retry in ${mins > 0 ? `${mins}m ${secs}s` : `${secs}s`}.`
+      this.starting = false
+      return this.emitStatus()
+    }
+    if (this.isProcAlive()) await this.stopInternal({ turnOffFunnel: false, keepWantOnline: true, suppressEmit: true })
 
+    const myGen = ++this.generation
     this.lastError = ''
     this.publicUrl = ''
     this.authUrl = ''
@@ -909,25 +1009,38 @@ export class AccessTunnel {
     child.once('error', onSpawnError)
 
     const deadline = Date.now() + 20000
-    while (Date.now() < deadline && !exitedEarly && !discoveredUrl) {
+    while (Date.now() < deadline && !exitedEarly && !discoveredUrl && this.generation === myGen) {
       await new Promise((r) => setTimeout(r, 150))
     }
     child.removeListener('exit', onEarlyExit)
     child.removeListener('error', onSpawnError)
+
+    if (this.generation !== myGen || this.proc !== child) {
+      try { child.kill('SIGTERM') } catch {}
+      return this.status()
+    }
 
     if (exitedEarly || !discoveredUrl) {
       try { child.kill('SIGTERM') } catch {}
       if (this.proc === child) this.proc = null
       this.startedAt = null
       this.publicUrl = ''
-      this.lastError = exitError || summarizeCliOutput(output) || 'Cloudflare tunnel did not report a public URL within 20s'
+      this.starting = false
+      const errText = exitError || summarizeCliOutput(output) || 'Cloudflare tunnel did not report a public URL within 20s'
+      if (/\b429\b|rate[- ]?limit|too many requests/i.test(errText)) {
+        this.cfRateLimitedUntil = Date.now() + 5 * 60_000
+      }
+      this.lastError = errText
       return this.emitStatus()
     }
+
+    this.cfRateLimitedUntil = 0
 
     this.publicUrl = discoveredUrl
     this.startedAt = Date.now()
     this.lastError = ''
-    const runGen = ++this.generation
+    this.starting = false
+    const runGen = myGen
     this.startHealthWatchdog(runGen)
 
     child.once('exit', (code) => {
@@ -962,7 +1075,7 @@ export class AccessTunnel {
       this.lastError = 'Tailscale is not installed yet'
       return this.emitStatus()
     }
-    if (this.proc && !this.proc.killed && this.publicUrl) return this.emitStatus()
+    if (this.isProcAlive() && this.publicUrl) return this.emitStatus()
 
     try {
       await this.ensureTailscaledRunning(bins)
@@ -972,21 +1085,33 @@ export class AccessTunnel {
     }
 
     let ts = await this.queryTailscaleStatus(bins)
-    if (ts.reachable && !ts.loggedIn && (!ts.backendState || ts.backendState === 'Starting')) {
-      const waitDeadline = Date.now() + 4000
-      while (Date.now() < waitDeadline) {
-        await new Promise((r) => setTimeout(r, 200))
+    const hasSaved = this.hasSavedTailscaleState()
+    const isTransientTsState = (s: TailscaleStatusSnapshot) =>
+      !s.reachable || !s.backendState || s.backendState === 'NoState' || s.backendState === 'Starting'
+    if (!ts.loggedIn && isTransientTsState(ts)) {
+      const waitDeadline = Date.now() + 20_000
+      while (Date.now() < waitDeadline && !this.shuttingDown) {
+        await new Promise((r) => setTimeout(r, 300))
         ts = await this.queryTailscaleStatus(bins)
-        if (ts.loggedIn || (ts.backendState && ts.backendState !== 'Starting')) break
+        if (ts.loggedIn || !isTransientTsState(ts)) break
       }
     }
     if (!ts.loggedIn) {
+      if (hasSaved && ts.backendState !== 'NeedsLogin') {
+        this.starting = false
+        this.lastError = ts.reachable
+          ? `Tailscale is ${ts.backendState || 'not ready'}. Try again in a few seconds.`
+          : 'Tailscale daemon did not respond yet. Try again in a few seconds.'
+        return this.emitStatus()
+      }
+      this.starting = false
       this.pendingStartPort = this.port
       return this.login()
     }
 
-    if (this.proc && !this.proc.killed) await this.stopInternal({ turnOffFunnel: false, keepWantOnline: true })
+    if (this.isProcAlive()) await this.stopInternal({ turnOffFunnel: false, keepWantOnline: true, suppressEmit: true })
 
+    const myGen = ++this.generation
     this.pendingStartPort = null
     this.lastError = ''
     this.publicUrl = ''
@@ -1008,14 +1133,14 @@ export class AccessTunnel {
     let exitError = ''
 
     const markOnline = (url: string) => {
-      if (this.proc !== child || this.publicUrl) return
+      if (this.proc !== child || this.publicUrl || this.generation !== myGen) return
       if (approvalPoll) { clearInterval(approvalPoll); approvalPoll = null }
       this.authUrl = ''
       this.startedAt = Date.now()
       this.publicUrl = withHttpsPort(url, TAILSCALE_HTTPS_PORT)
       this.lastError = ''
-      const runGen = ++this.generation
-      this.startHealthWatchdog(runGen)
+      this.starting = false
+      this.startHealthWatchdog(myGen)
       void this.emitStatus()
     }
 
@@ -1072,7 +1197,7 @@ export class AccessTunnel {
     })
 
     const deadline = Date.now() + 25000
-    while (Date.now() < deadline && !exitedEarly && !discoveredUrl && !approvalUrl) {
+    while (Date.now() < deadline && !exitedEarly && !discoveredUrl && !approvalUrl && this.generation === myGen) {
       if (await this.hasActiveTailscaleFunnel(bins)) {
         discoveredUrl = ts.publicUrl
         break
@@ -1080,6 +1205,12 @@ export class AccessTunnel {
       await new Promise((r) => setTimeout(r, 250))
     }
     starting = false
+
+    if (this.generation !== myGen || this.proc !== child) {
+      if (approvalPoll) { clearInterval(approvalPoll); approvalPoll = null }
+      await terminateChild(child)
+      return this.status()
+    }
 
     if (exitedEarly) {
       if (approvalPoll) { clearInterval(approvalPoll); approvalPoll = null }
@@ -1122,7 +1253,7 @@ export class AccessTunnel {
     return this.status()
   }
 
-  private async stopInternal(opts: { turnOffFunnel: boolean; keepWantOnline: boolean }): Promise<AccessStatus> {
+  private async stopInternal(opts: { turnOffFunnel: boolean; keepWantOnline: boolean; suppressEmit?: boolean }): Promise<AccessStatus> {
     this.generation++
     this.stopHealthWatchdog()
     this.clearRetryTimer()
@@ -1147,7 +1278,7 @@ export class AccessTunnel {
         await this.execTailscale(bins.cli, bins.socket, ['funnel', `--https=${TAILSCALE_HTTPS_PORT}`, 'off'], 2500).catch(() => '')
       }
     }
-    return this.emitStatus()
+    return opts.suppressEmit ? this.status() : this.emitStatus()
   }
 
   async stop(): Promise<AccessStatus> {

@@ -2,6 +2,21 @@
 
 All notable changes to **Sunless** (`app.sunless.desktop`).
 
+## [0.1.8] - 2026-12-31
+
+### Added
+- **Datacat Archive overhaul**: split Discover tabs into `Characters | Creators | Archived Characters | Archived Creators`, added archived creator search with former-name snapshot matching, creator archive tabs showing live vs archived bots with chat/message counts, `Most Chats` default sorting, and always-on degraded filtering.
+- **Visual Novel Stage, Dating Sim & RPG Mode *(WIP)***: early local-only foundation with 60 vendored MIT anime backgrounds, 25 expression slots, local `isnet-anime` background cutout via `onnxruntime-web`, Bond/Warmth ladder, World Clock, d20 checks, and modular RPG state. Includes a one-time `0.1.8` launch notice flagging these modes as under heavy work while regular JanitorAI-synced Orbit chats remain unaffected.
+- **Living Koi Pond updates**: overfeeding stages (`Stuffed` to `Critical`), belly-up death state, separate left-click ripple scatter / right-click feed / double-click splash controls, and optional bottom-right hunger pill in Settings (off by default).
+- **Layout-matched Orbit skeletons & empty states**: Discover, Chats, Following, Library, and Personas loading skeletons now match real layouts, and Discover empty states use unboxed `AsciiWaves`.
+
+### Fixed
+- **Windows `EINVAL` crash**: sanitized `datacat:` session filenames on disk so starting archived character chats works on Windows.
+- **Cloudflare & Tailscale tunnel reliability**: added single-flight startup (`starting` state), 5-minute Cloudflare `429` cooldown with automatic silent Tailscale failover, fixed Tailscale cold-start `NoState` handling and premature login calls, and replaced the oversized offline banner with a slim status strip.
+- **Living Koi Pond z-order**: moved lily pads above koi so fish swim underneath them.
+- **LoreGate Anime**: added multi-mirror fallback and retries, readable missing-dub/ffmpeg error messages, and idle resume after tab switch.
+- **Sidebar Support button**: matched height and radius to neighboring icon buttons.
+
 ## [0.1.7] - 2026-12-29
 
 ### Added

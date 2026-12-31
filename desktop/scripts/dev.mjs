@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { createServer } from 'vite'
-import { electron } from './build.mjs'
+import { copyOrtWasm, electron } from './build.mjs'
 
+copyOrtWasm()
 const server = await createServer({ configFile: 'vite.config.ts', server: { port: 4420 } })
 await server.listen()
 await electron()

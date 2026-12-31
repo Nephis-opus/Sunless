@@ -32,6 +32,7 @@ type FieldKey = 'avatar' | 'name' | 'chat_name' | 'description' | 'tags' | 'pers
 
 interface ParsedPngData {
   name: string
+  chat_name?: string
   description: string
   personality: string
   scenario: string
@@ -98,6 +99,7 @@ function hasDraftContent(d: OrbitCharacterDraft): boolean {
       d.name.trim() ||
       d.chat_name.trim() ||
       sanitizeOrbitBio(d.description) ||
+      /<img\b/i.test(d.description || '') ||
       d.personality.trim() ||
       d.scenario.trim() ||
       d.example_dialogs.trim() ||
@@ -901,6 +903,7 @@ export function OrbitCreateCharacterView({
       return {
         ...prev,
         name: p.name || prev.name,
+        chat_name: p.chat_name !== undefined ? p.chat_name : prev.chat_name,
         description: p.description || prev.description,
         personality: p.personality || prev.personality,
         scenario: p.scenario || prev.scenario,

@@ -79,21 +79,36 @@ export function deobfuscateOtakuBlob(b64: string): Record<string, any> | null {
   }
 }
 
-async function fetchText(url: string, referer?: string): Promise<string> {
+async function fetchText(url: string, referer?: string, retries = 1): Promise<string> {
   const headers: Record<string, string> = {
     'User-Agent': USER_AGENT,
     Accept: 'text/html,application/json,*/*',
   }
   if (referer) headers.Referer = referer
-  const res = await netFetch(url, { headers, signal: AbortSignal.timeout(12_000) })
-  const text = await res.text()
-  if (/just a moment/i.test(text) && res.status >= 400) {
-    throw new Error(`Blocked by Cloudflare (${res.status}) on ${url}`)
+  let lastErr: unknown
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await netFetch(url, { headers, signal: AbortSignal.timeout(12_000) })
+      const text = await res.text()
+      if (/just a moment/i.test(text) && res.status >= 400) {
+        throw new Error(`Blocked by Cloudflare (${res.status}) on ${new URL(url).hostname}. Try again or switch network.`)
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt < retries) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)))
+        continue
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} fetching ${url}`)
+      }
+      return text
+    } catch (err) {
+      lastErr = err
+      const msg = err instanceof Error ? err.message : String(err)
+      if (/Cloudflare|HTTP 4\d\d/.test(msg) || attempt >= retries) throw err
+      await new Promise((r) => setTimeout(r, 400 * (attempt + 1)))
+    }
   }
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} fetching ${url}`)
-  }
-  return text
+  throw lastErr instanceof Error ? lastErr : new Error(`Failed fetching ${url}`)
 }
 
 export async function searchHiAnime(query: string): Promise<AniSearchResult[]> {
@@ -363,20 +378,28 @@ export async function resolveHiAnimeStream(params: {
   const serversRaw = await fetchText(`${HIANIME_BASE}/api/theme/episode/servers?episodeId=${encodeURIComponent(target.epId)}`)
   const serversClean = serversRaw.replace(/\\"/g, '"').replace(/\\\//g, '/')
   const blockRe = /server-item[\s\S]*?(?=server-item|$)/g
-  let embedUrl = ''
+  const candidates: { name: string; url: string }[] = []
   let bm: RegExpExecArray | null
   while ((bm = blockRe.exec(serversClean)) !== null) {
     const b = bm[0]
-    if (b.includes(`data-type="${mode}"`) && b.includes('data-server-name="ZokoAnime"')) {
-      const hash = b.match(/data-hash="([^"]+)"/)?.[1]
-      if (hash) {
-        embedUrl = Buffer.from(hash, 'base64').toString('utf8').trim()
-        break
-      }
+    if (!b.includes(`data-type="${mode}"`)) continue
+    const hash = b.match(/data-hash="([^"]+)"/)?.[1]
+    if (!hash) continue
+    const name = b.match(/data-server-name="([^"]+)"/)?.[1] || ''
+    const url = Buffer.from(hash, 'base64').toString('utf8').trim()
+    if (!url || !/^https?:\/\//i.test(url)) continue
+    if (/zoko/i.test(name) || /zokoanime/i.test(url)) {
+      candidates.push({ name: name || 'ZokoAnime', url })
     }
   }
+  // Prefer primary ZokoAnime before backup ZokoStream / mirrors.
+  candidates.sort((a, b) => {
+    const score = (c: { name: string; url: string }) =>
+      c.name === 'ZokoAnime' && !c.url.includes('backup') ? 0 : c.name === 'ZokoStream' ? 1 : 2
+    return score(a) - score(b)
+  })
 
-  if (!embedUrl) {
+  if (candidates.length === 0) {
     return {
       ok: false,
       animeId: params.animeId,
@@ -386,15 +409,74 @@ export async function resolveHiAnimeStream(params: {
       variants: [],
       streamProxyUrl: '',
       referer: '',
-      error: `No ZokoAnime ${mode} source found for episode ${params.epNo}.`,
+      error: `No compatible ${mode} source found for episode ${params.epNo}.${mode === 'dub' ? ' Try Sub.' : ''}`,
     }
   }
 
-  const refr = embedUrl.match(/^(https?:\/\/[^/]+)/)?.[1] ? `${embedUrl.match(/^(https?:\/\/[^/]+)/)![1]}/` : HIANIME_BASE + '/'
-  const malId = embedUrl.match(/\/mal\/([0-9]+)\//)?.[1]
-  const embedHtml = await fetchText(embedUrl, HIANIME_BASE + '/')
-  const blob = embedHtml.match(/window\.__P="([^"]+)"/)?.[1]
-  if (!blob) {
+  let refr = HIANIME_BASE + '/'
+  let malId: string | undefined
+  let config: Record<string, any> | null = null
+  let masterUrl = ''
+  let playlist = ''
+  let lastErr = 'Could not extract embed config.'
+
+  for (const cand of candidates) {
+    const candRef = cand.url.match(/^(https?:\/\/[^/]+)/)?.[1]
+      ? `${cand.url.match(/^(https?:\/\/[^/]+)/)![1]}/`
+      : HIANIME_BASE + '/'
+    try {
+      const embedHtml = await fetchText(cand.url, HIANIME_BASE + '/')
+      const blob = embedHtml.match(/window\.__P="([^"]+)"/)?.[1]
+      if (!blob) {
+        lastErr = `${cand.name}: embed config not found.`
+        continue
+      }
+      const parsed = deobfuscateOtakuBlob(blob)
+      const primarySrc = typeof parsed?.src === 'string' ? parsed.src.trim() : ''
+      const backupSrc = typeof parsed?.backup_src === 'string' ? parsed.backup_src.trim() : ''
+      const srcCandidates: string[] = []
+      if (primarySrc) srcCandidates.push(primarySrc)
+      if (backupSrc && backupSrc !== primarySrc) srcCandidates.push(backupSrc)
+      // Also synthesize edge-host alternates when `edges.known` is present.
+      const knownHosts = Array.isArray(parsed?.edges?.known) ? (parsed.edges.known as unknown[]) : []
+      if (primarySrc && knownHosts.length > 0) {
+        try {
+          const u = new URL(primarySrc)
+          for (const h of knownHosts) {
+            if (typeof h !== 'string' || !/^https?:\/\//i.test(h)) continue
+            const alt = `${h.replace(/\/+$/, '')}${u.pathname}${u.search}`
+            if (!srcCandidates.includes(alt)) srcCandidates.push(alt)
+          }
+        } catch {}
+      }
+      if (srcCandidates.length === 0) {
+        lastErr = `${cand.name}: no HLS playlist in embed config.`
+        continue
+      }
+
+      for (const srcUrl of srcCandidates) {
+        try {
+          const text = await fetchText(srcUrl, candRef)
+          if (text.includes('#EXTM3U')) {
+            refr = candRef
+            malId = cand.url.match(/\/mal\/([0-9]+)\//)?.[1]
+            config = parsed
+            masterUrl = srcUrl
+            playlist = text
+            break
+          }
+          lastErr = `${cand.name}: upstream returned invalid playlist.`
+        } catch (err) {
+          lastErr = err instanceof Error ? err.message : String(err)
+        }
+      }
+      if (playlist) break
+    } catch (err) {
+      lastErr = err instanceof Error ? err.message : String(err)
+    }
+  }
+
+  if (!config || !masterUrl || !playlist) {
     return {
       ok: false,
       animeId: params.animeId,
@@ -404,23 +486,7 @@ export async function resolveHiAnimeStream(params: {
       variants: [],
       streamProxyUrl: '',
       referer: refr,
-      error: 'Could not extract embed config.',
-    }
-  }
-
-  const config = deobfuscateOtakuBlob(blob)
-  const masterUrl = typeof config?.src === 'string' ? config.src : ''
-  if (!masterUrl) {
-    return {
-      ok: false,
-      animeId: params.animeId,
-      epNo: params.epNo,
-      mode,
-      quality: requestedQuality,
-      variants: [],
-      streamProxyUrl: '',
-      referer: refr,
-      error: 'No HLS master playlist found in embed config.',
+      error: lastErr || 'No working stream source found for this episode.',
     }
   }
 
@@ -430,7 +496,6 @@ export async function resolveHiAnimeStream(params: {
     subs.find((s: any) => typeof s?.src === 'string')?.src ??
     ''
 
-  const playlist = await fetchText(masterUrl, refr)
   const masterBase = masterUrl.slice(0, masterUrl.lastIndexOf('/') + 1)
   const lines = playlist.split(/\r?\n/)
   const variants: AniStreamVariant[] = []
@@ -681,12 +746,26 @@ export async function ensureLoregateMediaServer(): Promise<number> {
       }
 
       if (u.pathname === '/loregate/seg') {
-        const upstream = await netFetch(targetUrl, {
-          headers: { 'User-Agent': USER_AGENT, Referer: ref },
-          signal: AbortSignal.timeout(20_000),
-        })
-        if (!upstream.ok) {
-          res.writeHead(upstream.status, cors)
+        let upstream: Response | null = null
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const resTry = await netFetch(targetUrl, {
+              headers: { 'User-Agent': USER_AGENT, Referer: ref },
+              signal: AbortSignal.timeout(20_000),
+            })
+            if ((resTry.status === 429 || resTry.status >= 500) && attempt === 0) {
+              await new Promise((r) => setTimeout(r, 350))
+              continue
+            }
+            upstream = resTry
+            break
+          } catch (err) {
+            if (attempt === 1) throw err
+            await new Promise((r) => setTimeout(r, 350))
+          }
+        }
+        if (!upstream || !upstream.ok) {
+          res.writeHead(upstream?.status ?? 502, cors)
           res.end()
           return
         }
@@ -814,10 +893,15 @@ export async function ensureLoregateMediaServer(): Promise<number> {
         req.on('close', release)
         res.on('close', release)
         ff.on('exit', release)
-        ff.on('error', () => {
+        ff.on('error', (err) => {
           release()
-          if (!res.headersSent) res.writeHead(503, cors)
-          res.end()
+          const enoent = (err as NodeJS.ErrnoException)?.code === 'ENOENT'
+          if (!res.headersSent) {
+            res.writeHead(503, { ...cors, 'Content-Type': 'text/plain; charset=utf-8' })
+            res.end(enoent ? 'ffmpeg is not installed on this system.' : 'Fallback stream failed.')
+          } else {
+            res.end()
+          }
         })
         return
       }

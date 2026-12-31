@@ -68,11 +68,18 @@ const VARIETIES = [
   "platinum",   // shimmering silver-pearl white
 ] as const;
 
-function halfWidth(s: number) {
-  if (s < 0.12) return 0.1 * Math.pow(Math.sin(((s / 0.12) * Math.PI) / 2), 0.6);
-  if (s < 0.35) return 0.1 + 0.016 * Math.sin(((s - 0.12) / 0.23) * (Math.PI / 2));
-  if (s < 0.82) return 0.116 - 0.088 * smoothstep(0.35, 0.82, s);
-  return 0.028 + ((s - 0.82) / 0.18) * 0.1;
+function halfWidth(s: number, fat = 1) {
+  let w: number;
+  if (s < 0.12) w = 0.1 * Math.pow(Math.sin(((s / 0.12) * Math.PI) / 2), 0.6);
+  else if (s < 0.35) w = 0.1 + 0.016 * Math.sin(((s - 0.12) / 0.23) * (Math.PI / 2));
+  else if (s < 0.82) w = 0.116 - 0.088 * smoothstep(0.35, 0.82, s);
+  else w = 0.028 + ((s - 0.82) / 0.18) * 0.1;
+  if (fat > 1.01 && s > 0.06 && s < 0.78) {
+    const u = (s - 0.06) / 0.72;
+    const belly = Math.pow(Math.sin(u * Math.PI), 0.75);
+    w *= 1 + (fat - 1) * belly;
+  }
+  return w;
 }
 
 function blotch(s: number, a: number, seed: number) {
@@ -129,6 +136,26 @@ interface Petal {
   phase: number;
 }
 
+interface DeadKoi {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  heading: number;
+  span: number;
+  depth: number;
+  id: number;
+  variety: number;
+  fat: number;
+  age: number;
+  life: number;
+  phase: number;
+}
+
+const DEAD_LIFE = 9;
+const BELLY: RGB = [234, 228, 214];
+const BELLY_LIGHT: RGB = [196, 190, 178];
+
 interface LivingRuntime {
   stats: PondStats;
   statsAt: number;
@@ -139,7 +166,9 @@ interface LivingRuntime {
   pads: LilyPad[];
   drops: RainDrop[];
   petals: Petal[];
+  dead: DeadKoi[];
   weatherTimer: number;
+  weatherOverride: "calm" | "rain" | "petals" | null;
 }
 
 const livingMap = new WeakMap<Flock<Koi>, LivingRuntime>();
@@ -162,11 +191,68 @@ function getLiving(flock: Flock<Koi>): LivingRuntime {
       ],
       drops: [],
       petals: [],
+      dead: [],
       weatherTimer: 0,
+      weatherOverride: null,
     };
     livingMap.set(flock, rt);
   }
   return rt;
+}
+
+function toDeadKoi(f: Koi, fat: number): DeadKoi {
+  return {
+    x: f.x,
+    y: f.y,
+    vx: f.vx * 0.12,
+    vy: f.vy * 0.12 - 4,
+    heading: f.heading,
+    span: f.span,
+    depth: Math.max(0.75, f.depth),
+    id: f.id,
+    variety: f.variety,
+    fat: Math.max(1.45, fat),
+    age: 0,
+    life: DEAD_LIFE,
+    phase: rand(0, TAU),
+  };
+}
+
+/** Rolls one (or all, when the pond empties) bloated koi belly-up to drift & fade out. */
+export function triggerKoiDeath(flock: Flock<Koi>, allLost = false): void {
+  if (!isLiving(flock)) return;
+  const rt = getLiving(flock);
+  const stats = getPondStats();
+  rt.stats = stats;
+  rt.statsAt = flock.time;
+  const fat = Math.max(1.65, stats.fatMult);
+
+  if (allLost || stats.allLost) {
+    while (flock.creatures.length > 0) {
+      const f = flock.creatures.pop()!;
+      f.gone = true;
+      rt.dead.push(toDeadKoi(f, fat));
+      flock.events.push({ x: f.x, y: f.y, radius: 3, amount: 0.85 });
+    }
+    syncLivingStats(flock);
+    return;
+  }
+
+  if (flock.creatures.length === 0) return;
+  // Prefer greedy fish first.
+  let idx = flock.creatures.findIndex((c) => c.personality === "greedy");
+  if (idx < 0) idx = Math.floor(Math.random() * flock.creatures.length);
+  const [victim] = flock.creatures.splice(idx, 1);
+  victim.gone = true;
+  rt.dead.push(toDeadKoi(victim, fat));
+  flock.events.push({ x: victim.x, y: victim.y, radius: 4, amount: 1.0 });
+  if (rt.dead.length > 16) rt.dead.splice(0, rt.dead.length - 16);
+  syncLivingStats(flock);
+}
+
+export function setKoiWeatherOverride(flock: Flock<Koi>, weather: "calm" | "rain" | "petals" | null): void {
+  const rt = getLiving(flock);
+  rt.weatherOverride = weather;
 }
 
 function isLiving(flock: Flock<Koi>): boolean {
@@ -185,25 +271,47 @@ export function setKoiCursor(flock: Flock<Koi>, x: number, y: number, inside: bo
   rt.cursorInside = inside;
 }
 
-export function splashKoiPond(flock: Flock<Koi>, x: number, y: number): void {
-  flock.events.push({ x, y, radius: 10, amount: 1.6 });
-  const radius = 240;
+function scatterKoiFrom(
+  flock: Flock<Koi>,
+  x: number,
+  y: number,
+  radius: number,
+  power: number,
+  minStartle: number,
+  maxStartle: number,
+): void {
+  const overfeed = isLiving(flock) ? getLiving(flock).stats.overfeed : 0;
+  const heaviness = lerp(1, 0.35, overfeed);
   for (const f of flock.creatures) {
     const dx = f.x - x;
     const dy = f.y - y;
     const d = Math.hypot(dx, dy) || 1;
     if (d > radius) continue;
     const strength = 1 - d / radius;
-    const shyMult = f.personality === "shy" ? 1.45 : f.personality === "bold" ? 0.65 : 1;
-    const kick = strength * 190 * shyMult;
+    const shyMult = f.personality === "shy" ? 1.5 : f.personality === "bold" ? 0.6 : 1;
+    const kick = strength * power * shyMult * heaviness;
     f.vx += (dx / d) * kick;
     f.vy += (dy / d) * kick;
     f.heading = Math.atan2(f.vy, f.vx);
-    f.startledUntil = flock.time + rand(0.7, 1.35);
+    f.startledUntil = flock.time + rand(minStartle, maxStartle);
   }
 }
 
+export function rippleKoiPond(flock: Flock<Koi>, x: number, y: number): void {
+  flock.events.push({ x, y, radius: 5, amount: 1.15 });
+  scatterKoiFrom(flock, x, y, 210, 140, 0.55, 1.05);
+}
+
+export function splashKoiPond(flock: Flock<Koi>, x: number, y: number): void {
+  flock.events.push({ x, y, radius: 10, amount: 1.6 });
+  scatterKoiFrom(flock, x, y, 260, 210, 0.75, 1.45);
+}
+
 export function tossFoodArc(flock: Flock<Koi>, x: number, y: number, amount = 14): void {
+  if (isLiving(flock) && getLiving(flock).stats.allLost) {
+    flock.events.push({ x, y, radius: 2, amount: 0.7 });
+    return;
+  }
   const food = pantry(flock);
   for (let i = 0; i < amount; i++) {
     const a = rand(0, TAU);
@@ -311,12 +419,15 @@ export const koi: Animal<Koi> = {
     const t = flock.time;
     for (let i = food.length - 1; i >= 0; i--) if (t - food[i].born > PELLET_LIFE) food.splice(i, 1);
 
-    if (!isLiving(flock)) return;
-    const rt = getLiving(flock);
-    if (rt.cursorInside) rt.cursorIdle = Math.min(rt.cursorIdle + dt, 60);
-    if (t - rt.statsAt > 0.6) syncLivingStats(flock);
+    const livingOn = isLiving(flock);
+    const rt = livingMap.get(flock) ?? (livingOn ? getLiving(flock) : null);
+    if (!rt) return;
+    if (livingOn) {
+      if (rt.cursorInside) rt.cursorIdle = Math.min(rt.cursorIdle + dt, 60);
+      if (t - rt.statsAt > 0.6) syncLivingStats(flock);
+    }
 
-    const w = rt.stats.effectiveWeather;
+    const w = rt.weatherOverride ?? (livingOn ? rt.stats.effectiveWeather : "calm");
     rt.weatherTimer += dt;
     if (w === "rain" && rt.weatherTimer > 0.14 && rt.drops.length < 30) {
       rt.weatherTimer = 0;
@@ -349,9 +460,23 @@ export const koi: Animal<Koi> = {
       p.y += (p.vy + Math.cos(t * 0.7 + p.phase) * 3) * dt;
       if (p.age >= p.life || p.x > flock.width + 24 || p.y > flock.height + 24) rt.petals.splice(i, 1);
     }
+    for (let i = rt.dead.length - 1; i >= 0; i--) {
+      const d = rt.dead[i];
+      d.age += dt;
+      d.vx *= Math.exp(-dt * 0.55);
+      d.vy *= Math.exp(-dt * 0.55);
+      d.x += (d.vx + Math.sin(d.age * 0.9 + d.phase) * 5) * dt;
+      d.y += (d.vy + Math.cos(d.age * 0.7 + d.phase) * 2.5 - 3) * dt;
+      d.heading += Math.sin(d.age * 1.15 + d.phase) * 0.16 * dt;
+      if (d.age >= d.life) rt.dead.splice(i, 1);
+    }
   },
 
   tap(x, y, flock) {
+    if (isLiving(flock) && getLiving(flock).stats.allLost) {
+      flock.events.push({ x, y, radius: 2, amount: 0.75 });
+      return;
+    }
     const food = pantry(flock);
     const n = 7 + Math.floor(Math.random() * 5);
     for (let i = 0; i < n; i++) {
@@ -395,7 +520,9 @@ export const koi: Animal<Koi> = {
       const cruise = flock.cruise(f);
       want = Math.atan2(Math.sin(want) * cruise + acc.y * 0.3, Math.cos(want) * cruise + acc.x * 0.3);
     }
-    const turn = lerp(0.9 * k.grip, 2.6, hunger) * (startled ? 1.5 : 1) * dt;
+    const overfeed = livingOn && rt ? rt.stats.overfeed : 0;
+    const turnSlow = lerp(1, 0.38, overfeed);
+    const turn = lerp(0.9 * k.grip, 2.6, hunger) * (startled ? 1.5 : 1) * turnSlow * dt;
     f.heading += clamp(angleDiff(f.heading, want), -turn, turn);
     const pMult = !livingOn
       ? 1
@@ -406,12 +533,14 @@ export const koi: Animal<Koi> = {
           : f.personality === "bold"
             ? 1.08
             : 1;
-    const speed = flock.cruise(f) * pMult * lerp(0.85 + 0.25 * Math.sin(t * 0.5 + f.id), startled ? 2.1 : 1.8, startled ? 1 : hunger);
+    const surgeDrag = lerp(1, 0.62, overfeed);
+    const speed = flock.cruise(f) * pMult * lerp(0.85 + 0.25 * Math.sin(t * 0.5 + f.id), (startled ? 2.1 : 1.8) * surgeDrag, startled ? 1 : hunger);
     f.vx = Math.cos(f.heading) * speed;
     f.vy = Math.sin(f.heading) * speed;
     f.x += f.vx * dt;
     f.y += f.vy * dt;
-    f.phase += dt * (2 + speed / 25) * k.tailBeat;
+    const beatMult = livingOn && rt ? rt.stats.tailBeatMult : 1;
+    f.phase += dt * (2 + speed / 25) * k.tailBeat * beatMult;
 
     const n = f.nodes;
     const seg = f.span / (NODES - 1);
@@ -437,11 +566,17 @@ export const koi: Animal<Koi> = {
   },
 
   drawAll(flock, pen) {
-    if (isLiving(flock)) drawLilyPads(flock, pen);
     drawFood(flock, pen);
-    const desat = isLiving(flock) ? getLiving(flock).stats.desat : 0;
-    for (const f of flock.creatures) drawKoi(f, pen, flock, desat);
-    if (isLiving(flock)) drawWeather(flock, pen);
+    const livingOn = isLiving(flock);
+    const rt = livingMap.get(flock);
+    const desat = livingOn && rt ? rt.stats.desat : livingOn ? getLiving(flock).stats.desat : 0;
+    const fat = livingOn && rt ? rt.stats.fatMult : livingOn ? getLiving(flock).stats.fatMult : 1;
+    for (const f of flock.creatures) drawKoi(f, pen, flock, desat, fat);
+    if (rt && rt.dead.length > 0) for (const d of rt.dead) drawDeadKoi(d, pen);
+    if (livingOn) drawLilyPads(flock, pen);
+    if (livingOn || (rt && (rt.weatherOverride || rt.drops.length > 0 || rt.petals.length > 0))) {
+      drawWeather(flock, pen);
+    }
   },
 };
 
@@ -464,12 +599,13 @@ function drawLilyPads(flock: Flock<Koi>, pen: Pen) {
       y: cy,
       heading: pad.notch + Math.sin(t * 0.18 + pad.phase) * 0.08,
       span: pad.r * 2.15,
-      depth: isLight ? 0.85 : 0.72,
+      depth: 1,
       id: 900 + pi,
     };
     const hasLotus = pi === 1 || pi === 2;
 
     // Render using the same subsampled pen.shape() engine as the koi for smooth organic curves.
+    // Explicit fog keeps the soft resting surface tone even at depth=1 (drawn above swimming koi).
     pen.shape(pose, 0.56, (u, v) => {
       const r = Math.hypot(u, v);
       if (r > 0.5) return false;
@@ -498,7 +634,7 @@ function drawLilyPads(flock: Flock<Koi>, pen: Pen) {
       }
       const mix = smoothstep(0.05, 0.82, normR);
       return ink(out, lerp(deep[0], mid[0], mix), lerp(deep[1], mid[1], mix), lerp(deep[2], mid[2], mix));
-    });
+    }, { fog: isLight ? 0.08 : 0.16 });
   }
 }
 
@@ -550,7 +686,51 @@ function drawFood(flock: Flock<Koi>, pen: Pen) {
   }
 }
 
-function drawKoi(f: Koi, pen: Pen, flock: Flock<Koi>, desat = 0) {
+function drawDeadKoi(d: DeadKoi, pen: Pen) {
+  const p = d.age / d.life;
+  const fade = smoothstep(0.38, 1, p);
+  const L = d.span;
+  const out = pen.ink;
+  const isLight = pen.theme === "light";
+  const belly = fadeTowardGray(isLight ? BELLY_LIGHT : BELLY, 0.35 + fade * 0.6);
+  const fin = fadeTowardGray(isLight ? [184, 178, 170] : FIN, 0.5 + fade * 0.45);
+  const edge = fadeTowardGray(isLight ? [146, 140, 134] : [178, 168, 158], 0.5 + fade * 0.45);
+  const eyeCol = fadeTowardGray(EYE, fade * 0.5);
+  const pose = { x: d.x, y: d.y, heading: d.heading, span: L, depth: d.depth * (1 - fade * 0.85), id: d.id };
+  const margin = 0.72 + Math.max(0, d.fat - 1) * 0.3;
+
+  pen.shape(pose, margin, (u, v) => {
+    const s = 0.5 - u;
+    if (s < 0 || s > 1) return false;
+    const aa = Math.abs(v);
+    const w = halfWidth(s, d.fat);
+    out.au = s;
+    out.av = v;
+    const pect = s > 0.17 && s < 0.34 && aa < w + 0.08 * Math.sin(((s - 0.17) / 0.17) * Math.PI);
+    const pelvic = s > 0.48 && s < 0.6 && aa < w + 0.04 * Math.sin(((s - 0.48) / 0.12) * Math.PI);
+    if (aa > w) return (pect || pelvic) && ink(out, ...fin, INK_GLASS, "-");
+    if (s > 0.82) {
+      if (s > 0.93 && aa < ((s - 0.93) / 0.07) * 0.06) return false;
+      return ink(out, ...fin, INK_GLASS, s > 0.9 ? "/\\" : "=");
+    }
+    const across = aa / Math.max(w, 0.01);
+    return ink(out, ...(across > 0.78 ? edge : belly));
+  });
+
+  if (p < 0.88) {
+    const c = Math.cos(d.heading);
+    const sn = Math.sin(d.heading);
+    const fwd = 0.41 * L;
+    const across = halfWidth(0.09, d.fat) * 0.55 * L;
+    if (2 * across >= pen.cw) {
+      for (const side of [-1, 1]) {
+        pen.spot(d.x + c * fwd - sn * across * side, d.y + sn * fwd + c * across * side, "x", belly, eyeCol, d.depth * (1 - fade * 0.85));
+      }
+    }
+  }
+}
+
+function drawKoi(f: Koi, pen: Pen, flock: Flock<Koi>, desat = 0, fat = 1) {
   const k = flock.tuning as typeof DEFAULTS;
   const L = f.span;
   const n = f.nodes;
@@ -596,7 +776,8 @@ function drawKoi(f: Koi, pen: Pen, flock: Flock<Koi>, desat = 0) {
   const pose = { x: spine[mid * 2], y: spine[mid * 2 + 1], heading: f.heading, span: L, depth: f.depth, id: f.id };
   const finBeat = 0.8 + 0.2 * Math.sin(f.phase * 0.7);
 
-  pen.shape(pose, 0.72, (_u, _v, px, py) => {
+  const margin = 0.72 + Math.max(0, fat - 1) * 0.3;
+  pen.shape(pose, margin, (_u, _v, px, py) => {
     let best = Infinity;
     let s = 0;
     let a = 0;
@@ -629,7 +810,7 @@ function drawKoi(f: Koi, pen: Pen, flock: Flock<Koi>, desat = 0) {
       }
     }
     const aa = Math.abs(a);
-    const w = halfWidth(s);
+    const w = halfWidth(s, fat);
     out.au = s;
     out.av = a;
 
@@ -674,7 +855,7 @@ function drawKoi(f: Koi, pen: Pen, flock: Flock<Koi>, desat = 0) {
     }
   });
 
-  const across = halfWidth(0.09) * 0.55 * L;
+  const across = halfWidth(0.09, fat) * 0.55 * L;
   if (2 * across >= pen.cw) {
     const along = 0.09 * total;
     let i = 0;

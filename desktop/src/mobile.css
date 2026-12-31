@@ -840,3 +840,83 @@ html[data-platform="android"] .app > .sheet {
   margin: 0 !important;
   border-radius: 0 !important;
 }
+
+
+/* ---- Orbit RPG Mode Mobile Polish (Strictly Android) ---- */
+html[data-platform="android"] .orbit-rpg-whisper-bar {
+  font-size: 9.5px !important;
+  max-width: 58vw !important;
+}
+
+html[data-platform="android"] .orbit-rpg-phone {
+  position: fixed !important;
+  top: auto !important;
+  left: 8px !important;
+  right: 8px !important;
+  bottom: 8px !important;
+  width: auto !important;
+  max-width: calc(100vw - 16px) !important;
+  height: 76dvh !important;
+  border-radius: 18px !important;
+}
+
+html[data-platform="android"] .orbit-rpg-marginalia {
+  max-width: 100% !important;
+  margin-left: 0 !important;
+}
+
+html[data-platform="android"] .orbit-studio-panel {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  max-width: 100vw !important;
+  z-index: 50 !important;
+}
+
+
+/* --- Orbit Visual Novel Stage (Android Mobile Scoped) --- */
+html[data-platform="android"] .orbit-vn-topbar {
+  padding: 10px 12px 6px;
+  gap: 8px;
+}
+
+html[data-platform="android"] .orbit-vn-masthead-sub {
+  max-width: 52vw;
+  font-size: 9px;
+}
+
+html[data-platform="android"] .orbit-vn-bond-persona,
+html[data-platform="android"] .orbit-vn-ctrl-lbl {
+  display: none;
+}
+
+html[data-platform="android"] .orbit-vn-portrait-frame {
+  width: min(176px, 46vw);
+  max-height: 36vh;
+}
+
+html[data-platform="android"] .orbit-vn-veil {
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+}
+
+html[data-platform="android"] .orbit-vn-prose {
+  max-height: 24vh;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+html[data-platform="android"] .orbit-vn-expr-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+html[data-platform="android"] .orbit-vn-scene-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+html[data-platform="android"] .orbit-vn-start-seg {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+html[data-platform="android"] .orbit-vn-history-drawer {
+  width: 100vw;
+}

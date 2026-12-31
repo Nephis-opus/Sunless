@@ -3,12 +3,12 @@ import react from '@vitejs/plugin-react'
 
 const CSP_POLICY = [
   "default-src 'self'",
-  "script-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval' bio-asset:",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https: http: bio-asset:",
   "media-src 'self' data: blob: https: http:",
-  "connect-src 'self' https: http: ws: wss: blob: data:",
-  "worker-src 'self' blob:",
+  "connect-src 'self' https: http: ws: wss: blob: data: bio-asset:",
+  "worker-src 'self' blob: bio-asset:",
   "font-src 'self' data:",
 ].join('; ')
 
@@ -23,5 +23,7 @@ const csp: Plugin = {
 export default defineConfig({
   plugins: [react(), csp],
   base: './',
+  worker: { format: 'es' },
+  optimizeDeps: { exclude: ['onnxruntime-web'] },
   build: { outDir: 'out/renderer', emptyOutDir: true },
 })

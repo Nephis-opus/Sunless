@@ -16,6 +16,7 @@ import { SupportView } from './views/Support'
 import { WaitingPage } from './views/Waiting'
 import { ReportSheet } from './views/Report'
 import { Notices } from './ui/Notices'
+import { ReleaseNotice } from './ui/ReleaseNotice'
 import { Tooltips } from './ui/Tooltips'
 import { rove } from './ui/Access'
 import { Guard } from './ui/Guard'
@@ -981,6 +982,7 @@ export function App() {
       />
 
       <Notices />
+      <ReleaseNotice active={ready && !tourOpen} />
       <Tooltips />
       <AppTour open={tourOpen} onClose={closeTour} onNavigate={tourNavigate} onOpenOrbit={() => goOrbitTab('discover')} />
       {ctx && <RoomContext key={ctx.room.id + ctx.x + ctx.y} {...ctx} close={() => setCtx(null)} say={say} />}

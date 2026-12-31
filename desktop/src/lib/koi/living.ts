@@ -7,18 +7,41 @@ export interface PondState {
   lastFedAt: number
   fedCount: number
   health: number          // 0..1 stored baseline (decays with elapsed wall-clock time)
+  overfeed: number        // 0..1 excess fullness above 100% (digests over time; 1.0 = lethal)
+  lostCount: number       // total koi lost to overfeeding since last reset
+  lastLostAt: number | null
+  allLost: boolean        // true when every koi died from overfeeding
   sizeScale: number       // 0.55..1.30
-  populationScale: number // 0.25..1.35
+  populationScale: number // 0..1.35
   weather: PondWeather
 }
 
+export type PondMoodLabel =
+  | 'Thriving'
+  | 'Content'
+  | 'Peckish'
+  | 'Hungry'
+  | 'Starving'
+  | 'Stuffed'
+  | 'Chonky'
+  | 'Bloated'
+  | 'Critical'
+  | 'All lost'
+
 export interface PondStats {
   vitality: number        // 0..1 live nutrition after elapsed-time decay
+  overfeed: number        // 0..1 live overfed fatness after digestion decay
+  fedPct: number          // 0..200 display percentage (>100 when overfed)
+  fatMult: number         // 1.0..2.15 belly girth multiplier
+  tailBeatMult: number    // 0.38..1.0 tail beat speed multiplier
   sizeMult: number        // multiplier on koi span
-  densityMult: number     // multiplier on target koi count (clamped so >= 2 tiny fish remain)
+  densityMult: number     // multiplier on target koi count (0 when all lost)
   speedMult: number       // multiplier on cruise speed
-  desat: number           // 0..0.72 color fade when hungry
-  moodLabel: 'Thriving' | 'Content' | 'Peckish' | 'Hungry' | 'Starving'
+  desat: number           // 0..0.68 color fade when hungry or critically bloated
+  moodLabel: PondMoodLabel
+  lostCount: number
+  lastLostAt: number | null
+  allLost: boolean
   effectiveWeather: 'calm' | 'rain' | 'petals'
   lastFedAt: number
   fedCount: number
@@ -26,19 +49,27 @@ export interface PondStats {
 }
 
 export const LIVING_KEY = 'sl.koi.living'
+export const HUD_KEY = 'sl.koi.hud'
 export const POND_STATE_KEY = 'sl.koi.pond'
 export const POND_EVENT = 'sl:koi-living-changed'
 export const POND_FEED_EVENT = 'sl:koi-feed'
+export const POND_DEATH_EVENT = 'sl:koi-death'
 
 const HOUR_MS = 60 * 60 * 1000
-const GRACE_HOURS = 12      // 0..12h unfed stays full & happy
+const GRACE_HOURS = 12       // 0..12h unfed stays full & happy
 const DECAY_SPAN_HOURS = 156 // ~6.5 more days to drift down to minimum vitality
+const DIGEST_HOURS = 18      // 18h without feeding digests 100% overfeed back to normal
+const FULL_THRESHOLD = 0.96  // feeding past this starts adding fat/overfeed
 
 function defaultState(now = Date.now()): PondState {
   return {
     lastFedAt: now,
     fedCount: 0,
     health: 0.85,
+    overfeed: 0,
+    lostCount: 0,
+    lastLostAt: null,
+    allLost: false,
     sizeScale: 1.0,
     populationScale: 1.0,
     weather: 'auto',
@@ -73,6 +104,23 @@ export function setLivingEnabled(enabled: boolean): void {
   emitPondChange()
 }
 
+export function getPondHudEnabled(): boolean {
+  try {
+    return localStorage.getItem(HUD_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function setPondHudEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem(HUD_KEY, enabled ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+  emitPondChange(true)
+}
+
 export function getPondState(): PondState {
   try {
     const raw = localStorage.getItem(POND_STATE_KEY)
@@ -87,10 +135,14 @@ export function getPondState(): PondState {
       lastFedAt: typeof p.lastFedAt === 'number' && Number.isFinite(p.lastFedAt) ? p.lastFedAt : d.lastFedAt,
       fedCount: typeof p.fedCount === 'number' && Number.isFinite(p.fedCount) ? Math.max(0, Math.floor(p.fedCount)) : 0,
       health: typeof p.health === 'number' && Number.isFinite(p.health) ? clamp01(p.health) : d.health,
+      overfeed: typeof p.overfeed === 'number' && Number.isFinite(p.overfeed) ? clamp01(p.overfeed) : 0,
+      lostCount: typeof p.lostCount === 'number' && Number.isFinite(p.lostCount) ? Math.max(0, Math.floor(p.lostCount)) : 0,
+      lastLostAt: typeof p.lastLostAt === 'number' && Number.isFinite(p.lastLostAt) ? p.lastLostAt : null,
+      allLost: Boolean(p.allLost),
       sizeScale: typeof p.sizeScale === 'number' && Number.isFinite(p.sizeScale) ? clamp(p.sizeScale, 0.55, 1.3) : 1,
       populationScale:
         typeof p.populationScale === 'number' && Number.isFinite(p.populationScale)
-          ? clamp(p.populationScale, 0.25, 1.35)
+          ? clamp(p.populationScale, 0, 1.35)
           : 1,
       weather,
     }
@@ -127,6 +179,14 @@ export function triggerPondFeedAll(): void {
   }
 }
 
+export function triggerPondDeath(allLost = false): void {
+  try {
+    window.dispatchEvent(new CustomEvent(POND_DEATH_EVENT, { detail: { allLost } }))
+  } catch {
+    /* ignore */
+  }
+}
+
 export function resolveAutoWeather(now = Date.now()): 'calm' | 'rain' | 'petals' {
   const dt = new Date(now)
   const hr = dt.getHours()
@@ -139,37 +199,83 @@ export function resolveAutoWeather(now = Date.now()): 'calm' | 'rain' | 'petals'
 
 export function getPondStats(now = Date.now()): PondStats {
   const s = getPondState()
-  const hoursUnfed = Math.max(0, (now - s.lastFedAt) / HOUR_MS)
-  const decay = hoursUnfed <= GRACE_HOURS ? 0 : clamp01((hoursUnfed - GRACE_HOURS) / DECAY_SPAN_HOURS)
-  const vitality = clamp01(s.health * (1 - decay * 0.88))
-
-  // Size shrinks visibly down to ~52% when starving, grows up to ~128% when thriving & well-fed.
-  const sizeMult = clamp(0.52 + vitality * 0.48 * s.sizeScale + (s.sizeScale - 1) * 0.25, 0.48, 1.32)
-  // Population thins down as fish starve, while staying graceful.
-  const densityMult = clamp(0.24 + vitality * 0.76 * s.populationScale, 0.22, 1.38)
-  const speedMult = clamp(0.58 + vitality * 0.52, 0.55, 1.15)
-  const desat = clamp((1 - vitality) * 0.68, 0, 0.68)
-
-  const moodLabel: PondStats['moodLabel'] =
-    vitality >= 0.82
-      ? 'Thriving'
-      : vitality >= 0.6
-        ? 'Content'
-        : vitality >= 0.38
-          ? 'Peckish'
-          : vitality >= 0.18
-            ? 'Hungry'
-            : 'Starving'
-
   const effectiveWeather = s.weather === 'auto' ? resolveAutoWeather(now) : s.weather
+
+  if (s.allLost) {
+    return {
+      vitality: 0,
+      overfeed: 0,
+      fedPct: 0,
+      fatMult: 1,
+      tailBeatMult: 1,
+      sizeMult: 1,
+      densityMult: 0,
+      speedMult: 0,
+      desat: 0,
+      moodLabel: 'All lost',
+      lostCount: s.lostCount,
+      lastLostAt: s.lastLostAt,
+      allLost: true,
+      effectiveWeather,
+      lastFedAt: s.lastFedAt,
+      fedCount: s.fedCount,
+      weather: s.weather,
+    }
+  }
+
+  const hoursUnfed = Math.max(0, (now - s.lastFedAt) / HOUR_MS)
+  // Overfeed digests away over DIGEST_HOURS before normal hunger decay kicks in.
+  const overfeed = clamp01(s.overfeed - hoursUnfed / DIGEST_HOURS)
+  const decay = hoursUnfed <= GRACE_HOURS ? 0 : clamp01((hoursUnfed - GRACE_HOURS) / DECAY_SPAN_HOURS)
+  const vitality = overfeed > 0.005 ? 1 : clamp01(s.health * (1 - decay * 0.88))
+
+  // Size shrinks visibly down to ~52% when starving, grows up to ~132% when thriving, puffs slightly when bloated.
+  const sizeMult = clamp(0.52 + vitality * 0.48 * s.sizeScale + (s.sizeScale - 1) * 0.25 + overfeed * 0.12, 0.48, 1.42)
+  // Population thins down as fish starve or die from overfeeding.
+  const densityMult = clamp(0.18 + vitality * 0.82 * s.populationScale, 0.15, 1.38)
+  // Belly girth balloons visibly when overfed; swimming and tail beat get noticeably sluggish.
+  const fatMult = 1 + overfeed * 1.15
+  const baseSpeed = clamp(0.58 + vitality * 0.52, 0.55, 1.15)
+  const speedMult = clamp(baseSpeed * (1 - overfeed * 0.72), 0.28, 1.15)
+  const tailBeatMult = clamp(1 - overfeed * 0.58, 0.38, 1.0)
+  const hungerDesat = clamp((1 - vitality) * 0.68, 0, 0.68)
+  const bloatDesat = clamp(Math.max(0, overfeed - 0.55) * 0.55, 0, 0.32)
+  const desat = clamp(hungerDesat + bloatDesat, 0, 0.68)
+  const fedPct = overfeed > 0.005 ? Math.round(100 + overfeed * 100) : Math.round(vitality * 100)
+
+  const moodLabel: PondMoodLabel =
+    overfeed >= 0.85
+      ? 'Critical'
+      : overfeed >= 0.55
+        ? 'Bloated'
+        : overfeed >= 0.25
+          ? 'Chonky'
+          : overfeed > 0.005
+            ? 'Stuffed'
+            : vitality >= 0.82
+              ? 'Thriving'
+              : vitality >= 0.6
+                ? 'Content'
+                : vitality >= 0.38
+                  ? 'Peckish'
+                  : vitality >= 0.18
+                    ? 'Hungry'
+                    : 'Starving'
 
   return {
     vitality,
+    overfeed,
+    fedPct,
+    fatMult,
+    tailBeatMult,
     sizeMult,
     densityMult,
     speedMult,
     desat,
     moodLabel,
+    lostCount: s.lostCount,
+    lastLostAt: s.lastLostAt,
+    allLost: false,
     effectiveWeather,
     lastFedAt: s.lastFedAt,
     fedCount: s.fedCount,
@@ -177,38 +283,95 @@ export function getPondStats(now = Date.now()): PondStats {
   }
 }
 
+function applyFeeding(cur: PondState, live: PondStats, now: number, opts: { pellets: number; healthGain: number; sizeGain: number; popGain: number; overfeedGain: number }): { next: PondState; died: boolean; allLost: boolean } {
+  const alreadyFull = live.vitality >= FULL_THRESHOLD || live.overfeed > 0.005
+  let nextHealth = clamp01(Math.max(live.vitality, cur.health * 0.9) + opts.healthGain)
+  let nextSize = cur.sizeScale
+  let nextPop = cur.populationScale
+  let nextOverfeed = live.overfeed
+  let nextLost = cur.lostCount
+  let nextLastLost = cur.lastLostAt
+  let nextAllLost = false
+  let died = false
+
+  if (alreadyFull) {
+    nextHealth = 1
+    nextOverfeed = live.overfeed + opts.overfeedGain
+    if (nextOverfeed >= 0.9999) {
+      died = true
+      nextLost += 1
+      nextLastLost = now
+      nextPop = cur.populationScale - 0.25
+      if (nextPop <= 0.12) {
+        nextAllLost = true
+        nextPop = 0
+        nextOverfeed = 0
+        nextHealth = 0
+      } else {
+        nextOverfeed = 0.68
+      }
+    }
+  } else {
+    nextSize = clamp(cur.sizeScale + opts.sizeGain, 0.55, 1.3)
+    nextPop = clamp(cur.populationScale + opts.popGain, 0, 1.35)
+    nextOverfeed = 0
+  }
+
+  return {
+    next: {
+      lastFedAt: now,
+      fedCount: cur.fedCount + opts.pellets,
+      health: nextHealth,
+      overfeed: clamp01(nextOverfeed),
+      lostCount: nextLost,
+      lastLostAt: nextLastLost,
+      allLost: nextAllLost,
+      sizeScale: nextSize,
+      populationScale: clamp(nextPop, 0, 1.35),
+      weather: cur.weather,
+    },
+    died,
+    allLost: nextAllLost,
+  }
+}
+
 export function recordPelletEaten(bonus = 1): PondStats {
   const now = Date.now()
   const cur = getPondState()
+  if (cur.allLost) return getPondStats(now)
   const live = getPondStats(now)
-  const next: PondState = {
-    lastFedAt: now,
-    fedCount: cur.fedCount + 1,
-    health: clamp01(Math.max(live.vitality, cur.health * 0.85) + 0.045 * bonus),
-    sizeScale: clamp(cur.sizeScale + 0.008 * bonus, 0.55, 1.3),
-    populationScale: clamp(cur.populationScale + 0.015 * bonus, 0.25, 1.35),
-    weather: cur.weather,
-  }
+  const { next, died, allLost } = applyFeeding(cur, live, now, {
+    pellets: 1,
+    healthGain: 0.045 * bonus,
+    sizeGain: 0.008 * bonus,
+    popGain: 0.015 * bonus,
+    overfeedGain: 0.055 * bonus,
+  })
   savePondState(next)
-  emitPondChange()
+  emitPondChange(died)
+  if (died) triggerPondDeath(allLost)
   return getPondStats(now)
 }
 
 export function boostFeedPond(): PondStats {
   const now = Date.now()
   const cur = getPondState()
+  if (cur.allLost) return getPondStats(now)
   const live = getPondStats(now)
-  const next: PondState = {
-    lastFedAt: now,
-    fedCount: cur.fedCount + 5,
-    health: clamp01(Math.max(live.vitality, cur.health) + 0.22),
-    sizeScale: clamp(cur.sizeScale + 0.04, 0.55, 1.3),
-    populationScale: clamp(cur.populationScale + 0.07, 0.25, 1.35),
-    weather: cur.weather,
-  }
+  const { next, died, allLost } = applyFeeding(cur, live, now, {
+    pellets: 5,
+    healthGain: 0.22,
+    sizeGain: 0.04,
+    popGain: 0.07,
+    overfeedGain: 0.16,
+  })
   savePondState(next)
   emitPondChange(true)
-  triggerPondFeedAll()
+  if (died) {
+    triggerPondDeath(allLost)
+  } else {
+    triggerPondFeedAll()
+  }
   return getPondStats(now)
 }
 
