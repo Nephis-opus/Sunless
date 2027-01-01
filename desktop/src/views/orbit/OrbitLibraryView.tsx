@@ -4,6 +4,7 @@ import type { OrbitCard, OrbitExclusiveCover, OrbitLibraryFolder } from '../../.
 import { desk } from '../../lib/desk'
 import {
   IconCheck,
+  IconDownload,
   IconFolder,
   IconFolderPlus,
   IconLibrary,
@@ -16,6 +17,7 @@ import { GRID_PAGE_SIZE, OrbitPagination, scrollOrbitToTop } from './OrbitPagina
 
 type LibViewMode =
   | { kind: 'all' }
+  | { kind: 'downloaded' }
   | { kind: 'unfoldered' }
   | { kind: 'folder'; folderId: string }
 
@@ -41,6 +43,8 @@ export function OrbitLibraryView({
   say: (msg: string) => void
 }) {
   const [folders, setFolders] = useState<OrbitLibraryFolder[]>([])
+  const [downloaded, setDownloaded] = useState<OrbitCard[]>([])
+  const [loadingDownloaded, setLoadingDownloaded] = useState(false)
   const [foldersError, setFoldersError] = useState('')
   const [foldersRetrySeq, setFoldersRetrySeq] = useState(0)
   const [viewMode, setViewMode] = useState<LibViewMode>({ kind: 'all' })
@@ -77,6 +81,23 @@ export function OrbitLibraryView({
       alive = false
     }
   }, [foldersRetrySeq])
+
+  useEffect(() => {
+    let alive = true
+    if (viewMode.kind === 'downloaded') setLoadingDownloaded(true)
+    void (desk.call('orbit:library:downloaded', '') as Promise<OrbitCard[]>)
+      .then((list) => {
+        if (!alive || !Array.isArray(list)) return
+        setDownloaded(list)
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (alive) setLoadingDownloaded(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [viewMode.kind])
 
   useEffect(() => {
     if (!assignBot) return
@@ -133,7 +154,7 @@ export function OrbitLibraryView({
   const activeFolder = viewMode.kind === 'folder' ? folders.find((f) => f.id === viewMode.folderId) || null : null
 
   const filtered = useMemo(() => {
-    let list = library
+    let list = viewMode.kind === 'downloaded' ? downloaded : library
     if (viewMode.kind === 'unfoldered') {
       list = list.filter((c) => !folderedIdSet.has(c.id.toLowerCase()))
     } else if (viewMode.kind === 'folder') {
@@ -150,7 +171,7 @@ export function OrbitLibraryView({
       )
     }
     return list
-  }, [library, viewMode, folders, folderedIdSet, query])
+  }, [library, downloaded, viewMode, folders, folderedIdSet, query])
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / GRID_PAGE_SIZE))
   const safePage = Math.min(page, totalPages)
@@ -358,7 +379,7 @@ export function OrbitLibraryView({
           </div>
         )}
 
-        {loadingLibrary && library.length === 0 ? (
+        {(viewMode.kind === 'downloaded' ? loadingDownloaded && downloaded.length === 0 : loadingLibrary && library.length === 0) ? (
           <OrbitCardSkeletonGrid count={GRID_PAGE_SIZE} />
         ) : filtered.length === 0 ? (
           viewMode.kind === 'folder' && activeFolder ? (
@@ -372,26 +393,40 @@ export function OrbitLibraryView({
             </div>
           ) : (
             <div className="orbit-empty">
-              <b>{query.trim() ? 'No saved cards match that search' : viewMode.kind === 'unfoldered' ? 'Every saved card is in a folder' : 'No saved cards yet'}</b>
+              <b>
+                {query.trim()
+                  ? viewMode.kind === 'downloaded'
+                    ? 'No downloaded cards match that search'
+                    : 'No saved cards match that search'
+                  : viewMode.kind === 'downloaded'
+                    ? 'No downloaded bots yet'
+                    : viewMode.kind === 'unfoldered'
+                      ? 'Every saved card is in a folder'
+                      : 'No saved cards yet'}
+              </b>
               <span className="quiet" style={{ fontSize: 12.5 }}>
                 {query.trim()
                   ? 'Try another name or creator handle.'
-                  : viewMode.kind === 'unfoldered'
-                    ? 'Switch to All saved to browse all bookmarked cards.'
-                    : 'Bookmark any character card from Discover to keep it here.'}
+                  : viewMode.kind === 'downloaded'
+                    ? 'Pull a character card from Archived Characters in Discover to find it here even without starting a chat.'
+                    : viewMode.kind === 'unfoldered'
+                      ? 'Switch to All saved to browse all bookmarked cards.'
+                      : 'Bookmark any character card from Discover to keep it here.'}
               </span>
             </div>
           )
         ) : (
           <>
             <div className="orbit-grid">
-              {paged.map((c) => (
+              {paged.map((c) => {
+                const isSaved = savedIdSet.has(c.id.toLowerCase())
+                return (
                 <OrbitCardTile
                   key={c.id}
                   card={c}
-                  saved={true}
+                  saved={isSaved}
                   exclusiveCoverUrl={showExclusiveCovers ? exclusiveCovers?.[c.id.toLowerCase()]?.url : undefined}
-                  topLeftSlot={(
+                  topLeftSlot={isSaved ? (
                     <button
                       type="button"
                       className={`orbit-card-action-btn${folderedIdSet.has(c.id.toLowerCase()) ? ' is-in-folder' : ''}`}
@@ -405,13 +440,14 @@ export function OrbitLibraryView({
                     >
                       <IconFolderPlus />
                     </button>
-                  )}
+                  ) : undefined}
                   onOpenBot={onOpenBot}
                   onOpenCreator={onOpenCreator}
                   onToggleSave={onToggleSave}
                   onDownloadPng={onDownloadPng}
                 />
-              ))}
+                )
+              })}
             </div>
             <OrbitPagination
               page={safePage}
@@ -431,7 +467,13 @@ export function OrbitLibraryView({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={viewMode.kind === 'folder' ? 'Filter folder…' : 'Search library…'}
+              placeholder={
+                viewMode.kind === 'folder'
+                  ? 'Filter folder…'
+                  : viewMode.kind === 'downloaded'
+                    ? 'Search downloaded…'
+                    : 'Search library…'
+              }
             />
           </label>
         </div>
@@ -445,6 +487,15 @@ export function OrbitLibraryView({
             <IconLibrary />
             <span className="grow">All saved</span>
             <small>{library.length}</small>
+          </button>
+          <button
+            type="button"
+            className={`orbit-chats-rail-item${viewMode.kind === 'downloaded' ? ' on' : ''}`}
+            onClick={() => setViewMode({ kind: 'downloaded' })}
+          >
+            <IconDownload />
+            <span className="grow">Downloaded</span>
+            <small>{downloaded.length}</small>
           </button>
           <button
             type="button"

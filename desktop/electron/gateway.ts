@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Connector, CookieProvider, StackedAccount, Usage } from '../shared/types'
-import { ORBIT_PROXY_MODELS, sanitizeOrbitGenerationPatch, type OrbitSamplingParams } from '../shared/orbit'
+import { applyKimiWebSearchModelId, ORBIT_PROXY_MODELS, sanitizeOrbitGenerationPatch, type OrbitSamplingParams } from '../shared/orbit'
 import { checkKimiAccounts, KIMI_GATEWAY_MODELS, streamKimiStep } from './auth/kimi'
 import { checkCodexPool, decodeCodexPool, mergeCodexPoolUpdate } from './auth/codex'
 import { streamOpenAiStep } from './auth/openai'
@@ -27,6 +27,7 @@ export type GatewayDeps = {
   getCookieCredentials?: (provider: CookieProvider) => VaultCredential[]
   markCookieStatus?: (id: string, status: StackedAccount['status'], warning?: string) => void
   updateCookieToken?: (id: string, nextToken: string) => void
+  getKimiWebSearch?: () => boolean
   onProxyIntercept?: (input: { model: string; messages: { role: string; content: string }[] }) => { botName: string; systemLength: number } | void
 }
 
@@ -578,7 +579,15 @@ export class OpenAIGateway {
     }
 
     const kimiModel = rawModel || 'kimi-k3-agent-high'
-    const actualModel = kimiModel.startsWith('kimi/') ? kimiModel.slice('kimi/'.length).trim() : kimiModel
+    const baseKimiModel = kimiModel.startsWith('kimi/') ? kimiModel.slice('kimi/'.length).trim() : kimiModel
+    const bodyWebSearch =
+      typeof body.web_search === 'boolean'
+        ? body.web_search
+        : typeof body.enable_search === 'boolean'
+          ? body.enable_search
+          : undefined
+    const effectiveWebSearch = bodyWebSearch ?? (this.deps.getKimiWebSearch?.() === true ? true : undefined)
+    const actualModel = applyKimiWebSearchModelId(baseKimiModel, effectiveWebSearch)
     const stream = body.stream === true
     const reasoningEffort = typeof body.reasoning_effort === 'string' ? body.reasoning_effort : undefined
     const { system, turns } = parseMessages(body.messages)

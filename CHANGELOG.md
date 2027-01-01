@@ -2,6 +2,18 @@
 
 All notable changes to **Sunless** (`app.sunless.desktop`).
 
+## [0.1.11] - 2027-01-01
+
+### Added
+- **Downloaded bots in Library**: added a `Downloaded` view in the Library right rail (`All saved | Downloaded | Unfoldered`) showing locally pulled Datacat archive cards even without bookmarking or starting a chat. Reuses `OrbitLibraryView` with accurate saved states and search.
+- **Mid-chat persona switcher**: added a compact persona picker next to the model selector in the Orbit composer bar (`OrbitPersonaPicker`), persisting `personaId` / `personaName` / `personaAvatar` onto the active session immediately.
+- **Click-to-zoom avatars in chat**: clicking any message avatar (bot, persona, or live streaming turn) opens the full-size lightbox (`Esc` or click to close).
+- **External Kimi web search toggle**: added a persisted `Kimi web search` toggle on the Access page (off by default) that automatically enables `-search` on external `/v1/chat/completions` Kimi requests (also honors per-request `web_search` / `enable_search` booleans and manual `-search` model suffixes).
+- **Interactive Access globe**: drag horizontally or vertically to spin and tilt the Access ASCII globe with throw momentum.
+
+### Fixed
+- **Duplicate opening message on new chats**: `hydrateSessionUpstream()` no longer appends an un-uploaded local placeholder greeting (`idx === 0`, assistant, `!syncPending`) when upstream already returns the real opening message, and `createChatUpstream()` replaces `*<botName> greets you.*` immediately when `POST /chats` includes the real greeting text.
+
 ## [0.1.10] - 2027-01-01
 
 ### Added

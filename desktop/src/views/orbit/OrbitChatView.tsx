@@ -350,6 +350,104 @@ const OrbitComposerTextarea = memo(
   }),
 )
 
+const OrbitPersonaPicker = memo(function OrbitPersonaPicker({
+  personas,
+  activePersona,
+  disabled,
+  onSelect,
+}: {
+  personas: OrbitPersona[]
+  activePersona?: OrbitPersona
+  disabled?: boolean
+  onSelect: (p: OrbitPersona) => void
+}) {
+  const [search, setSearch] = useState('')
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return personas
+    return personas.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.pronouns || '').toLowerCase().includes(q),
+    )
+  }, [personas, search])
+
+  const label = activePersona?.name || 'Persona'
+  return (
+    <Menu
+      label={`Persona: ${label}`}
+      button={
+        <>
+          {activePersona?.avatar ? (
+            <img className="orbit-persona-pill-ava" src={activePersona.avatar} alt="" />
+          ) : (
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, opacity: 0.78 }}>
+              <circle cx="12" cy="8" r="4" />
+              <path d="M4.5 20a7.5 7.5 0 0 1 15 0" />
+            </svg>
+          )}
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 140 }}>
+            {label}
+          </span>
+        </>
+      }
+    >
+      {(close) => (
+        <div className="modelset">
+          {personas.length > 8 && (
+            <input
+              className="modelfind"
+              placeholder={`Find among ${personas.length}`}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              autoFocus
+            />
+          )}
+          <div className="modellist">
+            {filtered.length === 0 ? (
+              <div className="menunote">No matching personas.</div>
+            ) : (
+              filtered.map((p) => {
+                const on = activePersona?.id === p.id
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={on}
+                    disabled={disabled}
+                    className={`item modelrow${on ? ' on' : ''}`}
+                    onClick={() => {
+                      setSearch('')
+                      close()
+                      onSelect(p)
+                    }}
+                  >
+                    {p.avatar ? (
+                      <img className="orbit-persona-pill-ava" src={p.avatar} alt="" />
+                    ) : (
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, opacity: 0.7 }}>
+                        <circle cx="12" cy="8" r="4" />
+                        <path d="M4.5 20a7.5 7.5 0 0 1 15 0" />
+                      </svg>
+                    )}
+                    <span className="grow" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {p.name}
+                    </span>
+                    {(p.pronouns || p.isDefault) && (
+                      <code>{p.pronouns || 'default'}</code>
+                    )}
+                  </button>
+                )
+              })
+            )}
+          </div>
+        </div>
+      )}
+    </Menu>
+  )
+})
+
 function StudioSlider({
   label,
   value,
@@ -523,6 +621,7 @@ export function OrbitChatView({
   const [showTimelinesModal, setShowTimelinesModal] = useState(false)
   const [bookmarkDraft, setBookmarkDraft] = useState<{ msgId: string; turnNum: number; label: string } | null>(null)
   const [brokenAvatars, setBrokenAvatars] = useState<Record<string, boolean>>({})
+  const [zoomAvatar, setZoomAvatar] = useState<{ url: string; label: string } | null>(null)
   const [bgDragOver, setBgDragOver] = useState(false)
   const [spriteDragSlot, setSpriteDragSlot] = useState<'bot' | 'persona' | null>(null)
   const [cutoutPreviews, setCutoutPreviews] = useState<Record<string, string>>({})
@@ -597,6 +696,18 @@ export function OrbitChatView({
   useEffect(() => {
     showPhoneRef.current = showPhone
   }, [showPhone])
+
+  useEffect(() => {
+    if (!zoomAvatar) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setZoomAvatar(null)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [zoomAvatar])
 
   // Track local ISNet-Anime cutout model status when RPG Customize panel is visible
   useEffect(() => {
@@ -949,6 +1060,23 @@ export function OrbitChatView({
   const handleHasDraftChange = useCallback((next: boolean) => {
     setHasDraft(next)
   }, [])
+
+  const handleSwitchPersona = useCallback(async (persona: OrbitPersona) => {
+    const cur = sessionRef.current
+    if (!cur || persona.id === cur.personaId) return
+    const next: OrbitChatSession = {
+      ...cur,
+      personaId: persona.id,
+      personaName: persona.name,
+      personaAvatar: persona.avatar || '',
+    }
+    try {
+      await persist(next)
+      say(`Switched persona to ${persona.name}`)
+    } catch (e) {
+      say(e instanceof Error ? e.message : 'Failed to switch persona')
+    }
+  }, [say])
 
   const renderVnMessageProse = useCallback(
     (txt: string) => <OrbitRpProse text={txt} stripImages={true} />,
@@ -2643,8 +2771,11 @@ export function OrbitChatView({
                 <div className="orbit-msg-ava">
                   {m.avatar && !brokenAvatars[m.avatar] ? (
                     <img
+                      className="is-zoomable"
                       src={m.avatar}
-                      alt=""
+                      alt={m.author}
+                      title={`View ${m.author}'s image`}
+                      onClick={() => setZoomAvatar({ url: m.avatar!, label: m.author })}
                       onError={() => setBrokenAvatars((prev) => (prev[m.avatar!] ? prev : { ...prev, [m.avatar!]: true }))}
                     />
                   ) : (
@@ -2874,8 +3005,11 @@ export function OrbitChatView({
               <div className="orbit-msg-ava">
                 {session.botAvatar && !brokenAvatars[session.botAvatar] ? (
                   <img
+                    className="is-zoomable"
                     src={session.botAvatar}
-                    alt=""
+                    alt={session.botName}
+                    title={`View ${session.botName}'s image`}
+                    onClick={() => setZoomAvatar({ url: session.botAvatar!, label: session.botName })}
                     onError={() => setBrokenAvatars((prev) => (prev[session.botAvatar!] ? prev : { ...prev, [session.botAvatar!]: true }))}
                   />
                 ) : (
@@ -3099,6 +3233,15 @@ export function OrbitChatView({
                 </div>
               )}
             </Menu>
+
+            {!compact && personas.length > 0 && (
+              <OrbitPersonaPicker
+                personas={personas}
+                activePersona={activePersona}
+                disabled={streaming}
+                onSelect={(p) => void handleSwitchPersona(p)}
+              />
+            )}
 
             {isRpg && rpgConfig?.modules.dice_stats && (
               <button
@@ -3483,6 +3626,19 @@ export function OrbitChatView({
           sessionId={session.id}
           onClose={() => setShowPromptInspector(false)}
         />
+      )}
+
+      {zoomAvatar && (
+        <div
+          className="orbit-vn-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={zoomAvatar.label}
+          onClick={() => setZoomAvatar(null)}
+        >
+          <img src={zoomAvatar.url} alt={zoomAvatar.label} />
+          <div className="orbit-vn-lightbox-cap">{zoomAvatar.label}</div>
+        </div>
       )}
     </div>
   )

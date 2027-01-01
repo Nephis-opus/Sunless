@@ -3587,6 +3587,15 @@
   display: block;
 }
 
+.orbit-msg-ava img.is-zoomable {
+  cursor: zoom-in;
+  transition: opacity 0.14s ease;
+}
+
+.orbit-msg-ava img.is-zoomable:hover {
+  opacity: 0.86;
+}
+
 .orbit-msg-col {
   flex: 1;
   min-width: 0;
@@ -4445,6 +4454,14 @@
 
 .orbit-rp-composer .modelrow {
   gap: 8px;
+}
+
+.orbit-persona-pill-ava {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: none;
 }
 
 [data-look=neyra] :is(.orbit-session-row, .orbit-persona-ava, .orbit-session-ava, .orbit-msg-ava, .orbit-model-popover, .orbit-gate-card) {

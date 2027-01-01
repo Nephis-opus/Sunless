@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import type { AccessProvider, AccessStatus } from '../../shared/types'
 import { desk, reason } from '../lib/desk'
+import { Toggle } from '../ui/bits'
 import { IconBack, IconCheck, IconCopy, IconForward, IconPlay, IconReload, IconStop } from '../ui/icons'
 import tungtungImg from '../assets/tungtung.png'
 
@@ -71,6 +72,17 @@ function AsciiGlobe({ online }: { online: boolean }) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const spinRef = useRef(2.1)
+  const tiltRef = useRef(-0.26)
+  const velSpinRef = useRef(0)
+  const velTiltRef = useRef(0)
+  const dragRef = useRef({
+    active: false,
+    pointerId: -1,
+    lastX: 0,
+    lastY: 0,
+    lastT: 0,
+    rad: 110,
+  })
 
   useEffect(() => {
     const wrap = wrapRef.current
@@ -101,13 +113,81 @@ function AsciiGlobe({ online }: { online: boolean }) {
       }
     }
 
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return
+      const drag = dragRef.current
+      drag.active = true
+      drag.pointerId = e.pointerId
+      drag.lastX = e.clientX
+      drag.lastY = e.clientY
+      drag.lastT = performance.now()
+      velSpinRef.current = 0
+      velTiltRef.current = 0
+      canvas.classList.add('is-grabbing')
+      try {
+        canvas.setPointerCapture(e.pointerId)
+      } catch {
+        /* ignore */
+      }
+    }
+
+    const onPointerMove = (e: PointerEvent) => {
+      const drag = dragRef.current
+      if (!drag.active || e.pointerId !== drag.pointerId) return
+      const now = performance.now()
+      const dx = e.clientX - drag.lastX
+      const dy = e.clientY - drag.lastY
+      const dtSec = Math.max(0.004, Math.min(0.1, (now - drag.lastT) / 1000))
+      drag.lastX = e.clientX
+      drag.lastY = e.clientY
+      drag.lastT = now
+
+      const rad = Math.max(68, drag.rad)
+      const dSpin = -dx / rad
+      const dTilt = dy / rad
+      spinRef.current += dSpin
+      tiltRef.current = Math.max(-1.15, Math.min(1.15, tiltRef.current + dTilt))
+
+      const rawVelSpin = Math.max(-10, Math.min(10, dSpin / dtSec))
+      const rawVelTilt = Math.max(-6, Math.min(6, dTilt / dtSec))
+      velSpinRef.current = velSpinRef.current * 0.55 + rawVelSpin * 0.45
+      velTiltRef.current = velTiltRef.current * 0.55 + rawVelTilt * 0.45
+    }
+
+    const endDrag = (e: PointerEvent) => {
+      const drag = dragRef.current
+      if (!drag.active || e.pointerId !== drag.pointerId) return
+      if (performance.now() - drag.lastT > 80) {
+        velSpinRef.current = 0
+        velTiltRef.current = 0
+      }
+      drag.active = false
+      drag.pointerId = -1
+      canvas.classList.remove('is-grabbing')
+      try {
+        if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId)
+      } catch {
+        /* ignore */
+      }
+    }
+
     const renderFrame = (now: number) => {
       syncSize()
       if (!width || !height) return
 
       const dt = prev ? Math.min(64, Math.max(0, now - prev)) : 16
+      const dtSec = dt / 1000
       prev = now
-      spinRef.current += (0.2 * dt) / 1000
+      const baseSpin = 0.2
+      if (!dragRef.current.active) {
+        const friction = Math.exp(-dtSec * 2.8)
+        spinRef.current += (baseSpin + velSpinRef.current) * dtSec
+        tiltRef.current = Math.max(-1.15, Math.min(1.15, tiltRef.current + velTiltRef.current * dtSec))
+        velSpinRef.current *= friction
+        velTiltRef.current *= friction
+        if (Math.abs(velSpinRef.current) < 0.002) velSpinRef.current = 0
+        if (Math.abs(velTiltRef.current) < 0.002) velTiltRef.current = 0
+      }
 
       const csVar = getComputedStyle(document.documentElement)
       const [r, g, b] = online
@@ -119,11 +199,12 @@ function AsciiGlobe({ online }: { online: boolean }) {
       ctx.clearRect(0, 0, width, height)
 
       const rad = Math.max(68, Math.min(width / 2 - 4, height / 2 - 4))
+      dragRef.current.rad = rad
       const cx = width / 2
       const cy = height / 2
       const fs = rad * 0.076
       const spin = spinRef.current
-      const tilt = -0.26
+      const tilt = tiltRef.current
       const cs = Math.cos(spin)
       const sn = Math.sin(spin)
       const ct = Math.cos(tilt)
@@ -235,6 +316,10 @@ function AsciiGlobe({ online }: { online: boolean }) {
     })
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-look'] })
     document.addEventListener('visibilitychange', onVis)
+    canvas.addEventListener('pointerdown', onPointerDown)
+    canvas.addEventListener('pointermove', onPointerMove)
+    canvas.addEventListener('pointerup', endDrag)
+    canvas.addEventListener('pointercancel', endDrag)
     startLoop()
 
     return () => {
@@ -242,6 +327,13 @@ function AsciiGlobe({ online }: { online: boolean }) {
       ro.disconnect()
       mo.disconnect()
       document.removeEventListener('visibilitychange', onVis)
+      canvas.removeEventListener('pointerdown', onPointerDown)
+      canvas.removeEventListener('pointermove', onPointerMove)
+      canvas.removeEventListener('pointerup', endDrag)
+      canvas.removeEventListener('pointercancel', endDrag)
+      dragRef.current.active = false
+      dragRef.current.pointerId = -1
+      canvas.classList.remove('is-grabbing')
     }
   }, [online])
 
@@ -1091,6 +1183,25 @@ export function AccessView({ say }: { say: (text: string) => void }) {
                   {status.endpointUrl || idleEndpointHint}
                 </span>
               </button>
+
+              <div className="settings-row" style={{ marginTop: 4 }}>
+                <div className="grow">
+                  <b>Kimi web search</b>
+                  <span>Enable web search on external apps using this link. You can also append <code>-search</code> to any Kimi model ID.</span>
+                </div>
+                <Toggle
+                  on={Boolean(status.kimiWebSearch)}
+                  set={(on) => {
+                    void (desk.call('access:kimiWebSearch', on) as Promise<AccessStatus>)
+                      .then((next) => {
+                        applyStatus(next)
+                        say(on ? 'External Kimi web search enabled' : 'External Kimi web search disabled')
+                      })
+                      .catch((e) => say(reason(e)))
+                  }}
+                  label="Kimi web search for external proxy clients"
+                />
+              </div>
             </section>
 
             <section className="cookiesect divided rise" style={{ '--i': 2 } as CSSProperties}>

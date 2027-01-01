@@ -628,6 +628,31 @@ export class OrbitStore {
     return this.resolveCardList(this.savedIds, q)
   }
 
+  /** Locally pulled/downloaded character cards (e.g. Datacat archive cards), newest first. */
+  listDownloadedCards(q = ''): OrbitCard[] {
+    const term = q.trim().toLowerCase()
+    const seen = new Set<string>()
+    const list: OrbitCard[] = []
+    const consider = (c: OrbitCard) => {
+      if (!c?.id || seen.has(c.id)) return
+      const isDownloaded = c.source === 'datacat' || c.id.startsWith('datacat:')
+      if (!isDownloaded || this.isCardPrebanned(c)) return
+      if (
+        term &&
+        !c.name.toLowerCase().includes(term) &&
+        !(c.creatorName || '').toLowerCase().includes(term) &&
+        !c.tags.some((t) => t.toLowerCase().includes(term))
+      ) {
+        return
+      }
+      seen.add(c.id)
+      list.push(c)
+    }
+    for (const c of this.privateCards.values()) consider(c)
+    for (const c of this.cards.values()) consider(c)
+    return list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+  }
+
   isSaved(botId: string): boolean {
     return this.savedIds.includes(botId.trim().toLowerCase())
   }

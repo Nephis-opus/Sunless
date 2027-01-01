@@ -329,5 +329,6 @@ export type AccessStatus = {
   startedAt: number | null
   uptimeSeconds: number
   error: string
+  kimiWebSearch?: boolean
   fallbackProvider?: AccessProvider
 }

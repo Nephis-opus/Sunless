@@ -3930,8 +3930,18 @@ export class OrbitClient {
     flushBotGroup()
 
     // Preserve any local messages that failed to upload upstream so reopening never drops them.
-    const localUnsynced = (local?.messages ?? []).filter((lm) => {
+    // Never append an un-uploaded local opening greeting (idx 0, assistant, not syncPending) as a
+    // second message when upstream already returned the chat's real opening greeting.
+    const localUnsynced = (local?.messages ?? []).filter((lm, lmIdx) => {
       if (lm.upstreamMessageId) return false
+      if (
+        lmIdx === 0 &&
+        lm.role === 'assistant' &&
+        !lm.syncPending &&
+        mappedMessages[0]?.role === 'assistant'
+      ) {
+        return false
+      }
       const alreadySynced = mappedMessages.some(
         (sm) => sm.id === lm.id || (sm.role === lm.role && sm.content.trim() === lm.content.trim()),
       )
@@ -4004,7 +4014,20 @@ export class OrbitClient {
 
     const upMsgs = Array.isArray(res?.data?.chatMessages) ? res.data.chatMessages : []
     const upGreetingId = Number(upMsgs[0]?.id ?? 0) || undefined
-    const nextMsgs = messages.map((m, idx) => (idx === 0 && upGreetingId ? { ...m, upstreamMessageId: upGreetingId } : m))
+    const upGreetingText = typeof upMsgs[0]?.message === 'string' ? upMsgs[0].message : ''
+    const placeholderGreeting = `*${session.botName} greets you.*`
+    const nextMsgs = messages.map((m, idx) => {
+      if (idx !== 0 || !upGreetingId) return m
+      const replacePlaceholder =
+        session.greetingIdx === 0 &&
+        upGreetingText.trim().length > 0 &&
+        (!m.content.trim() || m.content.trim() === placeholderGreeting)
+      return {
+        ...m,
+        upstreamMessageId: upGreetingId,
+        ...(replacePlaceholder ? { content: upGreetingText } : {}),
+      }
+    })
 
     // If caller picked a non-default greeting, sync greeting text upstream too
     if (upGreetingId && nextMsgs[0] && session.greetingIdx > 0) {

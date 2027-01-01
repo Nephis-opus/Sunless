@@ -1,5 +1,13 @@
 [
   {
+    "id": "v0-1-11-patch",
+    "date": "2027-01-01",
+    "tag": "update",
+    "version": "0.1.11",
+    "title": "Downloaded Bots, Mid-Chat Personas, Avatar Zoom & External Kimi Search",
+    "body": "Patch bundling new Orbit & Access polish plus the duplicate opening message fix.\n\n• Downloaded bots in Library: new Downloaded filter inside Library showing pulled Datacat archive cards even if you never bookmarked them or started a chat.\n• Mid-chat persona switcher: switch persona directly from the Orbit composer bar right next to the model selector (takes effect immediately on the next turn).\n• Click-to-zoom avatars: click any bot or persona avatar in chat (including while streaming) to inspect it full-size.\n• External Kimi web search toggle: enable Kimi web search for external apps using the Access link (persisted in access.json, off by default; -search suffix and per-request web_search also supported).\n• Interactive Access globe: grab, tilt, and spin the globe with momentum.\n• Fixed duplicate opening message: starting a new chat no longer appends a fallback greeting alongside JanitorAI's real intro."
+  },
+  {
     "id": "v0-1-10-patch",
     "date": "2027-01-01",
     "tag": "update",

@@ -1529,6 +1529,7 @@ function wire() {
     return accessTunnel.refresh()
   })
   h('access:provider', (provider: AccessProvider) => accessTunnel.setProvider(provider))
+  h('access:kimiWebSearch', (enabled: boolean) => accessTunnel.setKimiWebSearch(Boolean(enabled)))
   h('access:start', async (port?: number) => {
     const prevPort = accessTunnel.getPort()
     const targetPort = port ?? prevPort
@@ -2329,6 +2330,7 @@ function wire() {
     orbitClient.fetchCreatorBots(String(creatorId ?? ''), page, limit, sort),
   )
   h('orbit:library', (q?: string) => orbitStore.listSavedCards(q ?? ''))
+  h('orbit:library:downloaded', (q?: string) => orbitStore.listDownloadedCards(q ?? ''))
   h('orbit:library:sync', () => orbitClient.syncFavorites())
   h('orbit:library:syncDetailed', () => orbitClient.syncFavoritesDetailed())
   h('orbit:library:folders', () => orbitStore.listLibraryFolders())
@@ -4379,6 +4381,7 @@ app.whenReady().then(async () => {
     getCookieCredentials: (p) => cookies.credentials(p),
     markCookieStatus: (id, status, warning) => cookies.markStatus(id, status, warning),
     updateCookieToken: (id, nextToken) => cookies.updateToken(id, nextToken),
+    getKimiWebSearch: () => accessTunnel.getKimiWebSearch(),
     onProxyIntercept: (input) => {
       const { intercept, card } = orbitStore.recordProxyIntercept(input)
       emit('orbit:intercept', { intercept, card })

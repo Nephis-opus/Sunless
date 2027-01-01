@@ -178,6 +178,7 @@ export class AccessTunnel {
   private readonly tsSockPath: string
   private provider: AccessProvider = DEFAULT_PROVIDER
   private hasExplicitProvider = false
+  private kimiWebSearch = false
   private proc: ChildProcess | null = null
   private daemonProc: ChildProcess | null = null
   private daemonStartPromise: Promise<void> | null = null
@@ -364,6 +365,16 @@ export class AccessTunnel {
     return this.hasExplicitProvider
   }
 
+  getKimiWebSearch(): boolean {
+    return this.kimiWebSearch
+  }
+
+  async setKimiWebSearch(enabled: boolean): Promise<AccessStatus> {
+    this.kimiWebSearch = Boolean(enabled)
+    this.savePrefs()
+    return this.emitStatus()
+  }
+
   async isTailscaleLoggedIn(): Promise<boolean> {
     const bins = await this.resolveTailscaleBinaries()
     if (!bins) return false
@@ -397,13 +408,16 @@ export class AccessTunnel {
   private loadPrefs() {
     try {
       if (!existsSync(this.prefsPath)) return
-      const parsed = JSON.parse(readFileSync(this.prefsPath, 'utf8')) as { port?: unknown; provider?: unknown }
+      const parsed = JSON.parse(readFileSync(this.prefsPath, 'utf8')) as { port?: unknown; provider?: unknown; kimiWebSearch?: unknown }
       if (typeof parsed.port === 'number' && Number.isInteger(parsed.port) && parsed.port >= 1 && parsed.port <= 65535) {
         this.port = parsed.port
       }
       if (parsed.provider === 'tailscale' || parsed.provider === 'cloudflare') {
         this.provider = parsed.provider
         this.hasExplicitProvider = true
+      }
+      if (typeof parsed.kimiWebSearch === 'boolean') {
+        this.kimiWebSearch = parsed.kimiWebSearch
       }
     } catch {
       // Ignore corrupt local prefs
@@ -412,7 +426,10 @@ export class AccessTunnel {
 
   private savePrefs() {
     try {
-      writeFileSync(this.prefsPath, JSON.stringify({ port: this.port, provider: this.provider }, null, 2))
+      writeFileSync(
+        this.prefsPath,
+        JSON.stringify({ port: this.port, provider: this.provider, kimiWebSearch: this.kimiWebSearch }, null, 2),
+      )
     } catch {
       // Non-fatal
     }
@@ -700,6 +717,7 @@ export class AccessTunnel {
       startedAt,
       uptimeSeconds,
       error: online || state === 'starting' ? '' : this.lastError,
+      kimiWebSearch: this.kimiWebSearch,
       ...(!online && this.provider === 'cloudflare' && this.cachedTsReady ? { fallbackProvider: 'tailscale' as const } : {}),
     }
   }
