@@ -1,5 +1,13 @@
 [
   {
+    "id": "v0-1-12-patch",
+    "date": "2027-01-01",
+    "tag": "fix",
+    "version": "0.1.12",
+    "title": "Custom Proxy Fallback Routing Fix",
+    "body": "Quick patch fixing Orbit chat model fallback when no model is explicitly selected.\n\n• Stopped passing literal 'default' when session.settings.model is empty so gateway fallback works.\n• Auto-routes unset Orbit chats to the first enabled custom proxy preset when Kimi/Codex aren't connected, and shows a clear 'No model provider connected' error when none are configured instead of blaming Kimi cookies.\n• Falls back to models[0]?.id on Send and Regenerate."
+  },
+  {
     "id": "v0-1-11-patch",
     "date": "2027-01-01",
     "tag": "update",

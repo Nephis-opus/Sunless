@@ -1653,8 +1653,8 @@ function wire() {
           })
         : ''
       const system = rpgPrompt ? `${baseSystem}\n\n${rpgPrompt}` : baseSystem
-      const rawModel = (modelOverride || session.settings.model || '').trim() || 'default'
-      const targetModel = applyKimiWebSearchModelId(rawModel, session.settings.webSearch)
+      const rawModel = (modelOverride || session.settings.model || '').trim()
+      const targetModel = rawModel ? applyKimiWebSearchModelId(rawModel, session.settings.webSearch) : ''
 
       const result = await gateway.complete({
         model: targetModel,

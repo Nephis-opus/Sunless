@@ -1023,7 +1023,7 @@ export function OrbitChatView({
       setStreaming(true)
       setLiveMsg({ id: 'pending', content: '', reasoning: '' })
       try {
-        await desk.call('orbit:chat:send', session.id, text, session.settings.model || undefined, userMsg.id, usedIntent || undefined)
+        await desk.call('orbit:chat:send', session.id, text, session.settings.model || models[0]?.id || undefined, userMsg.id, usedIntent || undefined)
       } catch (e) {
         setStreaming(false)
         setLiveMsg(null)
@@ -1036,7 +1036,7 @@ export function OrbitChatView({
     setStreaming(true)
     setLiveMsg({ id: 'pending', content: '', reasoning: '' })
     try {
-      await desk.call('orbit:chat:send', session.id, '', session.settings.model || undefined, undefined, usedIntent || undefined)
+      await desk.call('orbit:chat:send', session.id, '', session.settings.model || models[0]?.id || undefined, undefined, usedIntent || undefined)
     } catch (e) {
       setStreaming(false)
       setLiveMsg(null)
@@ -1091,7 +1091,7 @@ export function OrbitChatView({
     setStreaming(true)
     setLiveMsg({ id: targetId || 'pending', content: '', reasoning: '' })
     try {
-      await desk.call('orbit:chat:regenerate', session.id, session.settings.model || undefined)
+      await desk.call('orbit:chat:regenerate', session.id, session.settings.model || models[0]?.id || undefined)
     } catch (e) {
       setStreaming(false)
       setRetryingId(null)

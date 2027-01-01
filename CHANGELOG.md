@@ -2,6 +2,11 @@
 
 All notable changes to **Sunless** (`app.sunless.desktop`).
 
+## [0.1.12] - 2027-01-01
+
+### Fixed
+- **Custom proxy fallback routing in Orbit chats**: stopped turning empty `session.settings.model` into literal `'default'`, auto-routes unset chats to the first enabled custom proxy preset when neither Kimi nor Codex is connected, reports `'No model provider connected...'` instead of falsely blaming Kimi cookies when no provider is configured, and falls back to `models[0]?.id` on Send and Regenerate.
+
 ## [0.1.11] - 2027-01-01
 
 ### Added

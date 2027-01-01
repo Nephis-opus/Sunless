@@ -713,13 +713,21 @@ export class OpenAIGateway {
     const hasCodex = decodeCodexPool(codexRaw).accounts.length > 0
     const accounts = this.deps.getCookieCredentials?.('kimi') ?? []
     const rawModel = String(opts.model || '').trim()
+    const effectiveModel = rawModel === 'default' ? '' : rawModel
     const usage: Usage = { input: 0, output: 0, cached: 0, cost: 0 }
+    const customConns = (this.deps.getConnectors?.() ?? []).filter(
+      (c) => c.kind === 'openai' && c.enabled !== false && c.base && c.model,
+    )
 
-    if (rawModel.startsWith('custom/')) {
-      const connId = rawModel.slice('custom/'.length).trim()
-      const conn = (this.deps.getConnectors?.() ?? []).find((c) => c.kind === 'openai' && c.id === connId)
+    if (effectiveModel.startsWith('custom/') || (!effectiveModel && !accounts.length && !hasCodex && customConns.length > 0)) {
+      const conn = effectiveModel.startsWith('custom/')
+        ? (this.deps.getConnectors?.() ?? []).find(
+            (c) => c.kind === 'openai' && c.id === effectiveModel.slice('custom/'.length).trim(),
+          )
+        : customConns[0]
       if (!conn || !conn.base || !conn.model) {
-        throw gatewayError(404, `Custom proxy preset "${connId}" not found. Open Proxies to add or pick one.`, 'model_not_found')
+        const missingId = effectiveModel.slice('custom/'.length).trim()
+        throw gatewayError(404, `Custom proxy preset "${missingId}" not found. Open Proxies to add or pick one.`, 'model_not_found')
       }
       const apiKey = keys[`conn:${conn.id}`] ?? ''
       await streamOpenAiStep({
@@ -737,16 +745,24 @@ export class OpenAIGateway {
       return { usage, model: conn.model }
     }
 
+    if (!effectiveModel && !accounts.length && !hasCodex) {
+      throw gatewayError(
+        401,
+        'No model provider connected. Add a custom proxy preset, or sign in to Kimi or Codex.',
+        'unauthenticated',
+      )
+    }
+
     const isCodexModel =
-      rawModel.startsWith('codex/') ||
-      (!rawModel.startsWith('kimi/') && /^(?:gpt-|o[134](?:-|$))/i.test(rawModel)) ||
-      (!rawModel && !accounts.length && hasCodex)
+      effectiveModel.startsWith('codex/') ||
+      (!effectiveModel.startsWith('kimi/') && /^(?:gpt-|o[134](?:-|$))/i.test(effectiveModel)) ||
+      (!effectiveModel && !accounts.length && hasCodex)
 
     if (isCodexModel) {
       if (!hasCodex) throw gatewayError(401, 'ChatGPT / Codex is not signed in', 'unauthenticated')
-      const actualModel = rawModel.startsWith('codex/')
-        ? rawModel.slice('codex/'.length).trim()
-        : (rawModel || this.deps.getSelectedModels?.()['codex-oauth'] || 'gpt-5.6-luna-medium')
+      const actualModel = effectiveModel.startsWith('codex/')
+        ? effectiveModel.slice('codex/'.length).trim()
+        : (effectiveModel || this.deps.getSelectedModels?.()['codex-oauth'] || 'gpt-5.6-luna-medium')
       await streamCodexStep({
         rawKey: codexRaw,
         model: actualModel,
@@ -765,7 +781,7 @@ export class OpenAIGateway {
     if (!accounts.length) {
       throw gatewayError(401, 'No Kimi tokens stacked in Cookies', 'unauthenticated')
     }
-    const kimiModel = rawModel || 'kimi-k3-agent-high'
+    const kimiModel = effectiveModel || 'kimi-k3-agent-high'
     const actualModel = kimiModel.startsWith('kimi/') ? kimiModel.slice('kimi/'.length).trim() : kimiModel
     await streamKimiStep({
       accounts,
