@@ -5,8 +5,8 @@
 **Free to use. No ads, no tracking, no Sunless server reading your chats.**
 
 <p>
-  <a href="https://github.com/Nephis-opus/Sunless/releases/download/v0.1.7/Sunless-Setup-0.1.7.exe"><img src="./.github/assets/readme/badge-windows.svg" alt="Download for Windows" height="40" /></a>
-  <a href="https://github.com/Nephis-opus/Sunless/releases/download/v0.1.7/Sunless-0.1.7-mac-arm64.dmg"><img src="./.github/assets/readme/badge-macos.svg" alt="Download for macOS" height="40" /></a>
+  <a href="https://github.com/Nephis-opus/Sunless/releases/download/v0.1.12/Sunless-Setup-0.1.12.exe"><img src="./.github/assets/readme/badge-windows.svg" alt="Download for Windows" height="40" /></a>
+  <a href="https://github.com/Nephis-opus/Sunless/releases/download/v0.1.12/Sunless-0.1.12-mac-arm64.dmg"><img src="./.github/assets/readme/badge-macos.svg" alt="Download for macOS" height="40" /></a>
   <a href="#download"><img src="./.github/assets/readme/badge-linux.svg" alt="Download for Linux" height="40" /></a>
   <a href="https://github.com/Nephis-opus/Sunless/releases/latest"><img src="./.github/assets/readme/badge-news.svg" alt="What's new in the latest release" height="40" /></a>
 </p>
@@ -23,10 +23,10 @@ Making characters, running proxies, reading bios, testing lorebooks, and rolepla
 
 | Your device | File |
 |---|---|
-| **Windows**<br /><sub>10 or 11, 64-bit installer</sub> | [Sunless-Setup-0.1.7.exe](https://github.com/Nephis-opus/Sunless/releases/download/v0.1.7/Sunless-Setup-0.1.7.exe) |
-| **macOS**<br /><sub>Apple Silicon (M1 or newer)</sub> | [Sunless-0.1.7-mac-arm64.dmg](https://github.com/Nephis-opus/Sunless/releases/download/v0.1.7/Sunless-0.1.7-mac-arm64.dmg) |
-| **Debian, Ubuntu, Mint**<br /><sub>64-bit `.deb` package</sub> | [Sunless-0.1.7-linux-amd64.deb](https://github.com/Nephis-opus/Sunless/releases/download/v0.1.7/Sunless-0.1.7-linux-amd64.deb) |
-| **Other Linux** (Fedora, Arch…)<br /><sub>64-bit AppImage</sub> | [Sunless-0.1.7-linux-x86_64.AppImage](https://github.com/Nephis-opus/Sunless/releases/download/v0.1.7/Sunless-0.1.7-linux-x86_64.AppImage) |
+| **Windows**<br /><sub>10 or 11, 64-bit installer</sub> | [Sunless-Setup-0.1.12.exe](https://github.com/Nephis-opus/Sunless/releases/download/v0.1.12/Sunless-Setup-0.1.12.exe) |
+| **macOS**<br /><sub>Apple Silicon (M1 or newer)</sub> | [Sunless-0.1.12-mac-arm64.dmg](https://github.com/Nephis-opus/Sunless/releases/download/v0.1.12/Sunless-0.1.12-mac-arm64.dmg) |
+| **Debian, Ubuntu, Mint**<br /><sub>64-bit `.deb` package</sub> | [Sunless-0.1.12-linux-amd64.deb](https://github.com/Nephis-opus/Sunless/releases/download/v0.1.12/Sunless-0.1.12-linux-amd64.deb) |
+| **Other Linux** (Fedora, Arch…)<br /><sub>64-bit AppImage</sub> | [Sunless-0.1.12-linux-x86_64.AppImage](https://github.com/Nephis-opus/Sunless/releases/download/v0.1.12/Sunless-0.1.12-linux-x86_64.AppImage) |
 
 <sub>Want release notes or older versions? Check [all releases](https://github.com/Nephis-opus/Sunless/releases).</sub>
 
@@ -52,9 +52,9 @@ A fast, full desktop home for browsing, organizing, and roleplaying without tab 
 
 - **Discover & My Chats Strip:** Browse with synced Trending, Popular, Latest, and tag filters — plus a collapsible horizontal **My Chats** strip right at the top (loads 8, auto-loads up to 16 on scroll).
 - **Orbit Exclusive Covers:** Verified creators can upload custom static or animated WebP/PNG/JPEG/GIF covers (up to 6 MB) without touching JanitorAI. Flip any card on hover to compare with the original, or toggle globally in **Orbit → Settings**.
-- **Datacat Archive Tab:** Search and pull archived or deleted bots under isolated `datacat:` IDs (never collides with live JanitorAI bots) using Discover's real card grid and detail view.
-- **Library, Following & Personas:** Per-account library folders, synced JanitorAI chat folders, creator profiles with custom bio rendering, multi-account switching, persona group sync, **DOMPurify-sanitized** rich HTML bios, and bulk **SillyTavern V2 PNG** export.
-- **RP Studio:** Streaming chat, swipes, inline edits, boxless ASCII thinking trace with bottom fade and locked scroll height, auto memory summaries, custom backgrounds, and persistent **Generation & Sampling** sliders (`Context Window`, `Max Output`, `Temperature`, `Top P`, `Top K`, `Min P`, `Repetition / Frequency / Presence Penalty`).
+- **Datacat Archive Tab:** Search archived characters and creators (including former-name snapshot matching) and pull cards under isolated `datacat:` IDs — find pulled bots anytime under **Library → Downloaded**.
+- **Library, Following & Personas:** Per-account library folders, synced JanitorAI chat folders, creator profiles with custom bio rendering, multi-account switching, persona group sync, **mid-chat persona switching**, **DOMPurify-sanitized** rich HTML bios, click-to-zoom avatars, and bulk **SillyTavern V2 PNG** export.
+- **RP Studio:** Streaming chat, swipes, inline edits, boxless ASCII thinking trace with bottom fade and locked scroll height, auto memory summaries, custom backgrounds, and persistent **Generation & Sampling** sliders (`Context Window`, `Max Output`, `Temperature`, `Top P`, `Top K`, `Min P`, `Repetition / Frequency / Presence Penalty`). *(Experimental VN Stage / Dating Sim / RPG modes are included as a work-in-progress preview.)*
 - **Custom OpenAI Proxy Presets:** Save multiple presets for **OpenRouter**, **DeepSeek**, **Ollama**, **LM Studio**, or any OpenAI-compatible host with encrypted keychain storage, live **`Fetch models`**, latency **`Test`**, and **`Duplicate`**.
 
 ### Creator Hub — Build, Script, Collab & Publish
@@ -62,7 +62,7 @@ A fast, full desktop home for browsing, organizing, and roleplaying without tab 
 Everything you need to build and ship JanitorAI bots from one workspace.
 
 - **Create & Edit Character:** Live card preview, token counter, auto-saved drafts, official + custom tags, PNG import/export, and the compact avatar dock (**Strip Maker** & **WebP Converter** squircles + sliding **`Janitor | Orbit`** cover toggle).
-- **Scripts & Lorebooks:** Create, edit, attach/detach, and test JavaScript scripts & lorebooks inside a sandboxed runner (`scriptRunner.ts`) before publishing.
+- **Scripts & Lorebooks:** Create, edit, attach/detach, bulk-export (`Download all`), and test JavaScript scripts & lorebooks inside a sandboxed runner (`scriptRunner.ts`) before publishing.
 - **Media & Utility Tools:** Built-in **WebP Converter** (MP4/video → animated WebP), **Strip Maker** (multi-image stacks & split squares), and **Music Mania** (SoundCloud + Spotify URL lookup).
 - **Datacat Leaderboard:** Browse top creator rankings, stats, and filters right inside the hub.
 - **60 Built-in Worker Tools:** AI writing & design helpers wired directly into Creator Hub (`36` creator + `24` bio).
@@ -76,7 +76,7 @@ Everything you need to build and ship JanitorAI bots from one workspace.
 
 ### Stream anime and pull canon inside LoreGate
 
-Browse airing and trending shows with **AniList**, **HiAnime/HStream**, **AniSkip**, and **Reanime** comments — or invite friends to a synced **Watch Party**. Switch to **Wiki** to build canon vaults that your Creator Hub Workers can search and reference while writing characters.
+Browse airing and trending shows with **AniList**, **HiAnime**, **AniSkip**, and **Reanime** comments — or invite friends to a synced **Watch Party**. Switch to **Wiki** to build canon vaults that your Creator Hub Workers can search and reference while writing characters.
 
 <img src="./.github/assets/readme/loregate.webp" alt="LoreGate anime discovery hub showing airing and trending shows" width="100%" />
 
@@ -99,10 +99,10 @@ No cluttered card boxes. Manage your profile, theme, unified room crew & lead ag
 ## Get started
 
 1. **Install it.**
-   - **Windows:** run `Sunless-Setup-0.1.7.exe`.
-   - **macOS (Apple Silicon):** open `Sunless-0.1.7-mac-arm64.dmg` and drag **Sunless** to Applications.
-   - **Debian, Ubuntu, Mint:** `sudo apt install ./Sunless-0.1.7-linux-amd64.deb`
-   - **Other Linux:** `chmod +x Sunless-0.1.7-linux-x86_64.AppImage`, then launch it.
+   - **Windows:** run `Sunless-Setup-0.1.12.exe`.
+   - **macOS (Apple Silicon):** open `Sunless-0.1.12-mac-arm64.dmg` and drag **Sunless** to Applications.
+   - **Debian, Ubuntu, Mint:** `sudo apt install ./Sunless-0.1.12-linux-amd64.deb`
+   - **Other Linux:** `chmod +x Sunless-0.1.12-linux-x86_64.AppImage`, then launch it.
 2. **Follow the 60-second tour** (or open **Cookies** directly) to sign in to Kimi or ChatGPT / Codex — or add a custom OpenAI-compatible proxy inside RP Studio.
 3. **Turn on Access** if you want a live HTTPS URL for JanitorAI, or open **Orbit** to sign in with your JanitorAI account and jump straight in.
 
@@ -188,7 +188,7 @@ Sunless/
 
 ## Disclaimer
 
-Sunless is an **unofficial, independent third-party client** and is **not affiliated with, endorsed by, or sponsored by JanitorAI, Datacat, AniList, or any external streaming/media source**. Third-party sites and APIs (including JanitorAI, Datacat, `hianime.fm`, and `hstream.moe`) are operated externally and may change or become unavailable independently of Sunless.
+Sunless is an **unofficial, independent third-party client** and is **not affiliated with, endorsed by, or sponsored by JanitorAI, Datacat, AniList, or any external streaming/media source**. Third-party sites and APIs (including JanitorAI, Datacat, and `hianime.fm`) are operated externally and may change or become unavailable independently of Sunless.
 
 ## License
 
@@ -196,7 +196,7 @@ Copyright © 2026 InsomniacZero (Nephis-opus). All rights reserved. See [`LICENS
 
 ## Documentation Index
 
-- [CHANGELOG.md](./CHANGELOG.md) — release notes from `v0.1.0` through `v0.1.7`
+- [CHANGELOG.md](./CHANGELOG.md) — release notes from `v0.1.0` through `v0.1.12`
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — full architecture, ports, IPC, Workers, data paths, and active modules
 - [AGENTS.md](./AGENTS.md) — agent instructions, workflow rules, commands, and gotchas
 - [CONTRIBUTING.md](./CONTRIBUTING.md) & [SECURITY.md](./SECURITY.md) — contribution & security policies

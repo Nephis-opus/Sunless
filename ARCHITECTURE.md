@@ -1,6 +1,6 @@
 # Sunless Architecture Guide
 
-> **Last updated:** 2026-12-29 — reflects **Sunless** `0.1.7` (`app.sunless.desktop`) plus companion Cloudflare Workers (`covers/`, `relay/`).
+> **Last updated:** 2027-01-01 — reflects **Sunless** `0.1.12` (`app.sunless.desktop`) plus companion Cloudflare Workers (`covers/`, `relay/`).
 
 ## Table of Contents
 1. [System Overview](#1-system-overview)
@@ -65,7 +65,7 @@ flowchart LR
 
 ## 3. Repository Anatomy
 
-Verified counts inside `Sunless/` as of `v0.1.7` (2026-12-29):
+Verified counts inside `Sunless/` as of `v0.1.12` (2027-01-01):
 
 | Path | Contents |
 | :--- | :--- |
@@ -145,7 +145,7 @@ Defined across `desktop/shared/models.ts`, `desktop/shared/cookies.ts`, and `des
   - `png.ts` — SillyTavern V2 PNG `chara` `tEXt` chunk reader/writer (single + bulk export).
   - `scriptRunner.ts` — local sandbox for testing Advanced JS scripts and lorebook entries.
   - `soundcloud.ts` — Create Character **Music Mania** SoundCloud search/stream resolution + Spotify URL-to-SoundCloud converter (kept intact; unrelated to the removed LoreGate Music tab).
-  - `loregate.ts` — AniList discover/detail, AniZip episode metadata, HiAnime/HStream search/stream/subtitles, Reanime comments.
+  - `loregate.ts` — AniList discover/detail, AniZip episode metadata, HiAnime search/stream/subtitles, Reanime comments.
   - `loregateWiki.ts` & `loregateAi.ts` — Wiki & Canon Vault extraction and AI normalization.
   - `workerTools.ts` (`36` tools) & `bioWorkerTools.ts` (`24` tools).
 - **Media utilities:** `webpConvert.ts` (`ffmpeg` animated WebP converter targeting `<10 MB`) and `src/views/orbit/stripMaker.ts`.
