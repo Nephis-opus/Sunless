@@ -134,11 +134,12 @@ textarea:focus-visible,input:focus-visible{outline:0}
 html[data-platform=darwin] .sbtop{height:44px}
 /* The workspace slider heads the sidebar: unboxed, logo over label, midline aligned with the topbar (14 + 56/2 = 42px). */
 .sbbrand{display:flex;align-items:center;height:56px;margin:0 0 10px;padding:0}
-.sb-space-slider{position:relative;display:grid;grid-template-columns:repeat(3,1fr);align-items:stretch;width:100%;height:56px;padding:0;border:0;background:transparent;box-sizing:border-box}
-.sb-space-thumb{position:absolute;top:0;bottom:0;left:0;width:calc(100% / 3);border-radius:10px;background:color-mix(in srgb,var(--ink) 10%,transparent);transform:translateX(0);transition:transform 210ms cubic-bezier(.22,1,.36,1);pointer-events:none}
+.sb-space-slider{position:relative;display:grid;grid-template-columns:repeat(4,1fr);align-items:stretch;width:100%;height:56px;padding:0;border:0;background:transparent;box-sizing:border-box}
+.sb-space-thumb{position:absolute;top:0;bottom:0;left:0;width:calc(100% / 4);border-radius:10px;background:color-mix(in srgb,var(--ink) 10%,transparent);transform:translateX(0);transition:transform 210ms cubic-bezier(.22,1,.36,1);pointer-events:none}
 .sb-space-slider.is-orbit .sb-space-thumb{transform:translateX(100%)}
 .sb-space-slider.is-creator .sb-space-thumb{transform:translateX(200%)}
-.sb-space-slider>button{position:relative;z-index:1;border:none;background:transparent;color:var(--faint);font:500 11px/1 var(--sans);letter-spacing:-.01em;border-radius:10px;padding:6px 4px;white-space:nowrap;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;cursor:pointer;transition:color 160ms var(--out),background-color 140ms var(--out)}
+.sb-space-slider.is-lounge .sb-space-thumb{transform:translateX(300%)}
+.sb-space-slider>button{position:relative;z-index:1;border:none;background:transparent;color:var(--faint);font:500 10.5px/1 var(--sans);letter-spacing:-.01em;border-radius:10px;padding:6px 2px;white-space:nowrap;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;cursor:pointer;transition:color 160ms var(--out),background-color 140ms var(--out)}
 .sb-space-slider>button svg,.sb-space-slider>button .logo{flex:none;transition:transform 160ms var(--out)}
 @media (hover:hover){.sb-space-slider>button:not(.on):hover{color:var(--ink);background:color-mix(in srgb,var(--ink) 4%,transparent)}}
 .sb-space-slider>button.on{color:var(--ink);font-weight:600}
@@ -491,6 +492,8 @@ html[data-platform=darwin] .sbtop{height:44px}
 .newtopbar button,.newtopbar .menu,.newtopbar .newmeta{-webkit-app-region:no-drag}
 html[data-platform="win32"] .newtopbar{padding-right:148px}
 .newstage{position:relative;flex:1;min-height:0;overflow:hidden;border-radius:12px;box-shadow:0 0 0 1px var(--line);display:flex;flex-direction:column;justify-content:center;padding:4vh 24px 2vh;background:#000}
+.newstage.is-pos-top{justify-content:flex-start;padding-top:28px}
+.newstage.is-pos-bottom{justify-content:flex-end;padding-bottom:28px}
 [data-theme=light] .newstage{background:var(--sheet)}
 .koipond{position:absolute;inset:0;width:100%;height:100%;z-index:0;font-family:var(--mono);pointer-events:auto}
 .newbody{position:relative;z-index:1;width:100%;max-width:var(--col);margin:0 auto;display:flex;flex-direction:column;gap:16px;pointer-events:none}

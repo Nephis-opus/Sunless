@@ -64,9 +64,9 @@ const TOUR_STEPS: TourStep[] = [
   },
   {
     id: 'access',
-    badge: 'STEP 4 · ACCESS LINK',
-    title: 'Your JanitorAI proxy link',
-    body: 'Press Start to turn on a live HTTPS link you can paste into JanitorAI proxy settings. Cloudflare works with no account needed; Tailscale works too if you already use it.',
+    badge: 'STEP 4 · PROXY URL',
+    title: 'Your JanitorAI Proxy URL',
+    body: 'Press Go live to get an HTTPS Proxy URL you can paste straight into the JanitorAI app, website, or SillyTavern — host on PC and chat on your phone. Keep Sunless open while chatting. Cloudflare needs no account; Tailscale gives a permanent link.',
     selector: '[data-tour="access-actions"]',
     view: 'access',
     prefer: 'bottom',

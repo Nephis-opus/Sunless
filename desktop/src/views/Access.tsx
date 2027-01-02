@@ -576,8 +576,8 @@ function SetupGuideDeck({ provider, onOpenDashboard }: { provider: AccessProvide
     },
     {
       id: 4,
-      title: '4. Copy Endpoint URL',
-      desc: 'Paste your generated trycloudflare.com /v1/chat/completions endpoint into any remote client.',
+      title: '4. Copy Proxy URL',
+      desc: 'Paste your generated trycloudflare.com /v1/chat/completions Proxy URL into JanitorAI (app or web), SillyTavern, or any OpenAI-compatible client.',
       art: (
         <svg viewBox="0 0 160 160" width="100%" height="100%" aria-hidden="true">
           <defs>
@@ -592,9 +592,9 @@ function SetupGuideDeck({ provider, onOpenDashboard }: { provider: AccessProvide
           <circle cx="56" cy="62" r="5" fill="#db7d25" />
           <circle cx="80" cy="62" r="7" fill="#10b981" />
           <circle cx="104" cy="62" r="5" fill="#db7d25" />
-          <rect x="30" y="112" width="100" height="26" rx="6" fill="#db7d25" />
+          <rect x="26" y="112" width="108" height="26" rx="6" fill="#db7d25" />
           <text x="80" y="128" fill="#ffffff" fontFamily="sans-serif" fontSize="9.5" fontWeight="700" textAnchor="middle" letterSpacing="0.5">
-            COPY ENDPOINT
+            COPY PROXY URL
           </text>
         </svg>
       ),
@@ -651,8 +651,8 @@ function SetupGuideDeck({ provider, onOpenDashboard }: { provider: AccessProvide
     },
     {
       id: 4,
-      title: '4. Reuse Same Endpoint',
-      desc: 'Copy your permanent https://<device>.<tailnet>.ts.net/v1/chat/completions URL once — it will never randomize.',
+      title: '4. Reuse Same Proxy URL',
+      desc: 'Copy your permanent https://<device>.<tailnet>.ts.net/v1/chat/completions Proxy URL into JanitorAI (app or web) or SillyTavern — it will never randomize.',
       art: cloudflareSteps[3].art,
     },
   ]
@@ -846,6 +846,11 @@ export function AccessView({ say }: { say: (text: string) => void }) {
   const portDirtyRef = useRef(false)
   const [busy, setBusy] = useState<'install' | 'start' | 'stop' | 'refresh' | 'provider' | null>(null)
   const [copied, setCopied] = useState(false)
+  const [savedApiKey, setSavedApiKey] = useState('')
+  const [apiKeyDraft, setApiKeyDraft] = useState('')
+  const [showApiKey, setShowApiKey] = useState(false)
+  const [savingApiKey, setSavingApiKey] = useState(false)
+  const [apiKeyCopied, setApiKeyCopied] = useState(false)
 
   const applyStatus = useCallback((next: AccessStatus) => {
     setStatus(next)
@@ -854,10 +859,16 @@ export function AccessView({ say }: { say: (text: string) => void }) {
 
   const load = useCallback(async () => {
     try {
-      const s = await desk.call('access:status') as AccessStatus
+      const [s, key] = await Promise.all([
+        desk.call('access:status') as Promise<AccessStatus>,
+        desk.call('access:apiKey:get').catch(() => '') as Promise<string>,
+      ])
       setStatus(s)
       setPortDraft(String(s.port || 6969))
       portDirtyRef.current = false
+      const cleanKey = typeof key === 'string' ? key.trim() : ''
+      setSavedApiKey(cleanKey)
+      setApiKeyDraft(cleanKey)
     } catch (e) {
       say(reason(e))
     }
@@ -967,12 +978,52 @@ export function AccessView({ say }: { say: (text: string) => void }) {
     try {
       await navigator.clipboard?.writeText(status.endpointUrl)
       setCopied(true)
-      say('Endpoint URL copied')
+      say('Proxy URL copied')
       setTimeout(() => setCopied(false), 2000)
     } catch {
       say('Could not copy to clipboard')
     }
   }
+
+  const saveApiKey = async (nextRaw: string) => {
+    if (savingApiKey) return
+    const clean = nextRaw.trim()
+    setSavingApiKey(true)
+    try {
+      await desk.call('access:apiKey:set', clean)
+      setSavedApiKey(clean)
+      setApiKeyDraft(clean)
+      say(clean ? 'Proxy API key saved' : 'Proxy API key cleared (open access)')
+    } catch (e) {
+      say(reason(e))
+    } finally {
+      setSavingApiKey(false)
+    }
+  }
+
+  const generateApiKey = () => {
+    const bytes = new Uint8Array(16)
+    crypto.getRandomValues(bytes)
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    const generated = `sl-${hex}`
+    setShowApiKey(true)
+    setApiKeyDraft(generated)
+  }
+
+  const copyApiKey = async () => {
+    const target = apiKeyDraft.trim() || savedApiKey
+    if (!target) return
+    try {
+      await navigator.clipboard?.writeText(target)
+      setApiKeyCopied(true)
+      say('API key copied')
+      setTimeout(() => setApiKeyCopied(false), 2000)
+    } catch {
+      say('Could not copy to clipboard')
+    }
+  }
+
+  const apiKeyDirty = apiKeyDraft.trim() !== savedApiKey
 
   const isTailscale = status.provider === 'tailscale'
   const online = status.state === 'online'
@@ -1084,7 +1135,7 @@ export function AccessView({ say }: { say: (text: string) => void }) {
               <IconReload />
               Refresh
             </button>
-            <button className="btn small quiet" disabled={!status.endpointUrl} onClick={copyEndpoint} title={copied ? 'Copied link' : 'Copy your HTTPS link'}>
+            <button className="btn small quiet" disabled={!status.endpointUrl} onClick={copyEndpoint} title={copied ? 'Copied Proxy URL' : 'Copy your Proxy URL'}>
               {copied ? <IconCheck /> : <IconCopy />}
               {copied ? 'Copied' : 'Copy link'}
             </button>
@@ -1178,16 +1229,92 @@ export function AccessView({ say }: { say: (text: string) => void }) {
                 title={status.endpointUrl || undefined}
                 onClick={copyEndpoint}
               >
-                <span className="accessendpointlabel">Endpoint</span>
+                <span className="accessendpointlabel">Proxy URL</span>
                 <span className="accessendpointurl">
                   {status.endpointUrl || idleEndpointHint}
                 </span>
               </button>
 
+              <div className="accessendpoint" style={{ cursor: 'text', gap: 8 }}>
+                <span className="accessendpointlabel">API Key</span>
+                <input
+                  type={showApiKey ? 'text' : 'password'}
+                  className="accessendpointurl"
+                  style={{ background: 'transparent', border: 0, outline: 'none', padding: 0, minWidth: 0, color: 'var(--ink)' }}
+                  value={apiKeyDraft}
+                  disabled={savingApiKey}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="Optional — leave empty for open access"
+                  aria-label="Custom proxy API key"
+                  onChange={(e) => setApiKeyDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && apiKeyDirty) void saveApiKey(apiKeyDraft)
+                  }}
+                />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 'none' }}>
+                  {(apiKeyDraft.trim() || savedApiKey) && (
+                    <button
+                      type="button"
+                      className="btn small quiet"
+                      style={{ height: 22, padding: '0 6px', fontSize: 10 }}
+                      onClick={() => setShowApiKey((v) => !v)}
+                      title={showApiKey ? 'Hide API key' : 'Show API key'}
+                    >
+                      {showApiKey ? 'Hide' : 'Show'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn small quiet"
+                    style={{ height: 22, padding: '0 6px', fontSize: 10 }}
+                    disabled={savingApiKey}
+                    onClick={generateApiKey}
+                    title="Generate a random API key"
+                  >
+                    Generate
+                  </button>
+                  {(apiKeyDraft.trim() || savedApiKey) && (
+                    <button
+                      type="button"
+                      className="btn small quiet"
+                      style={{ height: 22, padding: '0 6px', fontSize: 10 }}
+                      onClick={() => void copyApiKey()}
+                      title="Copy API key"
+                    >
+                      {apiKeyCopied ? <IconCheck /> : <IconCopy />}
+                    </button>
+                  )}
+                  {savedApiKey && !apiKeyDirty && (
+                    <button
+                      type="button"
+                      className="btn small quiet"
+                      style={{ height: 22, padding: '0 6px', fontSize: 10 }}
+                      disabled={savingApiKey}
+                      onClick={() => void saveApiKey('')}
+                      title="Remove API key requirement"
+                    >
+                      Clear
+                    </button>
+                  )}
+                  {apiKeyDirty && (
+                    <button
+                      type="button"
+                      className="btn small"
+                      style={{ height: 22, padding: '0 8px', fontSize: 10 }}
+                      disabled={savingApiKey}
+                      onClick={() => void saveApiKey(apiKeyDraft)}
+                    >
+                      {savingApiKey ? '…' : 'Save'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="settings-row" style={{ marginTop: 4 }}>
                 <div className="grow">
                   <b>Kimi web search</b>
-                  <span>Enable web search on external apps using this link. You can also append <code>-search</code> to any Kimi model ID.</span>
+                  <span>Enable web search on external apps using this link.</span>
                 </div>
                 <Toggle
                   on={Boolean(status.kimiWebSearch)}

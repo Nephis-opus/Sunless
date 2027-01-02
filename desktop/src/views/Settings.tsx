@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent, type MouseEvent } from 'react'
 import { AsciiHeadline } from '../ui/AsciiHeadline'
+import { Menu } from '../ui/Access'
 import { Mark, Toggle } from '../ui/bits'
 import { Maker } from '../ui/Maker'
 import { readAvatar } from '../lib/avatar'
@@ -18,6 +19,8 @@ import {
   type PondWeather,
 } from '../lib/koi/living'
 import { desk, reason, reload, short, unavailable, useApp } from '../lib/desk'
+
+const altPrefix = /Mac/.test(navigator.platform) ? '⌥' : 'Alt+'
 
 export function Settings({ theme, setTheme, takeTour, restart, say }: {
   theme: 'dark' | 'light'
@@ -394,6 +397,76 @@ export function Settings({ theme, setTheme, takeTour, restart, say }: {
             <div className="settings-row">
               <div className="grow"><b>Discord status</b><span>Show what you're browsing, editing, or watching on Discord with DM invites.</span></div>
               <Toggle on={settings.discordActivity !== false} set={(v) => void updateSettings({ discordActivity: v })} label="Discord status" />
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <div className="settings-kicker">Accessibility</div>
+          <div className="settings-rows">
+            <div className="settings-row">
+              <div className="grow">
+                <b>Switch tabs with {altPrefix}1–4</b>
+                <span>Jump between Sunless, Orbit, Creator, and Loregate. Numpad Alt codes (like Alt+0151 for —) are always ignored.</span>
+              </div>
+              <Toggle
+                on={settings.altTabShortcuts !== false}
+                set={(v) => {
+                  void updateSettings({ altTabShortcuts: v })
+                  say?.(v ? `${altPrefix}1–4 tab shortcuts enabled` : `${altPrefix}1–4 tab shortcuts disabled`)
+                }}
+                label={`Switch tabs with ${altPrefix}1–4`}
+              />
+            </div>
+            <div className="settings-row">
+              <div className="grow">
+                <b>Home prompt position</b>
+                <span>Move or hide the headline and prompt box over the koi pond.</span>
+              </div>
+              {(() => {
+                const pos = settings.homeComposerPosition ?? 'center'
+                const labels: Record<'top' | 'center' | 'bottom' | 'hidden', string> = {
+                  top: 'Top',
+                  center: 'Center',
+                  bottom: 'Bottom',
+                  hidden: 'Hidden',
+                }
+                const descs: Record<'top' | 'center' | 'bottom' | 'hidden', string> = {
+                  top: 'Pinned near the top edge',
+                  center: 'Default centered layout',
+                  bottom: 'Pinned near the bottom edge',
+                  hidden: 'Show only the koi pond',
+                }
+                return (
+                  <Menu
+                    label="Home prompt position"
+                    className="up"
+                    button={<>{labels[pos]}</>}
+                  >
+                    {(close) => (
+                      <>
+                        {(['top', 'center', 'bottom', 'hidden'] as const).map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            className={`item${pos === opt ? ' on' : ''}`}
+                            onClick={() => {
+                              void updateSettings({ homeComposerPosition: opt })
+                              say?.(`Home prompt position: ${labels[opt]}`)
+                              close()
+                            }}
+                          >
+                            <span className="grow">
+                              <b>{labels[opt]}</b>
+                              <span>{descs[opt]}</span>
+                            </span>
+                          </button>
+                        ))}
+                      </>
+                    )}
+                  </Menu>
+                )
+              })()}
             </div>
           </div>
         </section>

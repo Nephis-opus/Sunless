@@ -1,0 +1,324 @@
+/* Lounge -> Light Novels (reuses .lgm-* layout tokens; bespoke reader styles under .lgn-*) */
+
+.lgn-reader {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  --lgn-bg: #070709;
+  --lgn-fg: #e6e6e8;
+  --lgn-dim: rgba(230, 230, 232, 0.56);
+  --lgn-bar: rgba(10, 10, 12, 0.88);
+  --lgn-line: rgba(255, 255, 255, 0.09);
+  --lgn-well: rgba(255, 255, 255, 0.06);
+  background: var(--lgn-bg);
+  color: var(--lgn-fg);
+}
+
+.lgn-reader.theme-sepia {
+  --lgn-bg: #17130e;
+  --lgn-fg: #e8dcc8;
+  --lgn-dim: rgba(232, 220, 200, 0.55);
+  --lgn-bar: rgba(26, 21, 15, 0.9);
+  --lgn-line: rgba(232, 220, 200, 0.12);
+  --lgn-well: rgba(232, 220, 200, 0.08);
+}
+
+.lgn-reader.theme-paper {
+  --lgn-bg: #f6f3ed;
+  --lgn-fg: #1d1b18;
+  --lgn-dim: rgba(29, 27, 24, 0.55);
+  --lgn-bar: rgba(246, 243, 237, 0.92);
+  --lgn-line: rgba(29, 27, 24, 0.1);
+  --lgn-well: rgba(29, 27, 24, 0.06);
+}
+
+.lgn-progress-hair {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 30;
+  background: transparent;
+  pointer-events: none;
+}
+
+.lgn-progress-hair i {
+  display: block;
+  height: 100%;
+  background: var(--lgn-fg);
+  opacity: 0.72;
+  transition: width 80ms linear;
+}
+
+.lgn-rbar {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 50px;
+  padding: 0 18px;
+  background: var(--lgn-bar);
+  backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--lgn-line);
+  flex-shrink: 0;
+}
+
+.lgn-rbtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--lgn-well);
+  color: var(--lgn-fg);
+  font-size: 11.5px;
+  white-space: nowrap;
+  transition: opacity 120ms var(--out), background-color 120ms var(--out);
+}
+
+.lgn-rbtn:hover:not(:disabled) {
+  opacity: 0.85;
+}
+
+.lgn-rbtn.on {
+  background: var(--lgn-fg);
+  color: var(--lgn-bg);
+}
+
+.lgn-rbtn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.lgn-rtitle {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.lgn-rtitle b {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--lgn-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lgn-rtitle span {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--lgn-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Typography popover */
+.lgn-type-wrap {
+  position: relative;
+}
+
+.lgn-type-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 45;
+  width: 248px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--lgn-line);
+  background: var(--lgn-bar);
+  backdrop-filter: blur(20px);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.lgn-type-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.lgn-type-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--lgn-dim);
+}
+
+.lgn-seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.lgn-seg button {
+  height: 28px;
+  border-radius: 6px;
+  background: var(--lgn-well);
+  color: var(--lgn-dim);
+  font-size: 11.5px;
+  text-align: center;
+  transition: background-color 120ms var(--out), color 120ms var(--out);
+}
+
+.lgn-seg button.on {
+  background: var(--lgn-fg);
+  color: var(--lgn-bg);
+  font-weight: 500;
+}
+
+.lgn-type-pop input[type=range] {
+  width: 100%;
+  accent-color: var(--lgn-fg);
+  cursor: pointer;
+}
+
+/* Reader scroll body */
+.lgn-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 46px 28px 96px;
+}
+
+.lgn-article {
+  margin: 0 auto;
+  width: 100%;
+}
+
+.lgn-article.width-narrow {
+  max-width: 600px;
+}
+
+.lgn-article.width-medium {
+  max-width: 720px;
+}
+
+.lgn-article.width-wide {
+  max-width: 900px;
+}
+
+.lgn-article.font-serif {
+  font-family: var(--serif);
+}
+
+.lgn-article.font-sans {
+  font-family: var(--sans);
+}
+
+.lgn-article.font-mono {
+  font-family: var(--mono);
+}
+
+.lgn-ch-head {
+  margin-bottom: 32px;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--lgn-line);
+}
+
+.lgn-ch-eyebrow {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--lgn-dim);
+  margin-bottom: 8px;
+}
+
+.lgn-ch-h1 {
+  font-family: var(--serif);
+  font-size: 28px;
+  font-weight: 400;
+  line-height: 1.18;
+  letter-spacing: -0.015em;
+  color: var(--lgn-fg);
+}
+
+.lgn-article p {
+  margin-bottom: 1.05em;
+  user-select: text;
+  color: var(--lgn-fg);
+  opacity: 0.94;
+}
+
+.lgn-article h2 {
+  font-size: 1.18em;
+  font-weight: 600;
+  margin: 1.6em 0 0.7em;
+  color: var(--lgn-fg);
+}
+
+.lgn-article hr {
+  border: 0;
+  height: 1px;
+  width: 36%;
+  margin: 2em auto;
+  background: var(--lgn-line);
+}
+
+.lgn-ch-footer {
+  margin-top: 48px;
+  padding-top: 24px;
+  border-top: 1px solid var(--lgn-line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lgn-rstate {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: var(--lgn-dim);
+  padding: 24px;
+  text-align: center;
+}
+
+/* Custom dropdown light theme support inside Paper reader */
+.lgn-reader.theme-paper .lgm-dd-trigger {
+  background: rgba(29, 27, 24, 0.06);
+  border-color: rgba(29, 27, 24, 0.14);
+  color: #1d1b18;
+}
+
+.lgn-reader.theme-paper .lgm-dd-menu {
+  background: rgba(246, 243, 237, 0.98);
+  border-color: rgba(29, 27, 24, 0.14);
+}
+
+.lgn-reader.theme-paper .lgm-dd-item {
+  color: rgba(29, 27, 24, 0.78);
+}
+
+.lgn-reader.theme-paper .lgm-dd-item:hover,
+.lgn-reader.theme-paper .lgm-dd-item.on {
+  background: rgba(29, 27, 24, 0.08);
+  color: #1d1b18;
+}
+
+.lgn-reader.theme-paper .lgm-dd-search {
+  background: rgba(29, 27, 24, 0.07);
+  color: #1d1b18;
+}

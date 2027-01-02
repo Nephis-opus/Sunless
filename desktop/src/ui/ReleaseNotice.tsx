@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { IconClose } from './icons'
 
-const NOTICE_KEY = 'sl.notice.0.1.8.seen'
+const NOTICE_KEY = 'sl.notice.0.1.13.seen'
+
+const ITEMS: Array<{ label: string; text: string }> = [
+  { label: 'Lounge', text: 'Anime moved here, plus Manga, Light Novels, and Comics (GetComics + .cbz/.cbr).' },
+  { label: 'Orbit', text: 'Script v2 UI, Resend button, editable Standard/Ultimate prompts, 2M context preset.' },
+  { label: 'Access', text: 'Optional custom API key under Proxy URL.' },
+  { label: 'Quality of life', text: 'Alt+1–4 tabs, movable home bar, real creator badges, and chat sync/dedup fixes.' },
+]
 
 function hasSeenNotice(): boolean {
   try {
@@ -11,8 +18,14 @@ function hasSeenNotice(): boolean {
   }
 }
 
-/** One-time v0.1.8 update notice warning users that RPG, VN, and related modes are still WIP. */
-export function ReleaseNotice({ active }: { active: boolean }) {
+/** One-time v0.1.13 what's-new notice. */
+export function ReleaseNotice({
+  active,
+  onOpenLounge,
+}: {
+  active: boolean
+  onOpenLounge?: () => void
+}) {
   const [open, setOpen] = useState<boolean>(() => !hasSeenNotice())
   const okRef = useRef<HTMLButtonElement>(null)
 
@@ -23,6 +36,11 @@ export function ReleaseNotice({ active }: { active: boolean }) {
       /* ignore */
     }
     setOpen(false)
+  }
+
+  const openLounge = () => {
+    dismiss()
+    onOpenLounge?.()
   }
 
   useEffect(() => {
@@ -51,23 +69,26 @@ export function ReleaseNotice({ active }: { active: boolean }) {
         <button type="button" className="iconbtn nclose" onClick={dismiss} aria-label="Close">
           <IconClose />
         </button>
-        <div className="nbody" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, font: '500 10.5px var(--mono)', letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--faint)' }}>
-            <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#d8a657', flexShrink: 0 }} aria-hidden="true" />
-            <span>Sunless 0.1.8 · Work in progress</span>
-          </div>
-          <h2 id="release-notice-title" style={{ margin: 0, font: '400 22px/1.25 var(--serif)', color: 'var(--ink)' }}>
-            RPG &amp; Visual Novel modes are under heavy work
+        <div className="nbody" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <h2 id="release-notice-title" style={{ margin: 0, font: '400 21px/1.25 var(--serif)', color: 'var(--ink)' }}>
+            What’s new in 0.1.13
           </h2>
-          <p style={{ margin: 0, fontSize: 13, lineHeight: 1.55, color: 'var(--dim)' }}>
-            Visual Novel Stage, Dating Sim, RPG Mode, and related features are still being built.
-            Expect bugs, missing pieces, and things that may not work properly until they are finished.
-          </p>
-          <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.5, color: 'var(--faint)' }}>
-            Regular JanitorAI-synced Orbit chats, Archive, LoreGate, and the rest of Sunless continue working normally.
-          </p>
-          <div className="row" style={{ marginTop: 4 }}>
+          <ul style={{ margin: 0, padding: 0, listStyle: 'none', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {ITEMS.map((item) => (
+              <li key={item.label} style={{ fontSize: 13, lineHeight: 1.5, color: 'var(--dim)' }}>
+                <b style={{ color: 'var(--ink)', fontWeight: 500 }}>{item.label}</b>
+                {' — '}
+                {item.text}
+              </li>
+            ))}
+          </ul>
+          <div className="row" style={{ marginTop: 4, gap: 8, flexWrap: 'nowrap' }}>
             <span className="grow" />
+            {onOpenLounge && (
+              <button type="button" className="btn small quiet" onClick={openLounge}>
+                Open Lounge
+              </button>
+            )}
             <button ref={okRef} type="button" className="btn small solid" onClick={dismiss}>
               Got it
             </button>

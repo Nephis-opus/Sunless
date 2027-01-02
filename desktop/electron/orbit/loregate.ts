@@ -1,8 +1,16 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { basename, join } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { basename, extname, join, resolve, sep } from 'node:path'
 import { net } from 'electron'
+
+const localComicRoots = new Map<string, string>()
+
+/** Register a user-selected directory (or extracted CBZ cache dir) so /loregate/local-img can serve only its images. */
+export function registerLocalComicRoot(token: string, dirPath: string): void {
+  localComicRoots.set(token, resolve(dirPath))
+}
 
 /** Route Loregate HTTP traffic through Electron's Chromium network stack so built-in DoH bypasses ISP DNS blocks. */
 const netFetch: typeof fetch = (input, init) => net.fetch(input as Parameters<typeof net.fetch>[0], init as Parameters<typeof net.fetch>[1]) as unknown as Promise<Response>
@@ -450,9 +458,8 @@ function corsHeadersFor(origin?: string): Record<string, string> {
 
 export function closeLoregateMediaServer() {
   if (mediaServer) {
-    try {
-      mediaServer.close()
-    } catch {}
+    try { mediaServer.closeAllConnections?.() } catch {}
+    try { mediaServer.close() } catch {}
     mediaServer = null
     mediaPort = 0
   }
@@ -513,6 +520,39 @@ export async function ensureLoregateMediaServer(): Promise<number> {
         return
       }
       const u = new URL(req.url || '/', 'http://127.0.0.1')
+
+      if (u.pathname === '/loregate/local-img') {
+        const token = u.searchParams.get('token') || ''
+        const rel = u.searchParams.get('file') || ''
+        const rootDir = localComicRoots.get(token)
+        if (!rootDir || !rel) {
+          res.writeHead(404, cors)
+          res.end('Not found')
+          return
+        }
+        const full = resolve(rootDir, rel)
+        if (!full.startsWith(rootDir + sep) || !existsSync(full)) {
+          res.writeHead(403, cors)
+          res.end('Forbidden')
+          return
+        }
+        const ext = extname(full).toLowerCase()
+        const mime =
+          ext === '.png' ? 'image/png' :
+          ext === '.webp' ? 'image/webp' :
+          ext === '.gif' ? 'image/gif' :
+          ext === '.avif' ? 'image/avif' : 'image/jpeg'
+        const buf = readFileSync(full)
+        res.writeHead(200, {
+          ...cors,
+          'Content-Type': mime,
+          'Content-Length': String(buf.length),
+          'Cache-Control': 'private, max-age=3600',
+        })
+        res.end(buf)
+        return
+      }
+
       const targetUrl = u.searchParams.get('url') || ''
       const ref = safeHeaderVal(u.searchParams.get('ref') || `${HIANIME_BASE}/`)
       if (!targetUrl || !isSafePublicMediaUrl(targetUrl)) {
@@ -614,6 +654,66 @@ export async function ensureLoregateMediaServer(): Promise<number> {
           'Content-Type': 'text/vtt; charset=utf-8',
         })
         res.end(vtt)
+        return
+      }
+
+      if (u.pathname === '/loregate/img') {
+        const MAX_IMG_BYTES = 25 * 1024 * 1024
+        const imgHdrs: Record<string, string> = {
+          'User-Agent': USER_AGENT,
+          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+        }
+        if (ref) imgHdrs.Referer = ref
+        let upstream: Response | null = null
+        for (let attempt = 0; attempt <= 1; attempt++) {
+          try {
+            upstream = await netFetch(targetUrl, {
+              headers: imgHdrs,
+              signal: AbortSignal.timeout(18_000),
+            })
+            if (upstream.ok || (upstream.status !== 429 && upstream.status < 500)) break
+          } catch {
+            if (attempt === 1) throw new Error('Image fetch failed')
+          }
+          await new Promise((r) => setTimeout(r, 300))
+        }
+        if (!upstream || !upstream.ok) {
+          res.writeHead(upstream?.status ?? 502, cors)
+          res.end()
+          return
+        }
+        const ct = (upstream.headers.get('content-type') || '').toLowerCase()
+        if (ct && !ct.startsWith('image/') && ct !== 'application/octet-stream') {
+          res.writeHead(415, cors)
+          res.end('Not an image')
+          return
+        }
+        const cl = Number(upstream.headers.get('content-length') || 0)
+        if (cl > MAX_IMG_BYTES) {
+          res.writeHead(413, cors)
+          res.end('Image too large')
+          return
+        }
+        const buf = Buffer.from(await upstream.arrayBuffer())
+        if (buf.length > MAX_IMG_BYTES) {
+          res.writeHead(413, cors)
+          res.end('Image too large')
+          return
+        }
+        let mime = ct.startsWith('image/') ? ct : ''
+        if (!mime && buf.length >= 12) {
+          if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) mime = 'image/jpeg'
+          else if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) mime = 'image/png'
+          else if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') mime = 'image/webp'
+          else if (buf.subarray(0, 3).toString('ascii') === 'GIF') mime = 'image/gif'
+        }
+        res.writeHead(200, {
+          ...cors,
+          'Content-Type': mime || 'image/jpeg',
+          'Content-Length': String(buf.length),
+          'Cache-Control': 'public, max-age=3600',
+        })
+        res.end(buf)
         return
       }
 

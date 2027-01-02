@@ -117,8 +117,19 @@ export type CreatorWorkerScriptsHost = {
   runScriptDebug(input: {
     scripts: OrbitScript[]
     character: { name: string; personality: string; scenario: string; example_dialogs: string }
-    messages: { role: 'user' | 'assistant'; content: string }[]
+    messages: { role: 'user' | 'assistant'; content: string; date?: string }[]
     personaName: string
+    mode?: 'new' | 'regenerate' | 'continue' | 'summary' | 'suggestion' | 'opening' | 'arrive'
+    pickedChoice?: string | null
+    heardCue?: string | null
+    contextLength?: number
+    states?: Record<string, Record<string, unknown>>
+    saves?: Record<string, Record<string, unknown>>
+    boards?: Record<string, { top: number[]; players: number; best: number | null; rank: number | null }>
+    sceneRecord?: Record<string, boolean | number | string>
+    enableState?: boolean
+    enableSave?: boolean
+    enableBoard?: boolean
   }): OrbitScriptDebugResult[]
   runLiveTestChatTurn?(input: {
     botId: string
@@ -1744,6 +1755,16 @@ function buildScriptWorkerTools(h: CreatorWorkerHost, sh: CreatorWorkerScriptsHo
           description: 'Array of test messages (strings treated as user turns, or { role: "user"|"assistant", content: string } objects).',
         },
         include_bot_stack: { type: 'boolean', description: 'If true and bot is assigned multiple scripts, run the full stack in order (default false: runs target script)' },
+        mode: { type: 'string', enum: ['new', 'regenerate', 'continue', 'summary', 'suggestion', 'opening', 'arrive'], description: 'Scripts v2 context.chat.mode (default: new).' },
+        picked_choice: { type: 'string', description: 'Optional Scripts v2 context.chat.picked_choice name.' },
+        heard_cue: { type: 'string', description: 'Optional Scripts v2 context.chat.heard_cue name.' },
+        context_length: { type: 'number', description: 'Optional context window size in tokens (default: 128000).' },
+        state: { type: 'object', description: 'Optional initial context.state object for testing stateful scripts.' },
+        save: { type: 'object', description: 'Optional initial context.save object for testing cross-chat player saves.' },
+        scene_record: { type: 'object', description: 'Optional initial context.scene.record object.' },
+        enable_state: { type: 'boolean', description: 'Enable context.state during simulation even if not saved on script config.' },
+        enable_save: { type: 'boolean', description: 'Enable context.save during simulation even if not saved on script config.' },
+        enable_board: { type: 'boolean', description: 'Enable context.board during simulation even if not saved on script config.' },
       },
       run: async (args) => {
         const resolved = await resolveScriptRef(sh, args.script_id)
@@ -1813,6 +1834,16 @@ function buildScriptWorkerTools(h: CreatorWorkerHost, sh: CreatorWorkerScriptsHo
           },
           messages,
           personaName,
+          ...(typeof args.mode === 'string' ? { mode: args.mode as any } : {}),
+          ...(typeof args.picked_choice === 'string' ? { pickedChoice: args.picked_choice } : {}),
+          ...(typeof args.heard_cue === 'string' ? { heardCue: args.heard_cue } : {}),
+          ...(typeof args.context_length === 'number' ? { contextLength: args.context_length } : {}),
+          ...(args.state && typeof args.state === 'object' ? { states: { [sc.id]: args.state as Record<string, unknown> } } : {}),
+          ...(args.save && typeof args.save === 'object' ? { saves: { [sc.id]: args.save as Record<string, unknown> } } : {}),
+          ...(args.scene_record && typeof args.scene_record === 'object' ? { sceneRecord: args.scene_record as Record<string, boolean | number | string> } : {}),
+          ...(args.enable_state === true ? { enableState: true } : {}),
+          ...(args.enable_save === true ? { enableSave: true } : {}),
+          ...(args.enable_board === true ? { enableBoard: true } : {}),
         })
 
         sh.emitScriptDebugResults(results)

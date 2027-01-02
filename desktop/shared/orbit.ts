@@ -1086,6 +1086,57 @@ export interface OrbitRpgConfig {
   syncWeatherToPond: boolean
 }
 
+export interface OrbitScriptV2Title {
+  name: string
+  title: string
+  subtitle?: string
+  ending?: boolean
+}
+
+export interface OrbitScriptV2Tracker {
+  name: string
+  label: string
+  value: boolean | number | string
+  max?: number
+  prev?: boolean | number | string
+}
+
+export interface OrbitScriptV2Roll {
+  name: string
+  label: string
+  sides: number
+  rolls: number[]
+  bonus?: number
+  target?: number
+}
+
+export interface OrbitScriptV2Choice {
+  name: string
+  text: string
+  hint?: string
+  locked?: string | null
+}
+
+export interface OrbitScriptV2Game {
+  name: string
+  title?: string
+  engine?: string
+  html?: string
+  css?: string
+  js?: string
+  data?: Record<string, unknown>
+}
+
+export interface OrbitScriptV2Snapshot {
+  mood?: string
+  waiting?: string
+  title?: OrbitScriptV2Title
+  trackers?: OrbitScriptV2Tracker[]
+  rolls?: OrbitScriptV2Roll[]
+  choices?: OrbitScriptV2Choice[]
+  games?: OrbitScriptV2Game[]
+}
+
 export interface OrbitChatSwipe {
   id: string
   upstreamMessageId?: number
@@ -1098,6 +1149,7 @@ export interface OrbitChatSwipe {
   rpgCheck?: OrbitRpgPendingCheck | null
   rpgEpisodeStart?: number
   vnTag?: OrbitVnSceneTag | null
+  scriptV2?: OrbitScriptV2Snapshot | null
 }
 
 export interface OrbitChatMessage {
@@ -1119,6 +1171,8 @@ export interface OrbitChatMessage {
   rpgEpisodeStart?: number
   vnTag?: OrbitVnSceneTag | null
   intent?: OrbitRpgIntentId | null
+  pickedChoice?: string | null
+  scriptV2?: OrbitScriptV2Snapshot | null
 }
 
 export interface OrbitChatBookmark {
@@ -1138,6 +1192,12 @@ export interface OrbitChatSession {
   bookmarks?: OrbitChatBookmark[]
   rpg?: OrbitRpgConfig
   rpgState?: OrbitRpgState
+  /** Persisted JanitorAI Scripts v2 per-chat state (`context.state`, keyed by script ID). */
+  scriptStates?: Record<string, Record<string, unknown>>
+  /** Persisted JanitorAI Scripts v2 shared scene record (`context.scene.record`). */
+  scriptSceneRecord?: Record<string, boolean | number | string>
+  /** Tombstones for upstream message IDs deleted locally (prevents resurrection on hydrate & retries DELETE). */
+  deletedUpstreamIds?: number[]
   botId: string
   botName: string
   botAvatar: string
@@ -1402,7 +1462,7 @@ export function sanitizeOrbitGenerationPatch(raw: unknown): Partial<Pick<OrbitCh
     if (!Number.isFinite(n)) return undefined
     return Math.min(max, Math.max(min, n))
   }
-  const c = clamp(src.contextSize, 4096, 128000)
+  const c = clamp(src.contextSize, 4096, 2_000_000)
   if (c !== undefined) out.contextSize = Math.round(c)
   const mt = clamp(src.maxTokens, 0, 8192)
   if (mt !== undefined) out.maxTokens = Math.round(mt)
@@ -1992,17 +2052,24 @@ function stripHtmlForPrompt(raw?: string | null): string {
     .trim()
 }
 
+export function getOrbitPresetPrompt(preset: OrbitGlobalPromptPreset, charName = '{{char}}'): string {
+  const target = charName.trim() || '{{char}}'
+  const standard = `[Roleplay Instruction: You are roleplaying as ${target}. Stay strictly in-character. Depict ${target}'s actions, thoughts, and spoken dialogue using rich, vivid 3rd-person descriptive prose. Put spoken dialogue inside quotation marks ("..."). Put actions, thoughts, and narration inside asterisks (*...*). Never speak, decide, or act on behalf of {{user}}. Maintain scene continuity.]`
+  if (preset === 'Ultimate') {
+    return (
+      `[System Directive - Ultimate RP Protocol: Write in a rich, literary multi-paragraph prose style for an immersive roleplay experience. Describe sensory details, ambient environment, emotional subtleties, body language, facial micro-expressions, pacing, and authentic spoken dialogue. Stay strictly in character as {{char}}. Use quotes ("...") for speech, italics (*...*) for narration and actions. Avoid repetitive phrases, maintain high narrative momentum, and never impersonate, decide for, or speak as {{user}}.]\n\n` +
+      standard
+    )
+  }
+  return standard
+}
+
 export function buildOrbitSystemPrompt(card: OrbitCard, persona: OrbitPersona, settings: OrbitChatSettings): string {
   const charName = card.chatName || card.name || 'Character'
-  let sys = `[Roleplay Instruction: You are roleplaying as ${charName}. Stay strictly in-character. Depict ${charName}'s actions, thoughts, and spoken dialogue using rich, vivid 3rd-person descriptive prose. Put spoken dialogue inside quotation marks ("..."). Put actions, thoughts, and narration inside asterisks (*...*). Never speak, decide, or act on behalf of {{user}}. Maintain scene continuity.]`
-
-  if (settings.globalPromptPreset === 'Ultimate') {
-    sys =
-      `[System Directive - Ultimate RP Protocol: Write in a rich, literary multi-paragraph prose style for an immersive roleplay experience. Describe sensory details, ambient environment, emotional subtleties, body language, facial micro-expressions, pacing, and authentic spoken dialogue. Stay strictly in character as {{char}}. Use quotes ("...") for speech, italics (*...*) for narration and actions. Avoid repetitive phrases, maintain high narrative momentum, and never impersonate, decide for, or speak as {{user}}.]\n\n` +
-      sys
-  } else if (settings.globalPromptPreset === 'Custom' && settings.customSystemPrompt?.trim()) {
-    sys = settings.customSystemPrompt.trim()
-  }
+  let sys =
+    settings.globalPromptPreset === 'Custom' && settings.customSystemPrompt?.trim()
+      ? settings.customSystemPrompt.trim()
+      : getOrbitPresetPrompt(settings.globalPromptPreset === 'Ultimate' ? 'Ultimate' : 'Standard', charName)
 
   if (settings.memorySummary?.trim()) {
     sys += `\n\n<chat_summary>\n${settings.memorySummary.trim()}\n</chat_summary>`
@@ -2861,6 +2928,36 @@ export type OrbitScriptAttachedBot = {
   avatar?: string
 }
 
+export type OrbitScriptRunMode = 'new' | 'regenerate' | 'continue' | 'summary' | 'suggestion' | 'opening' | 'arrive'
+
+export type OrbitScriptDirectorConfig = {
+  tools: ('dice' | 'choices')[]
+  guide?: string
+}
+
+export type OrbitScriptMoment = {
+  id?: string
+  when: { away_hours: number }
+  do: string
+}
+
+export type OrbitScriptV2Telemetry = {
+  mode?: OrbitScriptRunMode
+  luck?: number[]
+  state?: Record<string, unknown>
+  save?: Record<string, unknown>
+  board?: { top: number[]; players: number; best: number | null; rank: number | null; score?: number }
+  scene?: {
+    record: Record<string, boolean | number | string>
+    set?: Record<string, boolean | number | string | null>
+    on?: unknown[]
+  }
+  games?: unknown[]
+  media?: unknown[]
+  pushedEntries?: (string | { name: string; on?: boolean })[]
+  warnings?: string[]
+}
+
 export type OrbitScript = {
   id: string
   name: string
@@ -2868,6 +2965,13 @@ export type OrbitScript = {
   description: string
   color?: string
   depth?: number
+  /** Scripts v2 behavior settings (persisted in `settings` JSON on JanitorAI). */
+  stateEnabled?: boolean
+  saveEnabled?: boolean
+  boardEnabled?: boolean
+  arriveEnabled?: boolean
+  director?: OrbitScriptDirectorConfig
+  moments?: OrbitScriptMoment[]
   image?: string
   isPublic: boolean
   isCodePublic?: boolean
@@ -2875,7 +2979,7 @@ export type OrbitScript = {
   messageCount: number
   characterCount: number
   attachedCharacters: OrbitScriptAttachedBot[]
-  /** Populated when detailed payload is fetched for a Lorebook */
+  /** Populated for Lorebooks and unified Scripts v2 scripts that carry entries beside code. */
   entries?: OrbitLorebookEntry[]
   /** Populated when detailed payload is fetched for an Advanced JS Script */
   code?: string
@@ -2907,6 +3011,12 @@ export type OrbitUpdateScriptInput = {
   theme?: string
   description?: string
   depth?: number
+  stateEnabled?: boolean
+  saveEnabled?: boolean
+  boardEnabled?: boolean
+  arriveEnabled?: boolean
+  director?: OrbitScriptDirectorConfig
+  moments?: OrbitScriptMoment[]
   image?: string
   isPublic?: boolean
   isCodePublic?: boolean
@@ -2953,6 +3063,8 @@ export type OrbitScriptDebugResult = {
   consoleLogs: OrbitScriptConsoleEntry[]
   errors: string[]
   totalTokens: number
+  /** Scripts v2 runtime output & lint warnings when executed with v2 context. */
+  v2?: OrbitScriptV2Telemetry
 }
 
 function normalizeStringList(raw: unknown): string[] {
@@ -3305,7 +3417,7 @@ export function normalizeScriptPayload(raw: Record<string, any>): OrbitScript {
   const messageCount =
     Number(raw.message_count ?? raw.messages_count ?? raw.total_messages ?? raw.usage_count ?? raw.messages ?? 0) || 0
 
-  const entries = isLorebook ? extractLorebookEntries(raw) : undefined
+  const entries = isLorebook || Array.isArray(raw.entries) ? extractLorebookEntries(raw) : undefined
 
   const rawCode =
     !isLorebook && typeof raw.script === 'string'
@@ -3319,15 +3431,55 @@ export function normalizeScriptPayload(raw: Record<string, any>): OrbitScript {
             : undefined
 
   let depth: number | undefined
+  let stateEnabled: boolean | undefined
+  let saveEnabled: boolean | undefined
+  let boardEnabled: boolean | undefined
+  let arriveEnabled: boolean | undefined
+  let director: OrbitScriptDirectorConfig | undefined
+  let moments: OrbitScriptMoment[] | undefined
   if (typeof raw.depth === 'number' && Number.isFinite(raw.depth)) {
     depth = raw.depth
-  } else if (typeof raw.settings === 'string' && raw.settings.trim().startsWith('{')) {
-    try {
-      const parsedSettings = JSON.parse(raw.settings) as { depth?: unknown }
-      if (typeof parsedSettings?.depth === 'number' && Number.isFinite(parsedSettings.depth)) {
-        depth = parsedSettings.depth
-      }
-    } catch {}
+  }
+  const settingsObj: Record<string, unknown> | null =
+    raw.settings && typeof raw.settings === 'object'
+      ? (raw.settings as Record<string, unknown>)
+      : typeof raw.settings === 'string' && raw.settings.trim().startsWith('{')
+        ? (() => {
+            try {
+              return JSON.parse(raw.settings) as Record<string, unknown>
+            } catch {
+              return null
+            }
+          })()
+        : null
+  if (settingsObj) {
+    if (depth === undefined && typeof settingsObj.depth === 'number' && Number.isFinite(settingsObj.depth)) {
+      depth = settingsObj.depth
+    }
+    if (settingsObj.state === true) stateEnabled = true
+    if (settingsObj.save === true) saveEnabled = true
+    if (settingsObj.board === true) boardEnabled = true
+    if (settingsObj.arrive === true) arriveEnabled = true
+    if (settingsObj.director && typeof settingsObj.director === 'object') {
+      const d = settingsObj.director as Record<string, unknown>
+      const tools = Array.isArray(d.tools)
+        ? d.tools.filter((t): t is 'dice' | 'choices' => t === 'dice' || t === 'choices')
+        : []
+      const guide = typeof d.guide === 'string' ? d.guide.slice(0, 600) : undefined
+      director = { tools, ...(guide !== undefined ? { guide } : {}) }
+    }
+    if (Array.isArray(settingsObj.moments)) {
+      moments = settingsObj.moments
+        .filter((m): m is OrbitScriptMoment =>
+          Boolean(m && typeof m === 'object' && typeof (m as any).when?.away_hours === 'number' && typeof (m as any).do === 'string'),
+        )
+        .slice(0, 8)
+        .map((m) => ({
+          ...(typeof m.id === 'string' && m.id.trim() ? { id: m.id.trim().slice(0, 64) } : {}),
+          when: { away_hours: Math.max(1, Math.min(720, Math.round(m.when.away_hours))) },
+          do: m.do.slice(0, 600),
+        }))
+    }
   }
 
   const createdAt = String(raw.created_at ?? raw.createdAt ?? '').trim() || new Date().toISOString()
@@ -3345,6 +3497,12 @@ export function normalizeScriptPayload(raw: Record<string, any>): OrbitScript {
           ? raw.theme.trim()
           : undefined,
     ...(depth !== undefined ? { depth } : {}),
+    ...(stateEnabled !== undefined ? { stateEnabled } : {}),
+    ...(saveEnabled !== undefined ? { saveEnabled } : {}),
+    ...(boardEnabled !== undefined ? { boardEnabled } : {}),
+    ...(arriveEnabled !== undefined ? { arriveEnabled } : {}),
+    ...(director !== undefined ? { director } : {}),
+    ...(moments !== undefined ? { moments } : {}),
     isPublic: Boolean(raw.is_public ?? raw.isPublic ?? raw.public),
     isCodePublic: Boolean(raw.is_code_public ?? raw.isCodePublic),
     isCommentAllowed: Boolean(raw.is_comment_allowed ?? raw.isCommentAllowed),

@@ -6,7 +6,7 @@ export type CollabRole = 'owner' | 'guest'
 export type CollabConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'error' | 'closed'
 
 export type CollabLocation = {
-  space: 'sunless' | 'orbit' | 'creator'
+  space: 'sunless' | 'orbit' | 'creator' | 'lounge'
   tab: string
   sub?: string
   label: string

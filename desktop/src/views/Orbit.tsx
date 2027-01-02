@@ -86,6 +86,7 @@ interface OrbitViewProps {
   scriptSection?: OrbitScriptEditorSection
   onScriptSectionChange?: (s: OrbitScriptEditorSection) => void
   onScriptEditorOpenChange?: (open: boolean) => void
+  forcedLoregateSection?: 'workspace' | 'exports'
   resetSeq: number
   onCountsChange?: (counts: OrbitSidebarCounts) => void
   say: (t: string) => void
@@ -180,6 +181,7 @@ export function OrbitView({
   scriptSection,
   onScriptSectionChange,
   onScriptEditorOpenChange,
+  forcedLoregateSection,
   resetSeq,
   onCountsChange,
   say,
@@ -1029,6 +1031,34 @@ export function OrbitView({
   const openBot = (card: OrbitCard) => pushRoute({ kind: 'bot', botId: card.id, card })
   const openBotId = (botId: string) => pushRoute({ kind: 'bot', botId })
   const openCreator = (creatorId: string) => pushRoute({ kind: 'creator', creatorId })
+
+  useEffect(() => {
+    const consumePending = () => {
+      try {
+        const pending = sessionStorage.getItem('hs.orbit.pendingBot')?.trim()
+        if (!pending) return
+        sessionStorage.removeItem('hs.orbit.pendingBot')
+        setRouteStack((s) => {
+          const top = s[s.length - 1]
+          if (top?.kind === 'bot' && top.botId === pending) return s
+          return [...s, { kind: 'bot', botId: pending }]
+        })
+      } catch {}
+    }
+    consumePending()
+    const onOpenBot = (ev: Event) => {
+      const botId = (ev as CustomEvent<{ botId?: string }>).detail?.botId?.trim()
+      if (!botId) { consumePending(); return }
+      try { sessionStorage.removeItem('hs.orbit.pendingBot') } catch {}
+      setRouteStack((s) => {
+        const top = s[s.length - 1]
+        if (top?.kind === 'bot' && top.botId === botId) return s
+        return [...s, { kind: 'bot', botId }]
+      })
+    }
+    window.addEventListener('orbit:open-bot', onOpenBot)
+    return () => window.removeEventListener('orbit:open-bot', onOpenBot)
+  }, [])
 
   useEffect(() => {
     const w = window as unknown as { __hsBack?: () => boolean }
@@ -3823,7 +3853,10 @@ export function OrbitView({
           </>
         )}
         {showLoregate && (
-          <OrbitLoregateView active={currentRoute.kind === 'tab' && tab === 'loregate'} />
+          <OrbitLoregateView
+            active={currentRoute.kind === 'tab' && tab === 'loregate'}
+            forcedSection={forcedLoregateSection}
+          />
         )}
       </div>
 

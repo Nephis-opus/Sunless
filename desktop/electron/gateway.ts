@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Connector, CookieProvider, StackedAccount, Usage } from '../shared/types'
 import { applyKimiWebSearchModelId, ORBIT_PROXY_MODELS, sanitizeOrbitGenerationPatch, type OrbitSamplingParams } from '../shared/orbit'
@@ -28,6 +28,7 @@ export type GatewayDeps = {
   markCookieStatus?: (id: string, status: StackedAccount['status'], warning?: string) => void
   updateCookieToken?: (id: string, nextToken: string) => void
   getKimiWebSearch?: () => boolean
+  getApiKey?: () => string
   onProxyIntercept?: (input: { model: string; messages: { role: string; content: string }[] }) => { botName: string; systemLength: number } | void
 }
 
@@ -235,7 +236,13 @@ export class OpenAIGateway {
     this.server = null
     this.boundPort = 0
     if (!srv) return
-    await new Promise<void>((resolve) => srv.close(() => resolve()))
+    try { srv.closeAllConnections?.() } catch {}
+    await new Promise<void>((resolve) => {
+      const done = () => resolve()
+      const timer = setTimeout(done, 800)
+      timer.unref?.()
+      srv.close(() => { clearTimeout(timer); done() })
+    })
   }
 
   private persistCodexKey(encoded: string) {
@@ -299,6 +306,20 @@ export class OpenAIGateway {
     return list
   }
 
+  private isAuthorized(req: IncomingMessage): boolean {
+    const expected = (this.deps.getApiKey?.() ?? '').trim()
+    if (!expected) return true
+    const authHeader = String(req.headers.authorization ?? '').trim()
+    const xApiKey = String(req.headers['x-api-key'] ?? '').trim()
+    const provided = /^bearer\s+/i.test(authHeader)
+      ? authHeader.replace(/^bearer\s+/i, '').trim()
+      : xApiKey
+    if (!provided) return false
+    const a = Buffer.from(provided, 'utf8')
+    const b = Buffer.from(expected, 'utf8')
+    return a.length === b.length && timingSafeEqual(a, b)
+  }
+
   private async handleRequest(req: IncomingMessage, res: ServerResponse) {
     const method = (req.method ?? 'GET').toUpperCase()
     const path = new URL(req.url ?? '/', 'http://127.0.0.1').pathname.replace(/\/+$/, '') || '/'
@@ -311,6 +332,11 @@ export class OpenAIGateway {
 
     if (method === 'GET' && (path === '/' || path === '/health' || path === '/v1')) {
       sendJson(res, 200, { status: 'ok', service: 'sunless-gateway', port: this.boundPort })
+      return
+    }
+
+    if (!this.isAuthorized(req)) {
+      sendErrorJson(res, 401, 'Invalid or missing API key.', 'invalid_api_key')
       return
     }
 

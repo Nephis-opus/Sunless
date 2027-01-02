@@ -22,6 +22,9 @@ import { rove } from './ui/Access'
 import { Guard } from './ui/Guard'
 import { openReport, type ReportOpen } from './lib/report'
 import { OrbitView } from './views/Orbit'
+import { OrbitMangaView } from './views/orbit/OrbitMangaView'
+import { OrbitNovelView } from './views/orbit/OrbitNovelView'
+import { OrbitComicView } from './views/orbit/OrbitComicView'
 import { CreatorWorkersSidebar } from './views/CreatorWorkersSidebar'
 import { CollabChatPanel } from './views/CollabChatPanel'
 import { setCollabChatUnread, useCollabChatUnread, useCollabState } from './views/orbit/OrbitCollabButton'
@@ -41,6 +44,7 @@ export type View =
   | { name: 'support' }
   | { name: 'orbit' }
   | { name: 'creator' }
+  | { name: 'lounge' }
   | { name: 'browser' }
   | { name: 'models' }
   | { name: 'cookies' }
@@ -100,7 +104,8 @@ export function App() {
   const [view, setView] = useState<View>(() => {
     const initTab = (window as unknown as { __hsInitialTab?: string }).__hsInitialTab
     if (initTab?.startsWith('orbit:')) return { name: 'orbit' }
-    if (initTab?.startsWith('creator:') || initTab === 'loregate') return { name: 'creator' }
+    if (initTab === 'loregate' || initTab?.startsWith('lounge:')) return { name: 'lounge' }
+    if (initTab?.startsWith('creator:')) return { name: 'creator' }
     return { name: 'new' }
   })
   const [orbitTab, setOrbitTabState] = useState<OrbitTab>(() => {
@@ -129,6 +134,15 @@ export function App() {
   const [createSection, setCreateSection] = useState<'overview' | 'bio' | 'definition'>('overview')
   const [editSection, setEditSection] = useState<'overview' | 'bio' | 'definition'>('overview')
   const [loregateSection, setLoregateSection] = useState<'home' | 'wiki'>('home')
+  const [loungeSection, setLoungeSection] = useState<'anime' | 'manga' | 'novels' | 'comics'>(() => {
+    try {
+      const raw = sessionStorage.getItem('hs.lounge.tab')
+      return raw === 'manga' || raw === 'novels' || raw === 'comics' ? raw : 'anime'
+    } catch { return 'anime' }
+  })
+  const [mangaResetSeq, setMangaResetSeq] = useState(0)
+  const [novelResetSeq, setNovelResetSeq] = useState(0)
+  const [comicResetSeq, setComicResetSeq] = useState(0)
   useEffect(() => {
     const onSec = (e: Event) => {
       const detail = (e as CustomEvent<string>).detail
@@ -190,6 +204,7 @@ export function App() {
   }
   const needs = all.filter((r) => r.waiting).length
   const skills = useApp((s) => s.skills)
+  const altTabShortcuts = useApp((s) => s.settings.altTabShortcuts !== false)
   const hasBrowserDriver = useBrowserDriver()
   const [accessOnline, setAccessOnline] = useState(false)
   const env = useApp((s) => s.env)
@@ -359,12 +374,43 @@ export function App() {
         clearCollabUnread()
         return
       }
-      if (t === 'loregate') {
+      if (t === 'loregate' || t === 'lounge' || t === 'lounge:anime') {
+        setLoungeSection('anime')
+        try { sessionStorage.setItem('hs.lounge.tab', 'anime') } catch {}
+        setLoregateSection('home')
+        setOrbitResetSeq((n) => n + 1)
+        setView({ name: 'lounge' })
+        window.dispatchEvent(new CustomEvent('loregate:home'))
+        return
+      }
+      if (t === 'lounge:manga') {
+        setLoungeSection('manga')
+        try { sessionStorage.setItem('hs.lounge.tab', 'manga') } catch {}
+        setMangaResetSeq((n) => n + 1)
+        setView({ name: 'lounge' })
+        return
+      }
+      if (t === 'lounge:novels') {
+        setLoungeSection('novels')
+        try { sessionStorage.setItem('hs.lounge.tab', 'novels') } catch {}
+        setNovelResetSeq((n) => n + 1)
+        setView({ name: 'lounge' })
+        return
+      }
+      if (t === 'lounge:comics') {
+        setLoungeSection('comics')
+        try { sessionStorage.setItem('hs.lounge.tab', 'comics') } catch {}
+        setComicResetSeq((n) => n + 1)
+        setView({ name: 'lounge' })
+        return
+      }
+      if (t === 'creator:wiki') {
+        setLoregateSection('wiki')
         setCreatorTabState('loregate')
         try { sessionStorage.setItem('hs.creator.tab', 'loregate') } catch {}
         setOrbitResetSeq((n) => n + 1)
         setView({ name: 'creator' })
-        window.dispatchEvent(new CustomEvent('loregate:home'))
+        window.dispatchEvent(new CustomEvent('loregate:section', { detail: 'exports' }))
         return
       }
       if (t.startsWith('orbit:')) {
@@ -463,9 +509,31 @@ export function App() {
           try { sessionStorage.setItem('hs.creator.tab', t) } catch {}
         }
       }),
+      desk.on('orbit:open-bot', (botId: unknown) => {
+        const clean = typeof botId === 'string' ? botId.trim() : ''
+        if (!clean) return
+        try { sessionStorage.setItem('hs.orbit.pendingBot', clean) } catch {}
+        setOrbitTabState('discover')
+        try { sessionStorage.setItem('hs.orbit.tab', 'discover') } catch {}
+        setView({ name: 'orbit' })
+        window.dispatchEvent(new CustomEvent('orbit:open-bot', { detail: { botId: clean } }))
+      }),
     ]
     return () => offs.forEach((f) => f?.())
   }, [])
+
+  useEffect(() => {
+    if (!loaded || !ready) return
+    void (desk.call('orbit:pending-bot') as Promise<string | null>).then((botId) => {
+      const clean = typeof botId === 'string' ? botId.trim() : ''
+      if (!clean) return
+      try { sessionStorage.setItem('hs.orbit.pendingBot', clean) } catch {}
+      setOrbitTabState('discover')
+      try { sessionStorage.setItem('hs.orbit.tab', 'discover') } catch {}
+      setView({ name: 'orbit' })
+      window.dispatchEvent(new CustomEvent('orbit:open-bot', { detail: { botId: clean } }))
+    }).catch(() => {})
+  }, [loaded, ready])
 
   // Collaborator chat dock open/unread + live page presence broadcast & Jump-to-Owner navigation.
   useEffect(() => {
@@ -564,7 +632,7 @@ export function App() {
       } else if (creatorTab === 'scripts') {
         loc = { space: 'creator', tab: 'scripts', sub: scriptEditorOpen ? scriptSection : undefined, label: scriptEditorOpen ? `Scripts · ${cap(scriptSection)}` : 'Scripts & Lorebooks', at: Date.now() }
       } else if (creatorTab === 'loregate') {
-        loc = { space: 'creator', tab: 'loregate', sub: loregateSection, label: loregateSection === 'wiki' ? 'Loregate · Wiki' : 'Loregate', at: Date.now() }
+        loc = { space: 'creator', tab: 'loregate', sub: 'wiki', label: 'Wiki', at: Date.now() }
       } else if (creatorTab === 'bio-editor') {
         loc = { space: 'creator', tab: 'bio-editor', label: 'Bio Studio', at: Date.now() }
       } else if (creatorTab === 'leaderboard') {
@@ -574,6 +642,8 @@ export function App() {
       } else {
         loc = { space: 'creator', tab: 'characters', label: 'My Characters', at: Date.now() }
       }
+    } else if (view.name === 'lounge') {
+      loc = { space: 'lounge', tab: 'anime', label: 'Lounge · Anime', at: Date.now() }
     } else {
       const names: Record<string, string> = {
         new: 'New room',
@@ -594,14 +664,15 @@ export function App() {
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (!ready) return
-      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      // Ignore numpad digits so Windows Alt-codes (e.g. Alt+0151 for em dash) work even when enabled.
+      const isNumpad = e.location === 3 || e.code.startsWith('Numpad')
+      if (altTabShortcuts && !isNumpad && !e.repeat && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         if (e.key === '1') { e.preventDefault(); go({ name: 'new' }); return }
         if (e.key === '2') { e.preventDefault(); goOrbitTab('discover'); return }
         if (e.key === '3') { e.preventDefault(); goCreatorTab('characters'); return }
         if (e.key === '4') {
           e.preventDefault()
-          goCreatorTab('loregate')
-          window.dispatchEvent(new CustomEvent('loregate:home'))
+          goLounge()
           return
         }
       }
@@ -652,7 +723,27 @@ export function App() {
     else if (target === 'models') setView({ name: 'models' })
     else if (target === 'access') setView({ name: 'access' })
   }, [])
-  const lastSpaceRef = useRef<'sunless' | 'orbit' | 'creator'>('sunless')
+  const goLounge = (sub?: 'anime' | 'manga' | 'novels' | 'comics') => {
+    const target = sub ?? loungeSection
+    setLoungeSection(target)
+    try { sessionStorage.setItem('hs.lounge.tab', target) } catch {}
+    if (target === 'anime') {
+      setLoregateSection('home')
+      if (view.name === 'lounge' && loungeSection === 'anime') {
+        setOrbitResetSeq((n) => n + 1)
+        window.dispatchEvent(new CustomEvent('loregate:home'))
+      }
+    } else if (target === 'manga' && view.name === 'lounge' && loungeSection === 'manga') {
+      setMangaResetSeq((n) => n + 1)
+    } else if (target === 'novels' && view.name === 'lounge' && loungeSection === 'novels') {
+      setNovelResetSeq((n) => n + 1)
+    } else if (target === 'comics' && view.name === 'lounge' && loungeSection === 'comics') {
+      setComicResetSeq((n) => n + 1)
+    }
+    go({ name: 'lounge' })
+  }
+
+  const lastSpaceRef = useRef<'sunless' | 'orbit' | 'creator' | 'lounge'>('sunless')
 
   if (!loaded) return <div className="booting"><Loader size={14} /></div>
   if (!ready) return <Onboarding onDone={finish} workspace={workspace} setTheme={(t, e) => setTheme(t, e)} theme={theme} />
@@ -662,19 +753,24 @@ export function App() {
     { group: 'Actions', label: 'Interactive app tour', hint: 'Walkthrough', run: () => { setPalette(false); setTourOpen(true) } },
     ...rooms.map((r) => ({ group: 'Rooms' as const, label: r.name, hint: r.waiting ? 'needs you' : r.busy ? 'working' : ago(r.updated), run: () => go({ name: 'room', id: r.id }) })),
     ...skills.map((s) => ({ group: 'Skills' as const, label: s.name, hint: `${s.steps.length} steps`, run: () => go({ name: 'new', skill: s }) })),
-    { group: 'Go to', label: 'Orbit', hint: `${alt}2 · Discover characters`, run: () => goOrbitTab('discover') },
+    { group: 'Go to', label: 'Orbit', hint: altTabShortcuts ? `${alt}2 · Discover characters` : 'Discover characters', run: () => goOrbitTab('discover') },
     { group: 'Go to', label: 'Orbit: Chats', hint: 'Active & recent RP chats', run: () => goOrbitTab('chats') },
     { group: 'Go to', label: 'Orbit: Following', hint: 'Followed creators feed', run: () => goOrbitTab('following') },
     { group: 'Go to', label: 'Orbit: Library', hint: 'Saved character vault', run: () => goOrbitTab('library') },
     { group: 'Go to', label: 'Orbit: Personas', hint: 'Roleplay personas', run: () => goOrbitTab('personas') },
     { group: 'Go to', label: 'Orbit: Settings', hint: 'Orbit account & preferences', run: () => goOrbitTab('options') },
-    { group: 'Go to', label: 'Creator Hub', hint: `${alt}3 · My Characters`, run: () => goCreatorTab('characters') },
+    { group: 'Go to', label: 'Creator Hub', hint: altTabShortcuts ? `${alt}3 · My Characters` : 'My Characters', run: () => goCreatorTab('characters') },
     { group: 'Go to', label: 'Create Character', hint: 'Creator Hub', run: () => goCreatorTab('create') },
     { group: 'Go to', label: 'Scripts & Lorebooks', hint: 'Creator Hub scripts synced with JanitorAI', run: () => goCreatorTab('scripts') },
     { group: 'Go to', label: 'Bio Studio', hint: 'Creator Hub visual bio editor', run: () => goCreatorTab('bio-editor') },
     { group: 'Go to', label: 'Media Library', hint: 'JanitorAI folders & uploads', run: () => goCreatorTab('media') },
     { group: 'Go to', label: 'Leaderboard', hint: 'Creator Hub rankings', run: () => goCreatorTab('leaderboard') },
-    { group: 'Go to', label: 'Loregate', hint: `${alt}4 · Canon, anime & wiki vault`, run: () => goCreatorTab('loregate') },
+    { group: 'Go to', label: 'Wiki', hint: 'Creator Hub · Canon wiki vaults', run: () => goCreatorTab('loregate') },
+    { group: 'Go to', label: 'Lounge', hint: altTabShortcuts ? `${alt}4 · Entertainment` : 'Entertainment', run: () => goLounge() },
+    { group: 'Go to', label: 'Lounge: Anime', hint: 'Stream airing & trending anime', run: () => goLounge('anime') },
+    { group: 'Go to', label: 'Lounge: Manga', hint: 'Read manga, manhwa & manhua', run: () => goLounge('manga') },
+    { group: 'Go to', label: 'Lounge: Light Novels', hint: 'Read light novels & web novels', run: () => goLounge('novels') },
+    { group: 'Go to', label: 'Lounge: Comics', hint: 'Read comics & local .cbz archives', run: () => goLounge('comics') },
     { group: 'Go to', label: 'Models', hint: 'Live Kimi & Codex models & effort', run: () => go({ name: 'models' }) },
     { group: 'Go to', label: 'Cookies', hint: 'Manage Kimi & Codex logins', run: () => go({ name: 'cookies' }) },
     { group: 'Go to', label: 'Access', hint: 'Tailscale & Cloudflare remote tunnel', run: () => go({ name: 'access' }) },
@@ -696,16 +792,19 @@ export function App() {
   const on = (name: View['name'], id?: string) => view.name === name && (!id || (view.name === 'room' && view.id === id))
   const inOrbit = view.name === 'orbit'
   const inCreatorHub = view.name === 'creator'
-  const inSpace = inOrbit || inCreatorHub
+  const inLounge = view.name === 'lounge'
+  const inSpace = inOrbit || inCreatorHub || inLounge
   if (inOrbit) lastSpaceRef.current = 'orbit'
   else if (inCreatorHub) lastSpaceRef.current = 'creator'
+  else if (inLounge) lastSpaceRef.current = 'lounge'
   else if (view.name !== 'settings' && view.name !== 'support') lastSpaceRef.current = 'sunless'
   const sidebarSpace = (view.name === 'settings' || view.name === 'support')
     ? lastSpaceRef.current
-    : (inOrbit ? 'orbit' : inCreatorHub ? 'creator' : 'sunless')
+    : (inOrbit ? 'orbit' : inCreatorHub ? 'creator' : inLounge ? 'lounge' : 'sunless')
   const showOrbitSidebar = sidebarSpace === 'orbit'
   const showCreatorSidebar = sidebarSpace === 'creator'
-  const showSpaceSidebar = showOrbitSidebar || showCreatorSidebar
+  const showLoungeSidebar = sidebarSpace === 'lounge'
+  const showSpaceSidebar = showOrbitSidebar || showCreatorSidebar || showLoungeSidebar
   const inWorkers = showCreatorSidebar && creatorSidebarMode === 'workers'
   const sel = <i className="sbsel" />
 
@@ -751,7 +850,7 @@ export function App() {
                   data-tour="nav-orbit"
                   className={sidebarSpace === 'orbit' ? 'on' : ''}
                   onClick={() => goOrbitTab(inOrbit ? 'discover' : orbitTab)}
-                  title={`Orbit (${alt}2)`}
+                  title={altTabShortcuts ? `Orbit (${alt}2)` : 'Orbit'}
                 >
                   <IconOrbit size={20} />
                   <span>Orbit</span>
@@ -763,10 +862,26 @@ export function App() {
                   data-tour="nav-creator"
                   className={sidebarSpace === 'creator' ? 'on' : ''}
                   onClick={() => goCreatorTab(inCreatorHub ? 'characters' : (creatorTab === 'loregate' ? 'characters' : creatorTab))}
-                  title={`Creator Hub (${alt}3)`}
+                  title={altTabShortcuts ? `Creator Hub (${alt}3)` : 'Creator Hub'}
                 >
                   <IconCharacters size={18} />
                   <span>Creator</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sidebarSpace === 'lounge'}
+                  data-tour="nav-lounge"
+                  className={sidebarSpace === 'lounge' ? 'on' : ''}
+                  onClick={() => goLounge()}
+                  title={altTabShortcuts ? `Lounge (${alt}4)` : 'Lounge'}
+                >
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2.5" y="4.5" width="19" height="14" rx="2.5" />
+                    <path d="m10 9 5 2.5-5 2.5V9Z" fill="currentColor" stroke="none" />
+                    <path d="M8 21h8" />
+                  </svg>
+                  <span>Lounge</span>
                 </button>
               </div>
             </div>
@@ -775,9 +890,6 @@ export function App() {
             )}
             {!showSpaceSidebar && (
               <button ref={searchButton} className={`sbitem${palette ? ' on' : ''}`} onClick={() => openPalette(true)} title={`Search (${mod}K)`}><IconSearch />Search<kbd>{mod}K</kbd></button>
-            )}
-            {!showSpaceSidebar && (
-              <button data-tour="nav-loregate" className={`sbitem${on('creator') && creatorTab === 'loregate' ? ' on' : ''}`} onClick={() => { goCreatorTab('loregate'); window.dispatchEvent(new CustomEvent('loregate:home')) }} title={`Loregate — canon, anime & wiki vault workspace (${alt}4)`}>{on('creator') && creatorTab === 'loregate' && sel}<IconGlobe />Loregate<kbd>{alt}4</kbd></button>
             )}
             <div className="sbgap" />
             {!showSpaceSidebar ? (
@@ -835,31 +947,7 @@ export function App() {
                     ))}
                   </div>
                 )}
-                <button className={`sbitem${inCreatorHub && creatorTab === 'loregate' ? ' on' : ''}`} onClick={() => goCreatorTab('loregate')} title="Loregate — canon & non-OC character workspace">{inCreatorHub && creatorTab === 'loregate' && sel}<IconGlobe />Loregate</button>
-                {creatorTab === 'loregate' && (
-                  <div className="sbsub-tree" role="group" aria-label="Loregate sections">
-                    <button
-                      type="button"
-                      className={`sbitem sbsub${loregateSection === 'home' ? ' on' : ''}`}
-                      onClick={() => {
-                        setLoregateSection('home')
-                        window.dispatchEvent(new CustomEvent('loregate:section', { detail: 'workspace' }))
-                      }}
-                    >
-                      Home
-                    </button>
-                    <button
-                      type="button"
-                      className={`sbitem sbsub${loregateSection === 'wiki' ? ' on' : ''}`}
-                      onClick={() => {
-                        setLoregateSection('wiki')
-                        window.dispatchEvent(new CustomEvent('loregate:section', { detail: 'exports' }))
-                      }}
-                    >
-                      Wiki
-                    </button>
-                  </div>
-                )}
+                <button className={`sbitem${inCreatorHub && creatorTab === 'loregate' ? ' on' : ''}`} onClick={() => goCreatorTab('loregate')} title="Wiki Vaults — canon markdown vaults for your bots & workers">{inCreatorHub && creatorTab === 'loregate' && sel}<IconGlobe />Wiki</button>
                 <button className={`sbitem${inCreatorHub && creatorTab === 'leaderboard' ? ' on' : ''}`} onClick={() => goCreatorTab('leaderboard')} title="Leaderboard">{inCreatorHub && creatorTab === 'leaderboard' && sel}<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6" /><path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18" /><path d="M4 22h16" /><path d="M10 14.66V17c0 .55-.47.98-.97 1.21C7.85 18.75 7 20.24 7 22" /><path d="M14 14.66V17c0 .55.47.98.97 1.21C16.15 18.75 17 20.24 17 22" /><path d="M18 2H6v7a6 6 0 0 0 12 0V2Z" /></svg>Leaderboard</button>
                 <button className={`sbitem${inCreatorHub && creatorTab === 'bio-editor' ? ' on' : ''}`} onClick={() => goCreatorTab('bio-editor')} title="Bio Studio — visual canvas studio for JanitorAI bios & banners">{inCreatorHub && creatorTab === 'bio-editor' && sel}<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3" /><path d="M9 3v18" /><path d="M9 12h12" /></svg>Bio Studio</button>
                 <button className={`sbitem${inCreatorHub && creatorTab === 'media' ? ' on' : ''}`} onClick={() => goCreatorTab('media')} title="Media Library — JanitorAI folders, uploads & URL copy">{inCreatorHub && creatorTab === 'media' && sel}<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2.5" /><circle cx="8.5" cy="9.5" r="1.5" /><path d="m21 15-4.5-4.5L7 18" /></svg>Media Library</button>
@@ -894,6 +982,44 @@ export function App() {
                     </div>
                   </>
                 )}
+                <div className="sbrooms" />
+              </>
+            ) : showLoungeSidebar ? (
+              <>
+                <button className={`sbitem${inLounge && loungeSection === 'anime' ? ' on' : ''}`} onClick={() => goLounge('anime')} title="Stream airing and trending anime">
+                  {inLounge && loungeSection === 'anime' && sel}
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2.5" y="4.5" width="19" height="14" rx="2.5" />
+                    <path d="m10 9 5 2.5-5 2.5V9Z" fill="currentColor" stroke="none" />
+                    <path d="M8 21h8" />
+                  </svg>
+                  Anime
+                </button>
+                <button className={`sbitem${inLounge && loungeSection === 'manga' ? ' on' : ''}`} onClick={() => goLounge('manga')} title="Browse and read manga, manhwa, and manhua">
+                  {inLounge && loungeSection === 'manga' && sel}
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+                  </svg>
+                  Manga
+                </button>
+                <button className={`sbitem${inLounge && loungeSection === 'novels' ? ' on' : ''}`} onClick={() => goLounge('novels')} title="Browse and read light novels and web novels">
+                  {inLounge && loungeSection === 'novels' && sel}
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+                    <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+                  </svg>
+                  Light Novels
+                </button>
+                <button className={`sbitem${inLounge && loungeSection === 'comics' ? ' on' : ''}`} onClick={() => goLounge('comics')} title="Browse and read comics and local .cbz files">
+                  {inLounge && loungeSection === 'comics' && sel}
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <path d="M12 3v18" />
+                    <path d="M3 11h9" />
+                    <path d="M12 14h9" />
+                  </svg>
+                  Comics
+                </button>
                 <div className="sbrooms" />
               </>
             ) : (
@@ -942,14 +1068,24 @@ export function App() {
       </aside>
 
       <main className="sheet">
-        <Guard key={view.name === 'room' ? `room:${view.id}` : view.name === 'creator' ? 'orbit' : view.name}>
-          {!['room', 'browser', 'new', 'cookies', 'orbit', 'creator'].includes(view.name) && <div className="sheetdrag" aria-hidden="true" />}
+        <Guard key={view.name === 'room' ? `room:${view.id}` : view.name === 'lounge' && loungeSection === 'manga' ? 'manga' : view.name === 'lounge' && loungeSection === 'novels' ? 'novels' : view.name === 'lounge' && loungeSection === 'comics' ? 'comics' : (view.name === 'creator' || view.name === 'lounge') ? 'orbit' : view.name}>
+          {!['room', 'browser', 'new', 'cookies', 'orbit', 'creator', 'lounge'].includes(view.name) && <div className="sheetdrag" aria-hidden="true" />}
           {view.name === 'room' && <RoomView key={view.id} id={view.id} focus={view.focus} access={access} setAccess={setAccess} open={(id) => go({ name: 'room', id })} say={say} />}
           {view.name === 'new' && <NewRoom key={view.skill?.id ?? view.pack ?? 'new'} skill={view.skill} pack={view.pack} text={view.text} onCreated={(id) => go({ name: 'room', id })} go={go} say={say} access={access} setAccess={setAccess} workspace={workspace} setWorkspace={setWorkspace} />}
           {view.name === 'waiting' && <WaitingPage go={go} access={access} />}
-          {inSpace && (
+          {inLounge && loungeSection === 'manga' && (
+            <OrbitMangaView resetSeq={mangaResetSeq} say={say} />
+          )}
+          {inLounge && loungeSection === 'novels' && (
+            <OrbitNovelView resetSeq={novelResetSeq} say={say} />
+          )}
+          {inLounge && loungeSection === 'comics' && (
+            <OrbitComicView resetSeq={comicResetSeq} say={say} />
+          )}
+          {inSpace && !(inLounge && (loungeSection === 'manga' || loungeSection === 'novels' || loungeSection === 'comics')) && (
             <OrbitView
-              tab={inCreatorHub ? creatorTab : orbitTab}
+              tab={inLounge ? 'loregate' : inCreatorHub ? creatorTab : orbitTab}
+              forcedLoregateSection={inLounge ? 'workspace' : (inCreatorHub && creatorTab === 'loregate') ? 'exports' : undefined}
               setTab={setOrbitTab}
               createSection={createSection}
               onCreateSectionChange={setCreateSection}
@@ -982,7 +1118,17 @@ export function App() {
       />
 
       <Notices />
-      <ReleaseNotice active={ready && !tourOpen} />
+      <ReleaseNotice
+        active={ready && !tourOpen}
+        onOpenLounge={() => {
+          setLoungeSection('anime')
+          try { sessionStorage.setItem('hs.lounge.tab', 'anime') } catch {}
+          setLoregateSection('home')
+          setOrbitResetSeq((n) => n + 1)
+          setView({ name: 'lounge' })
+          window.dispatchEvent(new CustomEvent('loregate:home'))
+        }}
+      />
       <Tooltips />
       <AppTour open={tourOpen} onClose={closeTour} onNavigate={tourNavigate} onOpenOrbit={() => goOrbitTab('discover')} />
       {ctx && <RoomContext key={ctx.room.id + ctx.x + ctx.y} {...ctx} close={() => setCtx(null)} say={say} />}

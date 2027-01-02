@@ -29,6 +29,7 @@ export function NewRoom({ onCreated, go, say, access, setAccess, workspace, setW
   const usable = agents.filter((a) => !unavailable(a)).sort((a, b) => Number(b.tools) - Number(a.tools)).map((a) => a.id)
   const [chosen, setChosen] = useState<string[] | null>(() => (skill && skill.crew.every((c) => usable.includes(c)) ? skill.crew : null))
   const crew = chosen ?? defaultCrew(usable, settings.defaultCrew)
+  const composerPos = settings.homeComposerPosition ?? 'center'
   const [pondHud, setPondHud] = useState<{ show: boolean; stats: PondStats }>(() => ({
     show: getLivingEnabled() && getPondHudEnabled(),
     stats: getPondStats(),
@@ -121,7 +122,7 @@ export function NewRoom({ onCreated, go, say, access, setAccess, workspace, setW
           </Menu>
         </div>
       </header>
-      <div className="newstage">
+      <div className={`newstage${composerPos === 'top' ? ' is-pos-top' : composerPos === 'bottom' ? ' is-pos-bottom' : ''}`}>
         <KoiPond />
         {pondHud.show && (
           <div
@@ -152,6 +153,7 @@ export function NewRoom({ onCreated, go, say, access, setAccess, workspace, setW
             {pondHud.stats.lostCount > 0 ? ` · ${pondHud.stats.lostCount} lost` : ''}
           </div>
         )}
+        {composerPos !== 'hidden' && (
         <div className="newbody">
         <h1 className={`rise newheadline${compactHeadline ? ' compact' : ''}`} style={{ '--i': 1 } as CSSProperties}>
           <AsciiHeadline text={headline} />
@@ -179,6 +181,7 @@ export function NewRoom({ onCreated, go, say, access, setAccess, workspace, setW
           </div>
         )}
       </div>
+        )}
       </div>
     </div>
   )

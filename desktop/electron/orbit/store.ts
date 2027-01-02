@@ -126,6 +126,7 @@ export class OrbitStore {
   private sessions = new Map<string, OrbitChatSession>()
   private scripts = new Map<string, OrbitScript>()
   private bioProjects = new Map<string, OrbitBioProject>()
+  private scriptSaves = new Map<string, Record<string, Record<string, unknown>>>()
   private pendingFlushes = new Map<string, { timer: ReturnType<typeof setTimeout>; file: string; build: () => unknown }>()
   private writingFiles = new Set<string>()
   private dirtyAfterWrite = new Map<string, { file: string; build: () => unknown }>()
@@ -153,6 +154,18 @@ export class OrbitStore {
     if (Array.isArray(bioList)) {
       for (const proj of bioList) {
         if (proj?.id) this.bioProjects.set(proj.id, proj)
+      }
+    }
+
+    const savesObj = readJson<Record<string, Record<string, Record<string, unknown>>>>(
+      join(this.rootDir, 'script_saves.json'),
+      {},
+    )
+    if (savesObj && typeof savesObj === 'object') {
+      for (const [botId, perScript] of Object.entries(savesObj)) {
+        if (botId && perScript && typeof perScript === 'object') {
+          this.scriptSaves.set(botId, perScript)
+        }
       }
     }
   }
@@ -247,13 +260,13 @@ export class OrbitStore {
 
     if (opts?.skipFlush) {
       for (const [key, entry] of this.pendingFlushes) {
-        if (key !== 'cards' && key !== 'creators' && key !== 'intercepts' && key !== 'bioProjects') {
+        if (key !== 'cards' && key !== 'creators' && key !== 'intercepts' && key !== 'bioProjects' && key !== 'scriptSaves') {
           clearTimeout(entry.timer)
           this.pendingFlushes.delete(key)
         }
       }
       for (const key of Array.from(this.dirtyAfterWrite.keys())) {
-        if (key !== 'cards' && key !== 'creators' && key !== 'intercepts' && key !== 'bioProjects') {
+        if (key !== 'cards' && key !== 'creators' && key !== 'intercepts' && key !== 'bioProjects' && key !== 'scriptSaves') {
           this.dirtyAfterWrite.delete(key)
         }
       }
@@ -935,6 +948,10 @@ export class OrbitStore {
   }
 
   replaceSyncedPersonas(synced: OrbitPersona[], groups: OrbitPersonaGroup[]): { activeId: string; items: OrbitPersona[]; groups: OrbitPersonaGroup[] } {
+    const hasSyncedDefault = synced.some((s) => s.id === 'default')
+    const existingDefault = !hasSyncedDefault
+      ? this.personas.find((p) => p.id === 'default' && !isLegacyTravelerStub(p))
+      : undefined
     const customLocal = this.personas.filter(
       (p) =>
         p.id !== 'default' &&
@@ -943,7 +960,7 @@ export class OrbitStore {
         !/^[0-9a-f-]{36}$/i.test(p.id) &&
         !synced.some((s) => s.id === p.id),
     )
-    const next = [...synced, ...customLocal]
+    const next = [...(existingDefault ? [existingDefault] : []), ...synced, ...customLocal]
     this.personas = next
     this.personaGroups = [...groups]
     if (!this.personas.some((p) => p.id === this.activePersonaId)) {
@@ -1218,9 +1235,9 @@ export class OrbitStore {
         creatorId: s.creatorId || prev?.creatorId,
         creatorName: s.creatorName || prev?.creatorName,
         messagesHydrated: prev?.messagesHydrated ?? s.messagesHydrated ?? false,
-        personaId: s.personaId || prev?.personaId || '',
-        personaName: s.personaName || prev?.personaName || '',
-        personaAvatar: s.personaAvatar || prev?.personaAvatar || '',
+        personaId: prev?.personaId || s.personaId || '',
+        personaName: prev?.personaId ? (prev?.personaName || s.personaName || '') : (s.personaName || prev?.personaName || ''),
+        personaAvatar: prev?.personaId ? (prev?.personaAvatar || s.personaAvatar || '') : (s.personaAvatar || prev?.personaAvatar || ''),
         settings: prev?.settings ? { ...DEFAULT_ORBIT_CHAT_SETTINGS, ...prev.settings } : { ...DEFAULT_ORBIT_CHAT_SETTINGS, ...s.settings },
       })
     }
@@ -1355,5 +1372,24 @@ export class OrbitStore {
     const existed = this.bioProjects.delete(String(id || '').trim())
     if (existed) this.flushBioProjects()
     return existed
+  }
+
+  // ---- JanitorAI Scripts v2 Cross-Chat Player Saves (`context.save`, keyed by botId -> scriptId) ----
+  getScriptSaves(botId: string): Record<string, Record<string, unknown>> {
+    const clean = String(botId || '').trim()
+    if (!clean) return {}
+    return this.scriptSaves.get(clean) ?? {}
+  }
+
+  setScriptSaves(botId: string, saves: Record<string, Record<string, unknown>>): void {
+    const clean = String(botId || '').trim()
+    if (!clean) return
+    this.scriptSaves.set(clean, saves)
+    this.scheduleFlush(
+      'scriptSaves',
+      join(this.rootDir, 'script_saves.json'),
+      () => Object.fromEntries(this.scriptSaves.entries()),
+      300,
+    )
   }
 }

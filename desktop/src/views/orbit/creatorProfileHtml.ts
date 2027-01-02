@@ -44,8 +44,8 @@ function resolveMediaUrl(url: string): string {
   if (!clean) return ''
   if (/^https?:\/\//i.test(clean)) return clean
   if (/^data:image\/(?:png|jpe?g|webp|gif|avif|svg\+xml);base64,/i.test(clean)) return clean
-  if (clean.startsWith('/media-approved/')) return `${JANITOR_CDN_URL}${clean}`
-  if (clean.startsWith('media-approved/')) return `${JANITOR_CDN_URL}/${clean}`
+  if (clean.startsWith('/media-approved/') || clean.startsWith('/badges/')) return `${JANITOR_CDN_URL}${clean}`
+  if (clean.startsWith('media-approved/') || clean.startsWith('badges/')) return `${JANITOR_CDN_URL}/${clean}`
   if (clean.startsWith('_')) return `${JANITOR_CDN_URL}/media-approved/${clean}`
   return ''
 }
@@ -589,18 +589,43 @@ ${parsed.css ? `<style data-orbit-creator-css>\n${parsed.css}\n</style>` : ''}
     if (!root) return;
     var rectH = root.getBoundingClientRect().height || 0;
     var scrollH = root.scrollHeight || 0;
-    var h = Math.max(240, Math.min(20000, Math.ceil(Math.max(rectH, scrollH))));
+    var bodyScrollH = document.body ? (document.body.scrollHeight || 0) : 0;
+    var h = Math.max(240, Math.min(20000, Math.ceil(Math.max(rectH, scrollH, bodyScrollH))));
     if (Math.abs(h - lastReported) < 2) return;
     lastReported = h;
     window.parent.postMessage({ type: 'orbit:profile:height', height: h }, '*');
   }
 
-  if (typeof ResizeObserver !== 'undefined' && root) {
-    new ResizeObserver(reportHeight).observe(root);
+  if (typeof ResizeObserver !== 'undefined') {
+    var ro = new ResizeObserver(reportHeight);
+    if (root) ro.observe(root);
+    if (document.body) ro.observe(document.body);
   }
-  window.addEventListener('load', reportHeight);
+  function bindImageListeners() {
+    var imgs = document.querySelectorAll('img');
+    for (var i = 0; i < imgs.length; i++) {
+      var img = imgs[i];
+      if (img.dataset && img.dataset.orbitBoundH) continue;
+      if (img.dataset) img.dataset.orbitBoundH = '1';
+      if (!img.complete) {
+        img.addEventListener('load', reportHeight, { once: true });
+        img.addEventListener('error', reportHeight, { once: true });
+      }
+    }
+  }
+  bindImageListeners();
+  if (typeof MutationObserver !== 'undefined' && root) {
+    new MutationObserver(function () { bindImageListeners(); reportHeight(); }).observe(root, { childList: true, subtree: true });
+  }
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(reportHeight).catch(function () {});
+  }
+  window.addEventListener('load', function () { bindImageListeners(); reportHeight(); });
+  window.addEventListener('resize', reportHeight);
   setTimeout(reportHeight, 120);
   setTimeout(reportHeight, 500);
+  setTimeout(reportHeight, 1200);
+  setTimeout(reportHeight, 2500);
 
   if (followBtn) {
     followBtn.addEventListener('click', function () {

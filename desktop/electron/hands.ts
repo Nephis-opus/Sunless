@@ -32,8 +32,9 @@ const isLoopbackOrigin = (origin: string) => {
   }
 }
 
-// One loopback MCP server for room turns. Each turn gets its own URL, and the URL
-// is the credential: it names the tools that turn may use and stops working when the turn ends.
+// One MCP server for room turns plus an optional persistent grant for external MCP clients
+// (e.g. Antigravity) on loopback. Each turn gets its own URL, and the URL is the credential:
+// it names the tools that turn may use and stops working when the turn ends.
 export class Hands {
   private server: Server | null = null
   private grants = new Map<string, Grant>()
@@ -70,7 +71,8 @@ export class Hands {
   }
 
   stop() {
-    this.server?.close()
+    try { this.server?.closeAllConnections?.() } catch {}
+    try { this.server?.close() } catch {}
     this.server = null
     this.port = 0
   }
@@ -79,6 +81,12 @@ export class Hands {
     // Without a server the agents run without the room's tools rather than call a dead address.
     if (!this.port) return { url: '', revoke: () => {} }
     const token = randomBytes(18).toString('base64url')
+    this.grants.set(token, { tools, instructions })
+    return { url: `http://127.0.0.1:${this.port}/mcp/${token}`, revoke: () => this.grants.delete(token) }
+  }
+
+  grantPersistent(token: string, tools: Tool[], instructions?: string) {
+    if (!this.port || !/^[\w-]{16,}$/.test(token)) return { url: '', revoke: () => {} }
     this.grants.set(token, { tools, instructions })
     return { url: `http://127.0.0.1:${this.port}/mcp/${token}`, revoke: () => this.grants.delete(token) }
   }

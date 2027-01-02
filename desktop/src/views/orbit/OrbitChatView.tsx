@@ -7,6 +7,7 @@ import {
   editActiveMessageSwipe,
   ensureMessageSwipes,
   extractOrbitEmbeddedImages,
+  getOrbitPresetPrompt,
   isKimiModelId,
   parseOrbitRpInline,
   replaceMacros,
@@ -30,7 +31,15 @@ import {
   type OrbitRpgIntentId,
   type OrbitRpgPendingCheck,
   type OrbitRpgState,
+  type OrbitScriptV2Choice,
 } from '../../../shared/orbit'
+import {
+  OrbitScriptV2Choices,
+  OrbitScriptV2GameFrame,
+  OrbitScriptV2Rolls,
+  OrbitScriptV2Title,
+  OrbitScriptV2Trackers,
+} from './OrbitScriptV2Widgets'
 import {
   cloneRpgState,
   createInitialRpgState,
@@ -292,18 +301,39 @@ const OrbitComposerTextarea = memo(
       onSubmit: () => void
     }
   >(function OrbitComposerTextarea({ resetKey, draftRef, onHasDraftChange, onSubmit }, ref) {
-    const [value, setValue] = useState('')
+    const storageKey = resetKey ? `sl.orbit.draft.${resetKey}` : ''
+    const readSavedDraft = (key: string) => {
+      if (!key) return ''
+      try { return sessionStorage.getItem(key) || '' } catch { return '' }
+    }
+    const writeSavedDraft = (key: string, next: string) => {
+      if (!key) return
+      try {
+        if (next) sessionStorage.setItem(key, next)
+        else sessionStorage.removeItem(key)
+      } catch {}
+    }
+
+    const [value, setValue] = useState(() => readSavedDraft(storageKey))
     const elRef = useRef<HTMLTextAreaElement>(null)
     const onSubmitRef = useRef(onSubmit)
     const onHasDraftRef = useRef(onHasDraftChange)
     onSubmitRef.current = onSubmit
     onHasDraftRef.current = onHasDraftChange
 
+    useEffect(() => {
+      const restored = readSavedDraft(storageKey)
+      draftRef.current = restored
+      setValue(restored)
+      onHasDraftRef.current(restored.trim().length > 0)
+    }, [storageKey, draftRef])
+
     useImperativeHandle(
       ref,
       () => ({
         clear: () => {
           draftRef.current = ''
+          writeSavedDraft(storageKey, '')
           setValue('')
           onHasDraftRef.current(false)
         },
@@ -311,7 +341,7 @@ const OrbitComposerTextarea = memo(
           elRef.current?.focus()
         },
       }),
-      [draftRef],
+      [draftRef, storageKey],
     )
 
     useLayoutEffect(() => {
@@ -333,6 +363,7 @@ const OrbitComposerTextarea = memo(
           const prevNonEmpty = draftRef.current.trim().length > 0
           const nextNonEmpty = next.trim().length > 0
           draftRef.current = next
+          writeSavedDraft(storageKey, next)
           setValue(next)
           if (nextNonEmpty !== prevNonEmpty) {
             onHasDraftRef.current(nextNonEmpty)
@@ -670,9 +701,9 @@ export function OrbitChatView({
         setModels(Array.isArray(modelList) ? modelList : [])
         if (!sessData) return
         let loadedSession = sessData.session
-        if (compact && activePersonaId) {
+        if (compact && activePersonaId && !loadedSession.personaId) {
           const forcedPersona = personas.find((p) => p.id === activePersonaId)
-          if (forcedPersona && loadedSession.personaId !== forcedPersona.id) {
+          if (forcedPersona) {
             loadedSession = {
               ...loadedSession,
               personaId: forcedPersona.id,
@@ -688,6 +719,20 @@ export function OrbitChatView({
         setForbiddenInput((loadedSession.settings.forbiddenWords || []).join(', '))
         const bot = (await desk.call('orbit:bot', loadedSession.botId)) as OrbitCard | null
         if (alive && bot) setCard(bot)
+        if (
+          alive &&
+          (sessData.messages || []).length === 1 &&
+          sessData.messages[0].role === 'assistant' &&
+          !sessData.messages[0].scriptV2
+        ) {
+          const arrived = (await desk.call('orbit:script:arrive', loadedSession.id).catch(() => null)) as
+            | { session: OrbitChatSession; messages: OrbitChatMessage[] }
+            | null
+          if (alive && arrived) {
+            setSession(arrived.session)
+            setMessages(arrived.messages)
+          }
+        }
       })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
@@ -1001,7 +1046,7 @@ export function OrbitChatView({
     }
   }
 
-  const sendCustomTurn = async (rawText: string, intentOverride?: OrbitRpgIntentId | null) => {
+  const sendCustomTurn = async (rawText: string, intentOverride?: OrbitRpgIntentId | null, pickedChoice?: string | null) => {
     if (!session || streaming) return
     const text = rawText.trim()
     const usedIntent = intentOverride !== undefined ? intentOverride : activeIntent
@@ -1015,6 +1060,7 @@ export function OrbitChatView({
         avatar: activePersona?.avatar || '',
         content: text,
         ...(usedIntent ? { intent: usedIntent } : {}),
+        ...(pickedChoice ? { pickedChoice } : {}),
         timestamp: Date.now(),
       }
       const nextMsgs = [...messages, userMsg]
@@ -1023,7 +1069,7 @@ export function OrbitChatView({
       setStreaming(true)
       setLiveMsg({ id: 'pending', content: '', reasoning: '' })
       try {
-        await desk.call('orbit:chat:send', session.id, text, session.settings.model || models[0]?.id || undefined, userMsg.id, usedIntent || undefined)
+        await desk.call('orbit:chat:send', session.id, text, session.settings.model || models[0]?.id || undefined, userMsg.id, usedIntent || undefined, pickedChoice || undefined)
       } catch (e) {
         setStreaming(false)
         setLiveMsg(null)
@@ -1737,16 +1783,34 @@ export function OrbitChatView({
               </div>
             </div>
 
-            {settings.globalPromptPreset === 'Custom' && (
-              <label className="orbit-field">
-                <span>Custom System Directives</span>
-                <textarea
-                  className="orbit-textarea"
-                  value={settings.customSystemPrompt || ''}
-                  onChange={(e) => void updateSettings({ customSystemPrompt: e.target.value }, { debounce: true })}
-                />
-              </label>
-            )}
+            <label className="orbit-field">
+              <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <span>{settings.globalPromptPreset === 'Custom' ? 'Custom System Directives' : 'System Directives'}</span>
+                {settings.globalPromptPreset !== 'Custom' && (
+                  <span className="mono" style={{ fontSize: 9.5, opacity: 0.45, letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+                    Edit to fork
+                  </span>
+                )}
+              </span>
+              <textarea
+                className="orbit-textarea"
+                style={{ minHeight: 140 }}
+                value={
+                  settings.globalPromptPreset === 'Custom'
+                    ? settings.customSystemPrompt || ''
+                    : getOrbitPresetPrompt(settings.globalPromptPreset)
+                }
+                onChange={(e) => {
+                  const nextVal = e.target.value
+                  if (settings.globalPromptPreset === 'Custom') {
+                    void updateSettings({ customSystemPrompt: nextVal }, { debounce: true })
+                  } else {
+                    void updateSettings({ globalPromptPreset: 'Custom', customSystemPrompt: nextVal })
+                  }
+                }}
+                placeholder="Write custom system instructions ({{char}} and {{user}} supported)…"
+              />
+            </label>
 
             <label className="orbit-field">
               <span>Assistant Prefill</span>
@@ -1855,12 +1919,31 @@ export function OrbitChatView({
                 label="Context Window"
                 value={settings.contextSize}
                 min={4096}
-                max={128000}
-                step={2048}
+                max={settings.contextSize > 128000 ? 2_000_000 : 128000}
+                step={settings.contextSize > 128000 ? 8192 : 2048}
                 defaultValue={DEFAULT_ORBIT_CHAT_SETTINGS.contextSize}
-                format={(v) => v.toLocaleString()}
+                format={(v) => (v >= 1_000_000 ? `${(v / 1_000_000).toFixed(v % 1_000_000 === 0 ? 0 : 2)}M` : v.toLocaleString())}
                 onChange={(v) => void updateSettings({ contextSize: v }, { debounce: true })}
               />
+              <div className="thinkticks" style={{ marginTop: -2 }}>
+                {([
+                  { label: '128k', value: 128_000 },
+                  { label: '256k', value: 256_000 },
+                  { label: '500k', value: 500_000 },
+                  { label: '1M', value: 1_000_000 },
+                  { label: '2M', value: 2_000_000 },
+                ] as const).map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className={settings.contextSize === preset.value ? 'on' : ''}
+                    title={`Set context window to ${preset.value.toLocaleString()} tokens`}
+                    onClick={() => void updateSettings({ contextSize: preset.value })}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
               <StudioSlider
                 label="Max Output"
                 value={settings.maxTokens}
@@ -2460,7 +2543,10 @@ export function OrbitChatView({
 
   return (
     <div className={`orbit-chat-studio${compact ? ' compact' : ''}${showSettings && !compact ? ' with-panel' : ''}${showVnStage ? ' is-vn-mode' : ''}`}>
-      <div className="orbit-chat-main">
+      <div
+        className="orbit-chat-main"
+        data-v2-mood={[...messages].reverse().find((x) => x.role === 'assistant' && x.scriptV2?.mood)?.scriptV2?.mood || undefined}
+      >
       {showVnStage && rpgState ? (
         <OrbitVnStage
           session={session}
@@ -2759,13 +2845,18 @@ export function OrbitChatView({
             const epStarted = isRpg && m.rpgEpisodeStart && rpgState
               ? rpgState.episodes.find((e) => e.number === m.rpgEpisodeStart)
               : null
+            const lastBotV2 = [...messages].reverse().find((x) => x.role === 'assistant' && x.scriptV2)?.scriptV2
             return (
               <Fragment key={m.id}>
                 {epStarted && (
                   <RpgEpisodeDivider number={epStarted.number} title={epStarted.title} />
                 )}
+                {isBot && (swipes[activeSwipeIdx]?.scriptV2 ?? m.scriptV2)?.title && !(swipes[activeSwipeIdx]?.scriptV2 ?? m.scriptV2)?.title?.ending && (
+                  <OrbitScriptV2Title title={(swipes[activeSwipeIdx]?.scriptV2 ?? m.scriptV2)!.title!} />
+                )}
                 <div
                   data-msg-id={m.id}
+                  data-sv2-waiting={isInlineStreaming && lastBotV2?.waiting ? lastBotV2.waiting : undefined}
                   className={`orbit-msg-row ${isBot ? 'bot' : 'user'}`}
                 >
                 <div className="orbit-msg-ava">
@@ -2807,7 +2898,7 @@ export function OrbitChatView({
                           )} ▍`}
                         />
                       ) : (
-                        <div className="orbit-prose">Streaming…</div>
+                        <div className="orbit-prose">{lastBotV2?.waiting || 'Streaming…'}</div>
                       )}
                     </>
                   ) : (
@@ -2861,6 +2952,37 @@ export function OrbitChatView({
                           onRoll={m.rpgCheck.rolled ? undefined : () => void handleRollPendingCheck(m.id, m.rpgCheck!)}
                         />
                       )}
+
+                      {isBot && (() => {
+                        const v2 = swipes[activeSwipeIdx]?.scriptV2 ?? m.scriptV2
+                        if (!v2) return null
+                        return (
+                          <div className="sv2-block">
+                            {v2.rolls && v2.rolls.length > 0 && <OrbitScriptV2Rolls rolls={v2.rolls} />}
+                            {v2.games && v2.games.length > 0 && (
+                              <OrbitScriptV2GameFrame
+                                messageId={m.id}
+                                game={v2.games[0]}
+                                busy={streaming}
+                                onSendText={(txt) => void sendCustomTurn(txt)}
+                              />
+                            )}
+                            {isLast && v2.trackers && v2.trackers.length > 0 && (
+                              <OrbitScriptV2Trackers trackers={v2.trackers} />
+                            )}
+                            {isLast && v2.choices && v2.choices.length > 0 && (
+                              <OrbitScriptV2Choices
+                                choices={v2.choices}
+                                disabled={streaming}
+                                onPick={(choice: OrbitScriptV2Choice) => void sendCustomTurn(choice.text, undefined, choice.name)}
+                              />
+                            )}
+                            {v2.title?.ending && (
+                              <OrbitScriptV2Title title={v2.title} onNewChat={onBack} />
+                            )}
+                          </div>
+                        )
+                      })()}
 
                       <div className="orbit-msg-actions">
                         <button
@@ -2951,6 +3073,16 @@ export function OrbitChatView({
                         {isBot && isLast && !streaming && (
                           <button type="button" className="ghostbtn mono" onClick={() => void handleRegenerate()}>
                             <IconReload /> Retry
+                          </button>
+                        )}
+                        {!isBot && isLast && !streaming && (
+                          <button
+                            type="button"
+                            className="ghostbtn mono"
+                            onClick={() => void sendCustomTurn('')}
+                            title="Generate a reply for this message"
+                          >
+                            <IconReload /> Resend
                           </button>
                         )}
                         {isRpg && isBot && idx > 0 && m.rpgDelta && m.rpgDelta.length > 0 && (

@@ -2,6 +2,20 @@
 
 All notable changes to **Sunless** (`app.sunless.desktop`).
 
+## [0.1.13] - 2027-01-03
+
+### Added
+- **Lounge tab (Anime, Manga, Light Novels, Comics)**: moved Anime out of Creator Hub into a new 4th top-level **Lounge** tab (Wiki stays in Creator Hub) and added:
+  - **Manga** (`WeebCentral` + `MangaKatana`, opt-in `18+` with `Manhwa18` + `Toonily`, Normal/Uncensored toggle, unboxed reader, custom searchable dropdowns, trackpad pinch-zoom / pan / horizontal swipe flip).
+  - **Light Novels** (`NovelBuddy` + `NovelFull` + `NovGo`, sequential chapter ordering, safe editorial reader with `Aa` typography popover and reading progress).
+  - **Comics** (`GetComics` feeds & search with crisp covers, `Download & Read` streaming with progress/cancel, auto-extract for `.cbz`/`.zip` via `unzipper` and `.cbr`/`.rar` via system `7z`/`7zz`/`unrar`, plus local `Open file` / `Folder` reader).
+- **Orbit Script v2 UI & chat upgrades**: interactive script headers/stats/choices widgets, **Resend** button on user messages, editable **Standard / Ultimate** prompts, Markdown rendering on sent messages, `2M` context preset, and one-time **What’s new in 0.1.13** popup.
+- **Access Proxy URL & custom API key**: renamed Endpoint to **Proxy URL** and added an optional inline **API Key** input (show/hide, generate, copy, clear).
+- **Accessibility & Creator Hub**: `Alt+1–4` tab switching toggle, movable/hideable home prompt bar (`Top / Center / Bottom / Hidden`), real Janitor creator badges, and Media Library delete.
+
+### Fixed
+- **Chat reliability & cleanup**: regen swipe deduplication, persona sync fixes, Share deep-link handling, clean app exit cleanup, and koi feed math fixes.
+
 ## [0.1.12] - 2027-01-01
 
 ### Fixed

@@ -1,5 +1,13 @@
 [
   {
+    "id": "v0-1-13-update",
+    "date": "2027-01-03",
+    "tag": "update",
+    "version": "0.1.13",
+    "title": "Lounge (Manga, Novels, Comics), Script v2 UI & Access API Key",
+    "body": "Major update introducing the new Lounge tab, Orbit Script v2 chat features, and custom proxy API keys.\n\n• Lounge: Anime moved here, plus Manga (WeebCentral, MangaKatana, opt-in 18+ Manhwa18/Toonily, trackpad controls), Light Novels (NovelBuddy, NovelFull, NovGo), and Comics (GetComics download & read + local .cbz/.cbr/folder reader).\n• Orbit: Script v2 interactive UI, Resend button, editable Standard/Ultimate prompts, sent-message Markdown rendering, and 2M context preset.\n• Access: renamed Endpoint to Proxy URL with optional custom API key.\n• Quality of life: Alt+1–4 tab switching, movable/hideable home prompt bar, real creator badges, Media Library delete, and chat sync/dedup fixes.\n• Includes a one-time What's new in 0.1.13 popup with a shortcut to Lounge."
+  },
+  {
     "id": "v0-1-12-patch",
     "date": "2027-01-01",
     "tag": "fix",

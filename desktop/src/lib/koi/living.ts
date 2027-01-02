@@ -285,7 +285,8 @@ export function getPondStats(now = Date.now()): PondStats {
 
 function applyFeeding(cur: PondState, live: PondStats, now: number, opts: { pellets: number; healthGain: number; sizeGain: number; popGain: number; overfeedGain: number }): { next: PondState; died: boolean; allLost: boolean } {
   const alreadyFull = live.vitality >= FULL_THRESHOLD || live.overfeed > 0.005
-  let nextHealth = clamp01(Math.max(live.vitality, cur.health * 0.9) + opts.healthGain)
+  // Build on live decayed vitality — never snap back to stale pre-decay cur.health.
+  let nextHealth = clamp01(live.vitality + opts.healthGain)
   let nextSize = cur.sizeScale
   let nextPop = cur.populationScale
   let nextOverfeed = live.overfeed
@@ -342,10 +343,10 @@ export function recordPelletEaten(bonus = 1): PondStats {
   const live = getPondStats(now)
   const { next, died, allLost } = applyFeeding(cur, live, now, {
     pellets: 1,
-    healthGain: 0.045 * bonus,
-    sizeGain: 0.008 * bonus,
-    popGain: 0.015 * bonus,
-    overfeedGain: 0.055 * bonus,
+    healthGain: 0.02 * bonus,
+    sizeGain: 0.005 * bonus,
+    popGain: 0.009 * bonus,
+    overfeedGain: 0.025 * bonus,
   })
   savePondState(next)
   emitPondChange(died)
@@ -360,10 +361,10 @@ export function boostFeedPond(): PondStats {
   const live = getPondStats(now)
   const { next, died, allLost } = applyFeeding(cur, live, now, {
     pellets: 5,
-    healthGain: 0.22,
-    sizeGain: 0.04,
-    popGain: 0.07,
-    overfeedGain: 0.16,
+    healthGain: 0.15,
+    sizeGain: 0.025,
+    popGain: 0.04,
+    overfeedGain: 0.12,
   })
   savePondState(next)
   emitPondChange(true)

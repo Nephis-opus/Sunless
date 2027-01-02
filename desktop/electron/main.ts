@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { chmodSync, copyFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, protocol, safeStorage, session, shell } from 'electron'
@@ -63,6 +63,13 @@ import {
   type OrbitPersona,
   type OrbitRpgIntentId,
   type OrbitScript,
+  type OrbitScriptDebugResult,
+  type OrbitScriptV2Choice,
+  type OrbitScriptV2Game,
+  type OrbitScriptV2Roll,
+  type OrbitScriptV2Snapshot,
+  type OrbitScriptV2Title,
+  type OrbitScriptV2Tracker,
   type OrbitVnSceneTag,
   type OrbitCreatorSearchParams,
   type OrbitSearchParams,
@@ -114,6 +121,50 @@ import {
   runLoregateShell,
   searchHiAnime,
 } from './orbit/loregate'
+import {
+  autoMatchMangaSources,
+  fetchMangaChapters,
+  fetchMangaDetail,
+  fetchMangaDiscover,
+  fetchMangaPages,
+  loadMangaLibrary,
+  removeMangaProgress,
+  saveMangaProgress,
+  searchMangaAniList,
+  searchMangaSource,
+  toggleMangaBookmark,
+} from './orbit/loregateManga'
+import type { MangaCategory, MangaProgressEntry, MangaSourceId } from '../shared/manga'
+import {
+  autoMatchNovelSources,
+  fetchNovelChapterContent,
+  fetchNovelChapters,
+  fetchNovelDetail,
+  fetchNovelDiscover,
+  loadNovelLibrary,
+  removeNovelProgress,
+  saveNovelProgress,
+  searchNovelSource,
+  searchNovels,
+  toggleNovelBookmark,
+} from './orbit/loregateNovel'
+import type { NovelProgressEntry, NovelSourceId } from '../shared/novel'
+import {
+  cancelComicDownload,
+  deleteDownloadedComic,
+  downloadAndExtractComic,
+  fetchComicDetail,
+  fetchComicDiscover,
+  loadComicLibrary,
+  openDownloadedComic,
+  openLocalComicArchive,
+  openLocalComicFolder,
+  removeComicProgress,
+  saveComicProgress,
+  searchComics,
+  toggleComicBookmark,
+} from './orbit/loregateComic'
+import type { ComicDiscoverItem, ComicFeed, ComicProgressEntry } from '../shared/comic'
 import {
   deleteLoregateVault,
   deleteVaultSections,
@@ -193,11 +244,32 @@ let collabManager: CollabManager
 let discordPresence: DiscordPresence
 let latestWatchCollab: CollabWatchState | null = null
 let pendingJoinLink: string | null = null
+let pendingBotLink: string | null = null
 const extractDeepLinkJoin = (argv: string[]): string | null => {
   for (const arg of argv) {
     if (typeof arg === 'string' && arg.toLowerCase().includes('sunless://join/')) {
       const code = parseInviteCode(arg)
       if (code) return code
+    }
+  }
+  return null
+}
+const parseBotDeepLink = (raw: string): string | null => {
+  const m = String(raw ?? '').trim().match(/^sunless:\/\/bot\/([^/?#]+)/i)
+  if (!m) return null
+  try {
+    const id = decodeURIComponent(m[1]).trim()
+    if (!id || id.length > 128 || !/^[a-zA-Z0-9._:-]+$/.test(id)) return null
+    return id
+  } catch {
+    return null
+  }
+}
+const extractDeepLinkBot = (argv: string[]): string | null => {
+  for (const arg of argv) {
+    if (typeof arg === 'string' && arg.toLowerCase().includes('sunless://bot/')) {
+      const id = parseBotDeepLink(arg)
+      if (id) return id
     }
   }
   return null
@@ -215,21 +287,42 @@ const handleJoinDeepLink = (raw: string) => {
     pendingJoinLink = code
   }
 }
+const handleBotDeepLink = (raw: string) => {
+  const botId = parseBotDeepLink(raw)
+  if (!botId) return
+  pendingBotLink = botId
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+    emit('orbit:open-bot', botId)
+  } else if (app.isReady() && !isAppQuitting) {
+    createWindow()
+  }
+}
 try {
   app.setAsDefaultProtocolClient('sunless')
 } catch {}
 const initialDeepLink = extractDeepLinkJoin(process.argv)
 if (initialDeepLink) pendingJoinLink = initialDeepLink
+const initialBotLink = extractDeepLinkBot(process.argv)
+if (initialBotLink) pendingBotLink = initialBotLink
 const gotSingleLock = app.requestSingleInstanceLock()
+let isAppQuitting = false
 if (!gotSingleLock) {
-  app.quit()
+  app.exit(0)
 } else {
   app.on('second-instance', (_event, argv) => {
     const code = extractDeepLinkJoin(argv)
-    if (code) handleJoinDeepLink(code)
-    else if (win && !win.isDestroyed()) {
+    if (code) { handleJoinDeepLink(code); return }
+    const botId = extractDeepLinkBot(argv)
+    if (botId) { handleBotDeepLink(botId); return }
+    if (win && !win.isDestroyed()) {
       if (win.isMinimized()) win.restore()
+      win.show()
       win.focus()
+    } else if (app.isReady() && !isAppQuitting) {
+      createWindow()
     }
   })
 }
@@ -237,6 +330,9 @@ app.on('open-url', (event, url) => {
   if (url.toLowerCase().startsWith('sunless://join/')) {
     event.preventDefault()
     handleJoinDeepLink(url)
+  } else if (url.toLowerCase().startsWith('sunless://bot/')) {
+    event.preventDefault()
+    handleBotDeepLink(url)
   }
 })
 const orbitChatRuns = new Map<string, AbortController>()
@@ -517,6 +613,13 @@ function createWindow() {
     win = null
     setBioEditorReady(false)
     setLoregateReady(false)
+    // On Windows/Linux, never let an orphaned hidden auth/temp BrowserWindow keep Sunless alive headless.
+    if (!mac && !isAppQuitting) {
+      for (const extra of BrowserWindow.getAllWindows()) {
+        if (!extra.isDestroyed()) extra.destroy()
+      }
+      app.quit()
+    }
   })
   win.webContents.on('did-start-loading', () => {
     setBioEditorReady(false)
@@ -1530,6 +1633,12 @@ function wire() {
   })
   h('access:provider', (provider: AccessProvider) => accessTunnel.setProvider(provider))
   h('access:kimiWebSearch', (enabled: boolean) => accessTunnel.setKimiWebSearch(Boolean(enabled)))
+  h('access:apiKey:get', () => (store.keys()['access:api-key'] ?? '').trim())
+  h('access:apiKey:set', (rawKey: string) => {
+    const clean = String(rawKey ?? '').trim()
+    store.setKey('access:api-key', clean)
+    return { set: Boolean(clean) }
+  })
   h('access:start', async (port?: number) => {
     const prevPort = accessTunnel.getPort()
     const targetPort = port ?? prevPort
@@ -1580,6 +1689,130 @@ function wire() {
   h('search', (q: string) => engine.search(q))
 
   // ---- Orbit (Character Hub, SillyTavern Cards, Proxy Unmask & Dedicated RP Chat) ----
+  const buildScriptV2Snapshot = (
+    results: OrbitScriptDebugResult[],
+    prevRecord: Record<string, boolean | number | string>,
+    lastTitleName: string,
+  ): {
+    snapshot: OrbitScriptV2Snapshot | null
+    nextRecord: Record<string, boolean | number | string>
+    nextStates: Record<string, Record<string, unknown>>
+    nextSaves: Record<string, Record<string, unknown>>
+  } => {
+    let record: Record<string, boolean | number | string> = { ...prevRecord }
+    const nextStates: Record<string, Record<string, unknown>> = {}
+    const nextSaves: Record<string, Record<string, unknown>> = {}
+    let mood: string | undefined
+    let waiting: string | undefined
+    let title: OrbitScriptV2Title | undefined
+    const trackers: OrbitScriptV2Tracker[] = []
+    const rolls: OrbitScriptV2Roll[] = []
+    const choices: OrbitScriptV2Choice[] = []
+    const games: OrbitScriptV2Game[] = []
+
+    const matchesWhen = (when: unknown): boolean => {
+      if (!when || typeof when !== 'object') return true
+      for (const [k, v] of Object.entries(when as Record<string, unknown>)) {
+        if (record[k] !== v) return false
+      }
+      return true
+    }
+
+    for (const r of results) {
+      if (r.v2?.state) nextStates[r.scriptId] = r.v2.state
+      if (r.v2?.save) nextSaves[r.scriptId] = r.v2.save
+      if (r.v2?.scene?.record) record = { ...record, ...r.v2.scene.record }
+    }
+
+    for (const r of results) {
+      const onItems = Array.isArray(r.v2?.scene?.on) ? (r.v2!.scene!.on as Record<string, unknown>[]) : []
+      for (const item of onItems) {
+        if (!item || typeof item !== 'object') continue
+        if (!matchesWhen(item.when)) continue
+        const place = String(item.place || '')
+        const name = String(item.name || '').trim()
+        if (!name) continue
+        if (place === 'mood' && !mood) {
+          mood = name
+        } else if (place === 'waiting' && !waiting && typeof item.text === 'string' && item.text.trim()) {
+          waiting = item.text.trim().slice(0, 80)
+        } else if (place === 'title' && !title && typeof item.title === 'string' && item.title.trim()) {
+          if (name !== lastTitleName || item.ending === true) {
+            title = {
+              name,
+              title: item.title.trim().slice(0, 60),
+              ...(typeof item.subtitle === 'string' && item.subtitle.trim() ? { subtitle: item.subtitle.trim().slice(0, 90) } : {}),
+              ...(item.ending === true ? { ending: true } : {}),
+            }
+          }
+        } else if (place === 'tracker' && trackers.length < 4 && record[name] !== undefined) {
+          if (!trackers.some((t) => t.name === name)) {
+            trackers.push({
+              name,
+              label: typeof item.label === 'string' && item.label.trim() ? item.label.trim().slice(0, 24) : name,
+              value: record[name],
+              ...(typeof item.max === 'number' && Number.isFinite(item.max) ? { max: item.max } : {}),
+              ...(prevRecord[name] !== undefined ? { prev: prevRecord[name] } : {}),
+            })
+          }
+        } else if (place === 'roll' && rolls.length < 2 && Array.isArray(item.rolls) && item.rolls.length > 0) {
+          rolls.push({
+            name,
+            label: typeof item.label === 'string' && item.label.trim() ? item.label.trim().slice(0, 36) : name,
+            sides: typeof item.sides === 'number' ? item.sides : 20,
+            rolls: item.rolls.filter((n): n is number => typeof n === 'number').slice(0, 6),
+            ...(typeof item.bonus === 'number' ? { bonus: item.bonus } : {}),
+            ...(typeof item.target === 'number' ? { target: item.target } : {}),
+          })
+        } else if (place === 'choice' && choices.length < 4 && typeof item.text === 'string' && item.text.trim()) {
+          choices.push({
+            name,
+            text: item.text.trim().slice(0, 80),
+            ...(typeof item.hint === 'string' && item.hint.trim() ? { hint: item.hint.trim().slice(0, 60) } : {}),
+            locked: typeof item.locked === 'string' && item.locked.trim() ? item.locked.trim().slice(0, 60) : null,
+          })
+        }
+      }
+      if (games.length < 1 && Array.isArray(r.v2?.games)) {
+        for (const gRaw of r.v2!.games!) {
+          if (!gRaw || typeof gRaw !== 'object') continue
+          const g = gRaw as Record<string, unknown>
+          if (g.show !== true) continue
+          if (typeof g.name !== 'string' || !g.name.trim()) continue
+          if (!g.html && !g.js) continue
+          games.push({
+            name: g.name.trim(),
+            ...(typeof g.title === 'string' && g.title.trim() ? { title: g.title.trim().slice(0, 60) } : {}),
+            ...(typeof g.engine === 'string' ? { engine: g.engine } : {}),
+            ...(typeof g.html === 'string' ? { html: g.html } : {}),
+            ...(typeof g.css === 'string' ? { css: g.css } : {}),
+            ...(typeof g.js === 'string' ? { js: g.js } : {}),
+            ...(g.data && typeof g.data === 'object' ? { data: g.data as Record<string, unknown> } : {}),
+          })
+          break
+        }
+      }
+    }
+
+    const hasAny = Boolean(mood || waiting || title || trackers.length || rolls.length || choices.length || games.length)
+    return {
+      snapshot: hasAny
+        ? {
+            ...(mood ? { mood } : {}),
+            ...(waiting ? { waiting } : {}),
+            ...(title ? { title } : {}),
+            ...(trackers.length ? { trackers } : {}),
+            ...(rolls.length ? { rolls } : {}),
+            ...(choices.length ? { choices } : {}),
+            ...(games.length ? { games } : {}),
+          }
+        : null,
+      nextRecord: record,
+      nextStates,
+      nextSaves,
+    }
+  }
+
   const runOrbitTurn = async (sessionId: string, modelOverride?: string, retryTargetMsgId?: string) => {
     // Register cancellation BEFORE any async hydration/card fetch so Stop works immediately.
     orbitChatRuns.get(sessionId)?.abort()
@@ -1611,8 +1844,17 @@ function wire() {
 
       // Execute attached Scripts & Lorebooks (bot-attached + RPG session-attached) in persisted priority order
       const botScripts = resolveBotScripts(session.botId, session.rpg?.attachedLorebookIds)
+      const isRegen = retryIdx >= 0
+      const lastUserPromptMsg = [...promptHistory].reverse().find((m) => m.role === 'user')
       let effectiveCard = card
+      let scriptV2Snapshot: OrbitScriptV2Snapshot | null = null
+      let nextScriptStates: Record<string, Record<string, unknown>> | undefined
+      let nextScriptSceneRecord: Record<string, boolean | number | string> | undefined
       if (botScripts.length > 0) {
+        const prevSceneRecord = session.scriptSceneRecord ?? {}
+        const prevSaves = orbitStore.getScriptSaves(session.botId)
+        const lastTitleName =
+          [...promptHistory].reverse().find((m) => m.scriptV2?.title?.name)?.scriptV2?.title?.name ?? ''
         const exec = executeScriptsForTurn({
           scripts: botScripts,
           character: {
@@ -1623,12 +1865,25 @@ function wire() {
           },
           messages: promptHistory.map((m) => ({ role: m.role, content: m.content })),
           personaName: persona.name || 'User',
+          mode: isRegen ? 'regenerate' : 'new',
+          pickedChoice: lastUserPromptMsg?.pickedChoice ?? null,
+          states: session.scriptStates ?? {},
+          saves: prevSaves,
+          sceneRecord: prevSceneRecord,
         })
         effectiveCard = {
           ...card,
           personality: exec.character.personality,
           scenario: exec.character.scenario,
           exampleDialogs: exec.character.example_dialogs,
+        }
+        const v2Out = buildScriptV2Snapshot(exec.results, prevSceneRecord, lastTitleName)
+        scriptV2Snapshot = v2Out.snapshot
+        nextScriptSceneRecord = v2Out.nextRecord
+        nextScriptStates = { ...(session.scriptStates ?? {}), ...v2Out.nextStates }
+        // Player saves (`context.save`) only advance on NEW replies, never on regenerate.
+        if (!isRegen && Object.keys(v2Out.nextSaves).length > 0) {
+          orbitStore.setScriptSaves(session.botId, { ...prevSaves, ...v2Out.nextSaves })
         }
         lastScriptDebugBySession.set(sessionId, exec.results)
         emit('orbit:script-debug-results', exec.results)
@@ -1773,6 +2028,7 @@ function wire() {
           content: finalContent,
           ...(reasoning.trim() ? { reasoning: reasoning.trim() } : {}),
           ...rpgExtras,
+          ...(scriptV2Snapshot ? { scriptV2: scriptV2Snapshot } : {}),
           timestamp: Date.now(),
         }
         const syncedSwipe = await orbitClient.pushChatMessageUpstream(latestSession, draftSwipeMsg).catch(() => ({ ...draftSwipeMsg, syncPending: true }))
@@ -1787,13 +2043,24 @@ function wire() {
           content: syncedSwipe.content,
           ...(syncedSwipe.reasoning ? { reasoning: syncedSwipe.reasoning } : {}),
           ...rpgExtras,
+          ...(scriptV2Snapshot ? { scriptV2: scriptV2Snapshot } : {}),
           timestamp: syncedSwipe.timestamp,
         })
         const nextMsgs = freshAfterSwipe.messages.map((m) => (m.id === updatedBotMsg.id ? updatedBotMsg : m))
-        const mergedSwipeSession: OrbitChatSession = isRpg && rpgExtras.rpgSnapshot
-          ? { ...freshAfterSwipe.session, localOnly: true, rpgState: rpgExtras.rpgSnapshot, updatedAt: Date.now() }
-          : freshAfterSwipe.session
+        const mergedSwipeSession: OrbitChatSession = {
+          ...freshAfterSwipe.session,
+          ...(isRpg && rpgExtras.rpgSnapshot ? { localOnly: true, rpgState: rpgExtras.rpgSnapshot } : {}),
+          ...(nextScriptStates ? { scriptStates: nextScriptStates } : {}),
+          ...(nextScriptSceneRecord ? { scriptSceneRecord: nextScriptSceneRecord } : {}),
+          updatedAt: Date.now(),
+        }
         const savedSess = orbitStore.saveSession(mergedSwipeSession, nextMsgs)
+        // Demote previous swipe(s) to is_main: false upstream so JanitorAI doesn't show every regen as a separate message.
+        if (syncedSwipe.upstreamMessageId) {
+          void orbitClient
+            .syncSessionUpdateUpstream(freshAfterSwipe.session, freshAfterSwipe.messages, mergedSwipeSession, nextMsgs)
+            .catch(() => {})
+        }
         emit('orbit:chat', { sessionId, messageId: updatedBotMsg.id, kind: 'done', message: updatedBotMsg, session: savedSess, model: result.model })
         return updatedBotMsg
       }
@@ -1806,6 +2073,7 @@ function wire() {
         content: finalContent,
         ...(reasoning.trim() ? { reasoning: reasoning.trim() } : {}),
         ...rpgExtras,
+        ...(scriptV2Snapshot ? { scriptV2: scriptV2Snapshot } : {}),
         timestamp: Date.now(),
       }
       const syncedBotMsg = await orbitClient.pushChatMessageUpstream(latestSession, draftBotMsg).catch(() => ({ ...draftBotMsg, syncPending: true }))
@@ -1813,9 +2081,13 @@ function wire() {
       const freshAfterPost = orbitStore.getSession(sessionId)
       if (!freshAfterPost) return null
       const nextMsgs = [...freshAfterPost.messages, syncedBotMsg]
-      const mergedPostSession: OrbitChatSession = isRpg && rpgExtras.rpgSnapshot
-        ? { ...freshAfterPost.session, localOnly: true, rpgState: rpgExtras.rpgSnapshot, updatedAt: Date.now() }
-        : freshAfterPost.session
+      const mergedPostSession: OrbitChatSession = {
+        ...freshAfterPost.session,
+        ...(isRpg && rpgExtras.rpgSnapshot ? { localOnly: true, rpgState: rpgExtras.rpgSnapshot } : {}),
+        ...(nextScriptStates ? { scriptStates: nextScriptStates } : {}),
+        ...(nextScriptSceneRecord ? { scriptSceneRecord: nextScriptSceneRecord } : {}),
+        updatedAt: Date.now(),
+      }
       const savedSess = orbitStore.saveSession(mergedPostSession, nextMsgs)
       emit('orbit:chat', { sessionId, messageId: msgId, kind: 'done', message: syncedBotMsg, session: savedSess, model: result.model })
       return syncedBotMsg
@@ -2186,6 +2458,11 @@ function wire() {
   }
 
   h('orbit:access:ensure', () => ensureOrbitAccessOnline())
+  h('orbit:pending-bot', () => {
+    const id = pendingBotLink
+    pendingBotLink = null
+    return id
+  })
   h('orbit:bot:unmask', async (botId: string) => {
     let proxyEndpointUrl: string | undefined
     try {
@@ -2194,7 +2471,8 @@ function wire() {
         proxyEndpointUrl = st.endpointUrl
       }
     } catch {}
-    return orbitClient.triggerUnmask(String(botId ?? ''), { proxyEndpointUrl })
+    const proxyApiKey = (store.keys()['access:api-key'] ?? '').trim() || undefined
+    return orbitClient.triggerUnmask(String(botId ?? ''), { proxyEndpointUrl, proxyApiKey })
   })
   h('orbit:bot:import', (botId: string, patch: { personality?: string; scenario?: string; firstMessage?: string }) =>
     orbitClient.importManualDefinition(String(botId ?? ''), patch ?? {}),
@@ -2866,6 +3144,131 @@ function wire() {
   h('loregate:discover', (force?: boolean) => fetchLoregateDiscover(Boolean(force)))
   h('loregate:anime:detail', (anilistId: number) => fetchLoregateAnimeDetail(Number(anilistId)))
   h('loregate:anime:episodes-meta', (anilistId: number) => fetchLoregateEpisodeMeta(Number(anilistId)))
+  h('loregate:manga:discover', (force?: boolean, category?: MangaCategory, includeAdult?: boolean) =>
+    fetchMangaDiscover(Boolean(force), category || 'all', Boolean(includeAdult)),
+  )
+  h('loregate:manga:search', (query: string, category?: MangaCategory, includeAdult?: boolean) =>
+    searchMangaAniList(String(query ?? ''), category || 'all', Boolean(includeAdult)),
+  )
+  h('loregate:manga:detail', (anilistId: number) => fetchMangaDetail(Number(anilistId)))
+  h('loregate:manga:match', (title: string, altTitles?: string[], includeAdult?: boolean) =>
+    autoMatchMangaSources(
+      String(title ?? ''),
+      Array.isArray(altTitles) ? altTitles.map(String) : [],
+      Boolean(includeAdult),
+    ),
+  )
+  h('loregate:manga:source-search', (source: MangaSourceId, query: string, targets?: string[]) => {
+    const safeSource: MangaSourceId =
+      source === 'mangakatana' || source === 'manhwa18' || source === 'toonily' ? source : 'weebcentral'
+    return searchMangaSource(
+      safeSource,
+      String(query ?? ''),
+      Array.isArray(targets) ? targets.map(String) : undefined,
+    )
+  })
+  h('loregate:manga:chapters', (source: MangaSourceId, seriesId: string, lang?: string, force?: boolean) => {
+    const safeSource: MangaSourceId =
+      source === 'mangakatana' || source === 'manhwa18' || source === 'toonily' ? source : 'weebcentral'
+    return fetchMangaChapters(
+      safeSource,
+      String(seriesId ?? ''),
+      String(lang || 'en'),
+      Boolean(force),
+    )
+  })
+  h('loregate:manga:pages', (source: MangaSourceId, chapterId: string, dataSaver?: boolean) => {
+    const safeSource: MangaSourceId =
+      source === 'mangakatana' || source === 'manhwa18' || source === 'toonily' ? source : 'weebcentral'
+    return fetchMangaPages(
+      safeSource,
+      String(chapterId ?? ''),
+      Boolean(dataSaver),
+    )
+  })
+  h('loregate:manga:library', () => loadMangaLibrary())
+  h('loregate:manga:progress:save', (entry: Omit<MangaProgressEntry, 'updatedAt' | 'readChapterIds'> & { markRead?: boolean }) =>
+    saveMangaProgress(entry),
+  )
+  h('loregate:manga:progress:remove', (anilistId: number) => removeMangaProgress(Number(anilistId)))
+  h('loregate:manga:bookmark:toggle', (item: { anilistId: number; title: string; cover?: string; country?: string; format?: string; score?: number }) =>
+    toggleMangaBookmark(item),
+  )
+  h('loregate:novel:discover', (force?: boolean, includeAdult?: boolean) =>
+    fetchNovelDiscover(Boolean(force), Boolean(includeAdult)),
+  )
+  h('loregate:novel:search', (query: string, includeAdult?: boolean) =>
+    searchNovels(String(query ?? ''), Boolean(includeAdult)),
+  )
+  h('loregate:novel:detail', (id: string) => fetchNovelDetail(String(id ?? '')))
+  h('loregate:novel:match', (title: string, altTitles?: string[]) =>
+    autoMatchNovelSources(String(title ?? ''), Array.isArray(altTitles) ? altTitles.map(String) : []),
+  )
+  h('loregate:novel:source-search', (source: NovelSourceId, query: string, targets?: string[]) => {
+    const safeSource: NovelSourceId = source === 'novelfull' || source === 'novgo' ? source : 'novelbuddy'
+    return searchNovelSource(
+      safeSource,
+      String(query ?? ''),
+      Array.isArray(targets) ? targets.map(String) : undefined,
+    )
+  })
+  h('loregate:novel:chapters', (source: NovelSourceId, seriesId: string, force?: boolean) => {
+    const safeSource: NovelSourceId = source === 'novelfull' || source === 'novgo' ? source : 'novelbuddy'
+    return fetchNovelChapters(
+      safeSource,
+      String(seriesId ?? ''),
+      Boolean(force),
+    )
+  })
+  h('loregate:novel:content', (source: NovelSourceId, chapterId: string) => {
+    const safeSource: NovelSourceId = source === 'novelfull' || source === 'novgo' ? source : 'novelbuddy'
+    return fetchNovelChapterContent(
+      safeSource,
+      String(chapterId ?? ''),
+    )
+  })
+  h('loregate:novel:library', () => loadNovelLibrary())
+  h('loregate:novel:progress:save', (entry: Omit<NovelProgressEntry, 'updatedAt' | 'readChapterIds'> & { markRead?: boolean }) =>
+    saveNovelProgress(entry),
+  )
+  h('loregate:novel:progress:remove', (id: string) => removeNovelProgress(String(id ?? '')))
+  h('loregate:novel:bookmark:toggle', (item: { id: string; anilistId?: number; sourceHint?: NovelSourceId; sourceSeriesId?: string; title: string; cover?: string; score?: number }) =>
+    toggleNovelBookmark(item),
+  )
+  h('loregate:comic:discover', (feed?: ComicFeed, force?: boolean, page?: number) =>
+    fetchComicDiscover(feed || 'latest', Boolean(force), Number(page) || 1),
+  )
+  h('loregate:comic:search', (query: string, page?: number) => searchComics(String(query ?? ''), Number(page) || 1))
+  h('loregate:comic:detail', (item: ComicDiscoverItem) => fetchComicDetail(item))
+  h('loregate:comic:download', (item: ComicDiscoverItem, dlUrl: string) =>
+    downloadAndExtractComic(item, String(dlUrl ?? ''), (p) => emit('loregate:comic:dl-progress', p)),
+  )
+  h('loregate:comic:cancel-download', (id: string) => cancelComicDownload(String(id ?? '')))
+  h('loregate:comic:open-downloaded', (id: string) => openDownloadedComic(String(id ?? '')))
+  h('loregate:comic:delete-downloaded', (id: string) => deleteDownloadedComic(String(id ?? '')))
+  h('loregate:comic:open-cbz', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Open Comic Archive (.cbz / .cbr / .zip / .rar)',
+      properties: ['openFile'],
+      filters: [{ name: 'Comic Archives', extensions: ['cbz', 'cbr', 'zip', 'rar'] }],
+    })
+    if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true, title: '', pages: [] }
+    return openLocalComicArchive(res.filePaths[0])
+  })
+  h('loregate:comic:open-folder', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Open Comic Image Folder',
+      properties: ['openDirectory'],
+    })
+    if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true, title: '', pages: [] }
+    return openLocalComicFolder(res.filePaths[0])
+  })
+  h('loregate:comic:library', () => loadComicLibrary())
+  h('loregate:comic:progress:save', (entry: Omit<ComicProgressEntry, 'updatedAt'>) =>
+    saveComicProgress(entry),
+  )
+  h('loregate:comic:progress:remove', (id: string) => removeComicProgress(String(id ?? '')))
+  h('loregate:comic:bookmark:toggle', (item: ComicDiscoverItem) => toggleComicBookmark(item))
   h('loregate:wiki:default-root', () => join(workspace(), 'Loregate'))
   h('loregate:wiki:discover', (input: string) => discoverWikis(String(input ?? '')))
   h('loregate:wiki:scan', (apiUrl: string, preset?: WikiPreset) => scanWikiIndex(String(apiUrl ?? ''), preset))
@@ -3139,11 +3542,11 @@ function wire() {
   h('orbit:session:create', (session: OrbitChatSession, messages?: OrbitChatMessage[]) =>
     orbitClient.createChatUpstream(session, Array.isArray(messages) ? messages : []),
   )
-  h('orbit:session:save', (session: OrbitChatSession, messages?: OrbitChatMessage[]) => {
+  h('orbit:session:save', async (session: OrbitChatSession, messages?: OrbitChatMessage[]) => {
     const prev = orbitStore.getSession(session.id)
     const saved = orbitStore.saveSession(session, messages)
-    void orbitClient.syncSessionUpdateUpstream(prev?.session, prev?.messages ?? [], saved, messages).catch(() => {})
-    return saved
+    await orbitClient.syncSessionUpdateUpstream(prev?.session, prev?.messages ?? [], saved, messages).catch(() => {})
+    return orbitStore.getSession(session.id)?.session ?? saved
   })
   h('orbit:session:delete', (sessionId: string) => {
     orbitChatRuns.get(sessionId)?.abort()
@@ -3275,7 +3678,8 @@ function wire() {
   })
 
   runOrbitTurnRef = runOrbitTurn
-  h('orbit:chat:send', async (sessionId: string, userText: string, modelOverride?: string, clientMsgId?: string, intent?: OrbitRpgIntentId | null) => {
+  h('orbit:chat:send', async (sessionId: string, userText: string, modelOverride?: string, clientMsgId?: string, intent?: OrbitRpgIntentId | null, pickedChoice?: string | null) => {
+    await orbitClient.waitForPendingSessionSync(sessionId)
     let data = orbitStore.getSession(sessionId)
     if (data?.session.upstreamChatId && (!data.session.messagesHydrated || data.messages.length === 0)) {
       data = (await orbitClient.hydrateSessionUpstream(sessionId).catch(() => null)) ?? data
@@ -3293,6 +3697,7 @@ function wire() {
         avatar: persona.avatar,
         content: clean,
         ...(intent ? { intent } : {}),
+        ...(typeof pickedChoice === 'string' && pickedChoice.trim() ? { pickedChoice: pickedChoice.trim() } : {}),
         timestamp: Date.now(),
       }
       const syncedUserMsg = await orbitClient.pushChatMessageUpstream(session, draftUserMsg).catch(() => draftUserMsg)
@@ -3315,6 +3720,44 @@ function wire() {
     const targetId = msgs.length > 1 && last?.role === 'assistant' ? last.id : undefined
     return runOrbitTurn(sessionId, modelOverride, targetId)
   })
+  h('orbit:script:arrive', async (sessionId: string) => {
+    const data = orbitStore.getSession(sessionId)
+    if (!data || data.messages.length !== 1 || data.messages[0].role !== 'assistant' || data.messages[0].scriptV2) {
+      return null
+    }
+    const { session, messages } = data
+    const botScripts = resolveBotScripts(session.botId, session.rpg?.attachedLorebookIds)
+    if (!botScripts.length) return null
+    const card = orbitStore.getCard(session.botId)
+    const persona = orbitStore.listPersonas().items.find((p) => p.id === session.personaId) ?? orbitStore.getActivePersona()
+    const exec = executeScriptsForTurn({
+      scripts: botScripts,
+      character: {
+        name: card?.chatName || card?.name || session.botName,
+        personality: card?.personality || '',
+        scenario: card?.scenario || '',
+        example_dialogs: card?.exampleDialogs || '',
+      },
+      messages: messages.map((m) => ({ role: m.role, content: m.content })),
+      personaName: persona.name || 'User',
+      mode: 'arrive',
+      states: session.scriptStates ?? {},
+      sceneRecord: session.scriptSceneRecord ?? {},
+    })
+    const v2Out = buildScriptV2Snapshot(exec.results, session.scriptSceneRecord ?? {}, '')
+    if (!v2Out.snapshot) return null
+    const nextMsgs = [{ ...messages[0], scriptV2: v2Out.snapshot }]
+    const savedSess = orbitStore.saveSession(
+      {
+        ...session,
+        scriptStates: { ...(session.scriptStates ?? {}), ...v2Out.nextStates },
+        scriptSceneRecord: v2Out.nextRecord,
+      },
+      nextMsgs,
+    )
+    return { session: savedSess, messages: nextMsgs }
+  })
+
   h('orbit:chat:stop', (sessionId: string) => {
     orbitChatRuns.get(sessionId)?.abort()
     return true
@@ -3929,12 +4372,13 @@ app.whenReady().then(async () => {
       const parsed = new URL(req.url)
       const safeFile = basename(decodeURIComponent(parsed.pathname))
       let fullPath = ''
-      if (parsed.hostname === 'ort') {
+      if (parsed.hostname === 'ort' || parsed.hostname === 'three') {
+        const sub = parsed.hostname
         const candidates = [
-          join(app.getAppPath(), 'out', 'renderer', 'ort', safeFile),
-          join(app.getAppPath(), 'public', 'ort', safeFile),
-          join(__dirname, 'renderer', 'ort', safeFile),
-          join(process.cwd(), 'public', 'ort', safeFile),
+          join(app.getAppPath(), 'out', 'renderer', sub, safeFile),
+          join(app.getAppPath(), 'public', sub, safeFile),
+          join(__dirname, 'renderer', sub, safeFile),
+          join(process.cwd(), 'public', sub, safeFile),
         ]
         fullPath = candidates.find((p) => existsSync(p)) || ''
       } else {
@@ -4019,7 +4463,7 @@ app.whenReady().then(async () => {
     },
   })
   hands = new Hands()
-  await hands.start().catch(() => {})
+  await hands.start(47621).catch(() => {})
   const buildCreatorWorkerTools = (getWorkspace: () => string) =>
     creatorWorkerTools({
       get workspace() {
@@ -4382,6 +4826,7 @@ app.whenReady().then(async () => {
     markCookieStatus: (id, status, warning) => cookies.markStatus(id, status, warning),
     updateCookieToken: (id, nextToken) => cookies.updateToken(id, nextToken),
     getKimiWebSearch: () => accessTunnel.getKimiWebSearch(),
+    getApiKey: () => (store.keys()['access:api-key'] ?? '').trim(),
     onProxyIntercept: (input) => {
       const { intercept, card } = orbitStore.recordProxyIntercept(input)
       emit('orbit:intercept', { intercept, card })
@@ -4389,6 +4834,163 @@ app.whenReady().then(async () => {
     },
   })
   await gateway.start(accessTunnel.getPort()).catch((e) => logError('main', `gateway: ${e instanceof Error ? e.message : String(e)}`))
+  if (hands.portOf() > 0) {
+    const SUNLESS_MCP_INSTRUCTIONS = [
+      'Sunless Desktop MCP server — live control over Orbit (Create Character, My Characters, Library, Personas, Datacat Archive), Scripts & Lorebooks, Bio Studio, LoreGate Anime/Wiki, and Gateway/Access status.',
+      '- Always read before editing: call creator_get_character before updating character fields, and script_get before editing a script or lorebook.',
+      '- When writing lorebooks or JS scripts for a character, call creator_get_bot_card first to cross-reference the character’s real personality, scenario, greetings, and example dialogs.',
+      '- Prefer surgical script_patch_code over script_set_code. Always run script_validate_and_test after editing any JS script or lorebook.',
+      '- Only call script_live_test_chat when explicitly asked to test real LLM replies.',
+      '- Confirm with the user before creator_publish_character, clearing an entire draft, or script_delete.',
+      '- Never ask for or output raw cookies, API keys, or tokens. Use sunless_status for safe runtime diagnostics.',
+    ].join('\n')
+    const sunlessExtraTools = [
+      {
+        name: 'sunless_status',
+        description: 'Inspect safe Sunless Desktop runtime status: gateway port, Access tunnel state/URL, stacked cookie account counts (no secrets), active Orbit account label, and cached script count.',
+        input: {},
+        required: [] as string[],
+        run: async () => {
+          const access = await accessTunnel.status().catch(() => null)
+          const orbitAcc = orbitClient.getAccountStatus()
+          const kimiCount = cookies.list('kimi').length
+          const codexCount = cookies.list('codex').length
+          return JSON.stringify({
+            version: app.getVersion(),
+            gatewayPort: gateway.getPort(),
+            mcpPort: hands.portOf(),
+            access: access
+              ? { provider: access.provider, state: access.state, publicUrl: access.publicUrl || '', endpointUrl: access.endpointUrl || '', kimiWebSearch: accessTunnel.getKimiWebSearch(), apiKeySet: Boolean((store.keys()['access:api-key'] ?? '').trim()) }
+              : null,
+            stackedAccounts: { kimi: kimiCount, codex: codexCount },
+            orbitAccount: { connected: orbitAcc.connected, username: orbitAcc.username || '' },
+            cachedScripts: orbitClient.getCachedScripts().length,
+          }, null, 2)
+        },
+      },
+      {
+        name: 'orbit_list_personas',
+        description: 'List all local Orbit personas, groups, and which persona is currently active.',
+        input: {},
+        required: [] as string[],
+        run: async () => JSON.stringify(orbitStore.listPersonas(), null, 2),
+      },
+      {
+        name: 'orbit_library_list',
+        description: 'List saved favorite bots or downloaded Datacat cards from the local Orbit library.',
+        input: {
+          kind: { type: 'string', enum: ['saved', 'downloaded'], description: 'Which library list to return (default: saved).' },
+          query: { type: 'string', description: 'Optional search filter.' },
+        },
+        required: [] as string[],
+        run: async (args: Record<string, unknown>) => {
+          const kind = String(args.kind || 'saved')
+          const q = String(args.query || '')
+          const cards = kind === 'downloaded' ? orbitStore.listDownloadedCards(q) : orbitStore.listSavedCards(q)
+          return JSON.stringify({ kind, count: cards.length, cards: cards.slice(0, 60) }, null, 2)
+        },
+      },
+      {
+        name: 'orbit_datacat_archive',
+        description: 'Search the Datacat Archive of JanitorAI bots (including deleted bots).',
+        input: {
+          search: { type: 'string', description: 'Optional bot name/keyword search.' },
+          creatorId: { type: 'string', description: 'Optional creator ID to list that creator’s archived bots.' },
+          tag: { type: 'string', description: 'Optional lowercase tag filter.' },
+          sort: { type: 'string', description: 'Optional sort (e.g. fresh, chats).' },
+          limit: { type: 'number', description: 'Max results (1-48, default 12).' },
+          offset: { type: 'number', description: 'Pagination offset (default 0).' },
+        },
+        required: [] as string[],
+        run: async (args: Record<string, unknown>) => {
+          const res = await fetchDatacatArchive({
+            search: typeof args.search === 'string' ? args.search : undefined,
+            creatorId: typeof args.creatorId === 'string' ? args.creatorId : undefined,
+            tag: typeof args.tag === 'string' ? args.tag : undefined,
+            sort: typeof args.sort === 'string' ? (args.sort as any) : undefined,
+            limit: typeof args.limit === 'number' ? args.limit : 12,
+            offset: typeof args.offset === 'number' ? args.offset : 0,
+            hideDegraded: true,
+          })
+          return JSON.stringify(res, null, 2)
+        },
+      },
+      {
+        name: 'orbit_datacat_creators',
+        description: 'Search Datacat archived creators by current handle or former snapshot names.',
+        input: {
+          search: { type: 'string', description: 'Creator handle or former name.' },
+          limit: { type: 'number', description: 'Max results (1-50, default 12).' },
+          offset: { type: 'number', description: 'Pagination offset (default 0).' },
+        },
+        required: [] as string[],
+        run: async (args: Record<string, unknown>) => {
+          const res = await searchDatacatArchivedCreators({
+            search: typeof args.search === 'string' ? args.search : '',
+            limit: typeof args.limit === 'number' ? args.limit : 12,
+            offset: typeof args.offset === 'number' ? args.offset : 0,
+          })
+          return JSON.stringify(res, null, 2)
+        },
+      },
+      {
+        name: 'orbit_datacat_ranking',
+        description: 'Fetch the Datacat creator leaderboard.',
+        input: {
+          search: { type: 'string', description: 'Optional filter.' },
+          limit: { type: 'number', description: 'Max results (default 15).' },
+          offset: { type: 'number', description: 'Pagination offset (default 0).' },
+        },
+        required: [] as string[],
+        run: async (args: Record<string, unknown>) => {
+          const res = await fetchDatacatRanking({
+            search: typeof args.search === 'string' ? args.search : undefined,
+            limit: typeof args.limit === 'number' ? args.limit : 15,
+            offset: typeof args.offset === 'number' ? args.offset : 0,
+          } as any)
+          return JSON.stringify(res, null, 2)
+        },
+      },
+    ]
+    const mcpFile = join(store.dir, 'mcp.json')
+    let mcpToken = ''
+    try {
+      if (existsSync(mcpFile)) {
+        const prev = JSON.parse(readFileSync(mcpFile, 'utf8')) as { token?: unknown }
+        if (typeof prev?.token === 'string' && /^[\w-]{16,}$/.test(prev.token)) {
+          mcpToken = prev.token
+        }
+      }
+    } catch {}
+    if (!mcpToken) mcpToken = randomBytes(24).toString('base64url')
+    const granted = hands.grantPersistent(
+      mcpToken,
+      [...buildCreatorWorkerTools(() => workspace()), ...sunlessExtraTools],
+      SUNLESS_MCP_INSTRUCTIONS,
+    )
+    if (granted.url) {
+      try {
+        writeFileSync(
+          mcpFile,
+          JSON.stringify(
+            {
+              url: granted.url,
+              port: hands.portOf(),
+              token: mcpToken,
+              pid: process.pid,
+              updatedAt: Date.now(),
+            },
+            null,
+            2,
+          ),
+          { mode: 0o600 },
+        )
+        chmodSync(mcpFile, 0o600)
+      } catch (e) {
+        logError('main', `mcp.json write failed: ${e instanceof Error ? e.message : String(e)}`)
+      }
+    }
+  }
   wire()
   const icon = join(__dirname, '../build/icon-1024.png')
   if (mac && existsSync(icon)) app.dock?.setIcon(icon)
@@ -4409,7 +5011,9 @@ app.whenReady().then(async () => {
 app.on('browser-window-created', (_event, window) => {
   window.setBackgroundColor(appDark ? '#080807' : '#f4f3ef')
 })
+let forceExitTimer: NodeJS.Timeout | null = null
 app.on('before-quit', () => {
+  isAppQuitting = true
   engine?.stopAll()
   void accessTunnel?.shutdown()
   void gateway?.stop()
@@ -4422,6 +5026,15 @@ app.on('before-quit', () => {
   void store?.flushKeys()
   void cookies?.flush()
 })
-app.on('will-quit', finishStops)
+app.on('will-quit', () => {
+  finishStops()
+  // Guarantee Windows never keeps a zombie single-instance process stuck holding the lock.
+  if (!forceExitTimer) {
+    forceExitTimer = setTimeout(() => {
+      app.exit(0)
+    }, 2500)
+    forceExitTimer.unref?.()
+  }
+})
 app.on('window-all-closed', () => { if (!mac) app.quit() })
 app.on('activate', () => { if (!win) createWindow() })

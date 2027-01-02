@@ -46,6 +46,7 @@ const EVENTS = new Set([
   'loregate:worker-cmd',
   'loregate:wiki-progress',
   'loregate:wiki-ai-progress',
+  'loregate:comic:dl-progress',
 ])
 
 contextBridge.exposeInMainWorld('hs', {

@@ -230,6 +230,8 @@ export type Settings = {
   discordActivity?: boolean
   discordAppId?: string
   collabRelayUrl?: string
+  altTabShortcuts?: boolean
+  homeComposerPosition?: 'top' | 'center' | 'bottom' | 'hidden'
 }
 
 // Anything not built in: an API that speaks the OpenAI or Anthropic format, or a command-line

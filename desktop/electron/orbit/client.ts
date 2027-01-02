@@ -452,12 +452,20 @@ export class OrbitClient {
             : typeof parsed === 'string'
               ? parsed.slice(0, 200)
               : ''
-        lastFailure = {
-          ok: false,
+        const nextFailure = {
+          ok: false as const,
           status: res.status,
           data: parsed as T,
           errorMessage: rawMsg || `HTTP ${res.status}`,
           source: mirror.name,
+        }
+        // Don't let a fallback mirror's route-missing 404 overwrite the primary /hampter error message.
+        const isFallbackMissingRoute =
+          Boolean(lastFailure) &&
+          res.status === 404 &&
+          /^Cannot\s+[A-Z]+\s+\/mb\//i.test(rawMsg)
+        if (!isFallbackMissingRoute) {
+          lastFailure = nextFailure
         }
         // Fail over to next mirror on 403/404/429/5xx or HTML gateway/proxy pages; stop early only on genuine JSON 4xx API errors
         if (
@@ -468,7 +476,7 @@ export class OrbitClient {
           res.status !== 404 &&
           res.status !== 429
         ) {
-          return lastFailure
+          return nextFailure
         }
       } catch {
         // Mirror unreachable / DNS fail -> advance to next mirror
@@ -521,6 +529,7 @@ export class OrbitClient {
   }
 
   private authGeneration = 0
+  private pendingSessionSyncs = new Map<string, Promise<void>>()
 
   async connectAccount(
     rawInput: string,
@@ -821,6 +830,7 @@ export class OrbitClient {
 
     let profileObj: Record<string, any> | null =
       mineProfileRes?.data && typeof mineProfileRes.data === 'object' ? mineProfileRes.data : null
+    let fromMineProfile = Boolean(profileObj && preloadedProfile === undefined)
     if (!profileObj) {
       const userProf = await this.fetchJsonFromMirrors<Record<string, any>>(
         `/profiles/${encodeURIComponent(status.userId)}`,
@@ -831,6 +841,7 @@ export class OrbitClient {
       }
       if (userProf?.data && typeof userProf.data === 'object') {
         profileObj = userProf.data
+        fromMineProfile = false
       }
     }
 
@@ -847,7 +858,19 @@ export class OrbitClient {
     const groupMap = new Map(groups.map((g) => [g.id, g]))
 
     const rawPersonas = this.extractPersonaArray(pRes?.data)
-    const defaultPersona = this.buildProfileDefaultPersona(profileObj, status.username, status.avatar)
+    const existingItems = this.deps.store.listPersonas().items
+    const existingDefault = existingItems.find((p) => p.id === 'default')
+    let defaultPersona = this.buildProfileDefaultPersona(profileObj, status.username, status.avatar)
+    if (defaultPersona && existingDefault && !fromMineProfile && !('profile' in (profileObj ?? {}))) {
+      // Public /profiles/:id responses omit the private default-persona `profile` field;
+      // preserve the previously synced description instead of wiping it.
+      defaultPersona = {
+        ...defaultPersona,
+        description: existingDefault.description || defaultPersona.description,
+      }
+    } else if (!defaultPersona && existingDefault) {
+      defaultPersona = existingDefault
+    }
 
     if (!rawPersonas && !defaultPersona) {
       return {
@@ -861,14 +884,15 @@ export class OrbitClient {
     const syncedList: OrbitPersona[] = []
     if (defaultPersona) syncedList.push(defaultPersona)
     if (rawPersonas) {
+      const seenIds = new Set(syncedList.map((p) => p.id))
       const mapped = rawPersonas
         .map((item) => this.mapUpstreamPersona(item, groupMap))
-        .filter((x): x is OrbitPersona => Boolean(x))
+        .filter((x): x is OrbitPersona => Boolean(x) && !seenIds.has(x!.id))
         .sort((a, b) => (a.order ?? 999) - (b.order ?? 999))
       syncedList.push(...mapped)
     } else {
       // Preserve existing synced UUID personas if only /profiles/mine succeeded
-      const existing = this.deps.store.listPersonas().items.filter((p) => p.id !== 'default' && /^[0-9a-f-]{36}$/i.test(p.id))
+      const existing = existingItems.filter((p) => p.id !== 'default' && /^[0-9a-f-]{36}$/i.test(p.id))
       syncedList.push(...existing)
     }
 
@@ -940,9 +964,9 @@ export class OrbitClient {
     await yieldLoop()
     if (aborted()) return emptyAbort()
 
-    // Sync real JanitorAI default profile persona + /personas/mine + /persona-groups/mine
+    // Sync real JanitorAI default profile persona (/profiles/mine) + /personas/mine + /persona-groups/mine
     onProgress?.({ label: 'Syncing personas & groups…', progress: 26 })
-    const personaSync = await this.syncPersonasDetailed(aborted, profRes?.data ?? null)
+    const personaSync = await this.syncPersonasDetailed(aborted)
     if (aborted()) return emptyAbort()
     const importedPersonas = personaSync.importedCount
     const personasSynced = personaSync.ok
@@ -1631,11 +1655,17 @@ export class OrbitClient {
     }
     const id = String(fileId ?? '').trim()
     if (!id) return { ok: false, error: 'File ID is required.' }
-    const res = await this.requestMirrorsDetailed<any>(`/media/files/${encodeURIComponent(id)}`, 10_000, {
+    // JanitorAI expects batch DELETE /media/files with `{ file_ids: [...] }` (same convention as /media/folders).
+    const res = await this.requestMirrorsDetailed<any>('/media/files', 10_000, {
       method: 'DELETE',
+      body: { file_ids: [id] },
     })
     if (!res?.ok) {
       return { ok: false, error: res?.errorMessage || `Failed to delete file (HTTP ${res?.status ?? 0})` }
+    }
+    const notDeleted = Array.isArray(res.data?.not_deleted) ? res.data.not_deleted : []
+    if (notDeleted.length > 0 && notDeleted.some((x: unknown) => String(x) === id)) {
+      return { ok: false, error: 'JanitorAI refused to delete this file.' }
     }
     return { ok: true }
   }
@@ -2527,9 +2557,31 @@ export class OrbitClient {
     return next
   }
 
+  private resolveBadgeImageUrl(raw: string): string {
+    const clean = raw.trim()
+    if (!clean) return ''
+    if (/^https?:\/\//i.test(clean) || /^data:image\/(?:png|jpe?g|webp|gif|avif|svg\+xml);base64,/i.test(clean)) {
+      return clean
+    }
+    if (clean.startsWith('//')) return `https:${clean}`
+    if (clean.startsWith('/')) return `${JANITOR_CDN_URL}${clean}`
+    return `${JANITOR_CDN_URL}/${clean.replace(/^\/+/, '')}`
+  }
+
   private normalizeCreatorBadges(raw: unknown): OrbitCreator['badges'] {
     if (!Array.isArray(raw)) return []
     const out: OrbitCreator['badges'] = []
+    const pickStr = (v: unknown): string => {
+      if (typeof v === 'string') return v.trim()
+      if (v && typeof v === 'object') {
+        const inner = v as Record<string, unknown>
+        for (const k of ['url', 'src', 'image_url', 'imageUrl', 'path', 'href']) {
+          if (typeof inner[k] === 'string' && String(inner[k]).trim()) return String(inner[k]).trim()
+        }
+      }
+      return ''
+    }
+    const IMG_RE = /\.(?:webp|png|jpe?g|gif|svg|avif)(?:$|[?#])/i
     for (const item of raw) {
       if (typeof item === 'string') {
         const s = item.trim()
@@ -2540,8 +2592,25 @@ export class OrbitClient {
       const o = item as Record<string, unknown>
       const name = String(o.name ?? o.title ?? o.label ?? o.slug ?? '').trim()
       const description = typeof o.description === 'string' ? o.description.trim() : undefined
-      const rawImg = String(o.image_url ?? o.image ?? o.icon_url ?? o.icon ?? o.url ?? o.src ?? '').trim()
-      const image = rawImg ? resolveCreatorAvatarUrl(rawImg) : undefined
+      let rawImg = ''
+      for (const k of [
+        'image_url', 'imageUrl', 'image', 'badge_image', 'badgeImage',
+        'badge_url', 'badgeUrl', 'badge_img', 'badgeImg',
+        'icon_url', 'iconUrl', 'icon', 'icon_path', 'iconPath',
+        'img_url', 'imgUrl', 'img', 'media_url', 'mediaUrl', 'media',
+        'asset_url', 'assetUrl', 'asset', 'picture', 'thumbnail', 'thumb', 'url', 'src',
+      ]) {
+        const cand = pickStr(o[k])
+        if (cand) { rawImg = cand; break }
+      }
+      if (!rawImg) {
+        // Fallback: catch any unknown JanitorAI badge field whose value is clearly an image URL/path
+        for (const v of Object.values(o)) {
+          const cand = pickStr(v)
+          if (cand && IMG_RE.test(cand)) { rawImg = cand; break }
+        }
+      }
+      const image = rawImg ? this.resolveBadgeImageUrl(rawImg) : undefined
       if (name || image) {
         out.push({
           ...(name ? { name } : {}),
@@ -3471,7 +3540,6 @@ export class OrbitClient {
     }
     if (hasMore) complete = false
 
-    const activePersona = this.deps.store.getActivePersona()
     const mapped: OrbitChatSession[] = []
     const seen = new Set<number>()
     for (const item of allItems) {
@@ -3503,9 +3571,9 @@ export class OrbitClient {
         lastMessagePreview: String(item?.last_message_preview ?? '').trim(),
         messageCount: Math.max(1, Number(item?.message_count ?? 1) || 1),
         greetingIdx: 0,
-        personaId: pObj?.id ? String(pObj.id) : activePersona?.id || 'default',
-        personaName: pObj?.name ? String(pObj.name) : activePersona?.name || 'User',
-        personaAvatar: pObj?.avatar ? resolveCreatorAvatarUrl(pObj.avatar) : activePersona?.avatar || '',
+        personaId: pObj?.id ? String(pObj.id) : '',
+        personaName: pObj?.name ? String(pObj.name) : '',
+        personaAvatar: pObj?.avatar ? resolveCreatorAvatarUrl(pObj.avatar) : '',
         isPublished: Boolean(item?.is_public),
         isUnpublishedBot: ch.is_public === false || Boolean(ch.is_deleted || ch.is_force_removed),
         creatorId: cachedCard?.creatorId || undefined,
@@ -3700,7 +3768,6 @@ export class OrbitClient {
       return { ok: false, folderId: id, chatIds: [], sessions: [], total: 0, page: safePage, pageSize: safeSize, hasMore: false, error: 'Sign in to JanitorAI to load folder chats.' }
     }
 
-    const activePersona = this.deps.store.getActivePersona()
     const chatIds: number[] = []
     const sessions: OrbitChatSession[] = []
     const seenChatIds = new Set<number>()
@@ -3781,9 +3848,9 @@ export class OrbitClient {
           lastMessagePreview: String(item.last_message_preview ?? item.lastMessagePreview ?? '').trim(),
           messageCount: Math.max(1, Number(item.message_count ?? item.messageCount ?? 1) || 1),
           greetingIdx: 0,
-          personaId: pObj?.id ? String(pObj.id) : activePersona?.id || 'default',
-          personaName: pObj?.name ? String(pObj.name) : activePersona?.name || 'User',
-          personaAvatar: pObj?.avatar ? resolveCreatorAvatarUrl(pObj.avatar) : activePersona?.avatar || '',
+          personaId: pObj?.id ? String(pObj.id) : '',
+          personaName: pObj?.name ? String(pObj.name) : '',
+          personaAvatar: pObj?.avatar ? resolveCreatorAvatarUrl(pObj.avatar) : '',
           isPublished: Boolean(item.is_public),
           isUnpublishedBot: ch.is_public === false || Boolean(ch.is_deleted || ch.is_force_removed),
           creatorId: cachedCard?.creatorId || undefined,
@@ -3839,8 +3906,30 @@ export class OrbitClient {
     return res.ok ? { ok: true } : { ok: false, error: res.errorMessage }
   }
 
+  async waitForPendingSessionSync(sessionId: string): Promise<void> {
+    const cleanId = sessionId.trim()
+    const pending = this.pendingSessionSyncs.get(cleanId)
+    if (pending) await pending.catch(() => {})
+  }
+
+  private async deleteUpstreamMessage(upChatId: number, delId: number): Promise<boolean> {
+    // Primary JanitorAI delete endpoint
+    const r1 = await this.requestMirrorsDetailed(`/chats/${upChatId}/messages/${delId}`, 8_000, {
+      method: 'DELETE',
+    }).catch(() => null)
+    if (r1?.ok || r1?.status === 404) return true
+    // Secondary fallback endpoint used by older/alt JanitorAI routes
+    const r2 = await this.requestMirrorsDetailed(`/chats/${upChatId}/messages`, 8_000, {
+      method: 'DELETE',
+      body: { messageIds: [delId] },
+    }).catch(() => null)
+    if (r2?.ok || r2?.status === 404) return true
+    return false
+  }
+
   async hydrateSessionUpstream(sessionId: string): Promise<{ session: OrbitChatSession; messages: OrbitChatMessage[] } | null> {
     const cleanId = sessionId.trim()
+    await this.waitForPendingSessionSync(cleanId)
     const local = this.deps.store.getSession(cleanId)
     if (local?.session.localOnly || local?.session.rpg?.enabled || cleanId.startsWith('rpg_')) return local
     const upMatch = cleanId.match(/^jani_(\d+)$/)
@@ -3849,6 +3938,16 @@ export class OrbitClient {
 
     const status = await this.getFreshAccountStatus().catch(() => null)
     if (!status?.connected || status.expired) return local
+
+    // Retry any tombstoned upstream deletes before fetching so deleted turns vanish remotely too.
+    const tombstones = new Set<number>(Array.isArray(local?.session.deletedUpstreamIds) ? local!.session.deletedUpstreamIds! : [])
+    if (tombstones.size > 0) {
+      for (const delId of [...tombstones]) {
+        if (await this.deleteUpstreamMessage(upstreamChatId, delId)) {
+          tombstones.delete(delId)
+        }
+      }
+    }
 
     const res = await this.fetchJsonFromMirrors<{
       character?: any
@@ -3869,14 +3968,70 @@ export class OrbitClient {
     }
 
     const activePersonaList = this.deps.store.listPersonas().items
-    const pFromChat = Array.isArray(personas) ? personas.find((p) => String(p?.id ?? '') === String(chat.persona_id ?? '')) ?? personas[0] : null
-    const pLocal = activePersonaList.find((p) => p.id === String(chat.persona_id ?? '')) ?? this.deps.store.getActivePersona()
-    const pName = String(pFromChat?.name ?? local?.session.personaName ?? pLocal?.name ?? 'User').trim() || 'User'
-    const pAvatar = pFromChat?.avatar ? resolveCreatorAvatarUrl(pFromChat.avatar) : (local?.session.personaAvatar || pLocal?.avatar || '')
-    const pId = String(chat.persona_id ?? local?.session.personaId ?? pLocal?.id ?? 'default')
+    const upPersonaList = Array.isArray(personas) ? personas : []
+    const findPersonaMeta = (rawId: string) => {
+      const cleanId = rawId.trim()
+      if (!cleanId) return null
+      const fromUp = upPersonaList.find((p) => String(p?.id ?? '') === cleanId)
+      if (fromUp) {
+        return {
+          id: cleanId,
+          name: String(fromUp?.name ?? '').trim(),
+          avatar: fromUp?.avatar ? resolveCreatorAvatarUrl(fromUp.avatar) : '',
+        }
+      }
+      const fromLocal = activePersonaList.find((p) => p.id === cleanId)
+      if (fromLocal) {
+        return {
+          id: fromLocal.id,
+          name: fromLocal.name.trim(),
+          avatar: fromLocal.avatar || '',
+        }
+      }
+      return null
+    }
+    const readMsgPersona = (m: any): { id: string; name: string } => {
+      const meta = m?.metadata && typeof m.metadata === 'object' ? m.metadata : null
+      const id = String(meta?.persona_id ?? m?.persona_id ?? '').trim()
+      const name = String(meta?.persona_name ?? m?.persona_name ?? '').trim()
+      return { id, name }
+    }
+    const orderedForPersona = (Array.isArray(chatMessages) ? chatMessages : [])
+      .filter((m) => m && typeof m === 'object' && !m.is_bot && m.is_main !== false)
+      .sort((a, b) => {
+        const ta = Date.parse(String(a.created_at ?? '')) || 0
+        const tb = Date.parse(String(b.created_at ?? '')) || 0
+        return ta !== tb ? ta - tb : (Number(a.id ?? 0) - Number(b.id ?? 0))
+      })
+    const lastUserMeta = orderedForPersona.length > 0 ? readMsgPersona(orderedForPersona[orderedForPersona.length - 1]) : { id: '', name: '' }
+    const chatPersonaId = String(chat.persona_id ?? '').trim()
+    const resolvedUpPersonaId = lastUserMeta.id || chatPersonaId
+    const pFromResolved = resolvedUpPersonaId ? findPersonaMeta(resolvedUpPersonaId) : null
+    const pLocalFallback = local?.session.personaId
+      ? {
+          id: local.session.personaId,
+          name: local.session.personaName || '',
+          avatar: local.session.personaAvatar || '',
+        }
+      : null
+    const pDefault = this.deps.store.getActivePersona()
+    const pId = pFromResolved?.id || pLocalFallback?.id || resolvedUpPersonaId || (upPersonaList[0]?.id ? String(upPersonaList[0].id) : '') || pDefault?.id || 'default'
+    const pName = String(pFromResolved?.name || lastUserMeta.name || pLocalFallback?.name || pDefault?.name || 'User').trim() || 'User'
+    const pAvatar = pFromResolved?.avatar || pLocalFallback?.avatar || (upPersonaList[0]?.avatar ? resolveCreatorAvatarUrl(upPersonaList[0].avatar) : '') || pDefault?.avatar || ''
+
+    // Build lookup maps of local-only enrichment fields (Scripts v2 UI, reasoning, RPG metadata)
+    // so reopening a synced JanitorAI chat never wipes local state.
+    const localMsgByUpId = new Map<number, OrbitChatMessage>()
+    const localSwipeByUpId = new Map<number, NonNullable<OrbitChatMessage['swipes']>[number]>()
+    for (const lm of local?.messages ?? []) {
+      if (lm.upstreamMessageId) localMsgByUpId.set(lm.upstreamMessageId, lm)
+      for (const s of lm.swipes ?? []) {
+        if (s.upstreamMessageId) localSwipeByUpId.set(s.upstreamMessageId, s)
+      }
+    }
 
     const ordered = (Array.isArray(chatMessages) ? chatMessages : [])
-      .filter((m) => m && typeof m === 'object')
+      .filter((m) => m && typeof m === 'object' && !tombstones.has(Number(m.id ?? 0)))
       .sort((a, b) => {
         const ta = Date.parse(String(a.created_at ?? '')) || 0
         const tb = Date.parse(String(b.created_at ?? '')) || 0
@@ -3888,15 +4043,29 @@ export class OrbitClient {
     let botGroup: any[] = []
     const flushBotGroup = () => {
       if (botGroup.length === 0) return
-      const swipes = botGroup.map((m) => ({
-        id: `jm_${m.id}`,
-        upstreamMessageId: Number(m.id) || undefined,
-        content: String(m.message ?? ''),
-        timestamp: Date.parse(String(m.created_at ?? '')) || Date.now(),
-      }))
+      const swipes = botGroup.map((m) => {
+        const upId = Number(m.id) || undefined
+        const lsw = upId ? localSwipeByUpId.get(upId) : undefined
+        const lmsg = upId ? localMsgByUpId.get(upId) : undefined
+        return {
+          id: `jm_${m.id}`,
+          upstreamMessageId: upId,
+          content: String(m.message ?? ''),
+          timestamp: Date.parse(String(m.created_at ?? '')) || Date.now(),
+          ...(lsw?.reasoning ?? lmsg?.reasoning ? { reasoning: lsw?.reasoning ?? lmsg?.reasoning } : {}),
+          ...(lsw?.scriptV2 ?? lmsg?.scriptV2 ? { scriptV2: lsw?.scriptV2 ?? lmsg?.scriptV2 } : {}),
+          ...(lsw?.rpgSnapshot ?? lmsg?.rpgSnapshot ? { rpgSnapshot: lsw?.rpgSnapshot ?? lmsg?.rpgSnapshot } : {}),
+          ...(lsw?.rpgDelta ?? lmsg?.rpgDelta ? { rpgDelta: lsw?.rpgDelta ?? lmsg?.rpgDelta } : {}),
+          ...(lsw?.innerThoughts ?? lmsg?.innerThoughts ? { innerThoughts: lsw?.innerThoughts ?? lmsg?.innerThoughts } : {}),
+          ...(lsw?.rpgCheck ?? lmsg?.rpgCheck ? { rpgCheck: lsw?.rpgCheck ?? lmsg?.rpgCheck } : {}),
+          ...(lsw?.rpgEpisodeStart ?? lmsg?.rpgEpisodeStart ? { rpgEpisodeStart: lsw?.rpgEpisodeStart ?? lmsg?.rpgEpisodeStart } : {}),
+          ...(lsw?.vnTag ?? lmsg?.vnTag ? { vnTag: lsw?.vnTag ?? lmsg?.vnTag } : {}),
+        }
+      })
       let mainIdx = botGroup.findIndex((m) => m.is_main === true)
       if (mainIdx < 0) mainIdx = swipes.length - 1
       const active = swipes[mainIdx]
+      const activeLocal = active.upstreamMessageId ? localMsgByUpId.get(active.upstreamMessageId) : undefined
       mappedMessages.push({
         id: active.id,
         upstreamMessageId: active.upstreamMessageId,
@@ -3905,6 +4074,14 @@ export class OrbitClient {
         avatar: botAvatar,
         content: active.content,
         timestamp: active.timestamp,
+        ...(active.reasoning ? { reasoning: active.reasoning } : {}),
+        ...(active.scriptV2 ?? activeLocal?.scriptV2 ? { scriptV2: active.scriptV2 ?? activeLocal?.scriptV2 } : {}),
+        ...(active.rpgSnapshot ? { rpgSnapshot: active.rpgSnapshot } : {}),
+        ...(active.rpgDelta ? { rpgDelta: active.rpgDelta } : {}),
+        ...(active.innerThoughts ? { innerThoughts: active.innerThoughts } : {}),
+        ...(active.rpgCheck ? { rpgCheck: active.rpgCheck } : {}),
+        ...(active.rpgEpisodeStart ? { rpgEpisodeStart: active.rpgEpisodeStart } : {}),
+        ...(active.vnTag ? { vnTag: active.vnTag } : {}),
         ...(swipes.length > 1 ? { swipes, swipeIdx: mainIdx } : {}),
       })
       botGroup = []
@@ -3916,14 +4093,20 @@ export class OrbitClient {
       } else {
         if (m.is_main === false) continue
         flushBotGroup()
+        const upId = Number(m.id) || undefined
+        const lmsg = upId ? localMsgByUpId.get(upId) : undefined
+        const mMeta = readMsgPersona(m)
+        const mPersona = mMeta.id ? findPersonaMeta(mMeta.id) : null
         mappedMessages.push({
           id: `jm_${m.id}`,
-          upstreamMessageId: Number(m.id) || undefined,
+          upstreamMessageId: upId,
           role: 'user',
-          author: pName,
-          avatar: pAvatar,
+          author: mPersona?.name || mMeta.name || lmsg?.author || pName,
+          avatar: mPersona?.avatar || lmsg?.avatar || pAvatar,
           content: String(m.message ?? ''),
           timestamp: Date.parse(String(m.created_at ?? '')) || Date.now(),
+          ...(lmsg?.pickedChoice ? { pickedChoice: lmsg.pickedChoice } : {}),
+          ...(lmsg?.intent ? { intent: lmsg.intent } : {}),
         })
       }
     }
@@ -3982,6 +4165,10 @@ export class OrbitClient {
       isUnpublishedBot: character ? (character.is_public === false || Boolean(character.is_deleted || character.is_force_removed)) : local?.session.isUnpublishedBot,
       creatorId: String(character?.creator_id ?? local?.session.creatorId ?? '').trim() || undefined,
       creatorName: String(character?.creator_name ?? local?.session.creatorName ?? '').trim() || undefined,
+      ...(local?.session.bookmarks ? { bookmarks: local.session.bookmarks } : {}),
+      ...(local?.session.scriptStates ? { scriptStates: local.session.scriptStates } : {}),
+      ...(local?.session.scriptSceneRecord ? { scriptSceneRecord: local.session.scriptSceneRecord } : {}),
+      ...(tombstones.size > 0 ? { deletedUpstreamIds: [...tombstones] } : {}),
       messagesHydrated: true,
       settings: nextSettings,
     }
@@ -4003,9 +4190,13 @@ export class OrbitClient {
     const status = await this.getFreshAccountStatus().catch(() => null)
     if (!status?.connected || status.expired) return localSaved
 
+    const hasPersonaUuid = Boolean(session.personaId && /^[0-9a-f-]{36}$/i.test(session.personaId))
     const res = await this.fetchJsonFromMirrors<any>('/chats', 8_000, {
       method: 'POST',
-      body: { character_id: cleanBotId },
+      body: {
+        character_id: cleanBotId,
+        ...(hasPersonaUuid ? { persona_id: session.personaId } : {}),
+      },
     }).catch(() => null)
 
     const rawChat = res?.data?.chat ?? res?.data
@@ -4037,7 +4228,7 @@ export class OrbitClient {
       }).catch(() => null)
     }
 
-    if (session.personaId && /^[0-9a-f-]{36}$/i.test(session.personaId)) {
+    if (hasPersonaUuid && String(rawChat?.persona_id ?? '') !== session.personaId) {
       await this.fetchJsonFromMirrors(`/chats/${upId}`, 6_000, {
         method: 'PATCH',
         body: { persona_id: session.personaId },
@@ -4074,9 +4265,25 @@ export class OrbitClient {
     const status = await this.getFreshAccountStatus().catch(() => null)
     if (!status?.connected || status.expired) return { ...msg, syncPending: true }
 
+    const isUserMsg = msg.role === 'user'
+    const hasPersonaUuid = Boolean(session.personaId && /^[0-9a-f-]{36}$/i.test(session.personaId))
+    const personaName = String(msg.author || session.personaName || '').trim()
+    const body: Record<string, unknown> = {
+      is_bot: !isUserMsg,
+      is_main: true,
+      message: msg.content,
+      ...(isUserMsg && hasPersonaUuid
+        ? {
+            metadata: {
+              persona_id: session.personaId,
+              ...(personaName ? { persona_name: personaName } : {}),
+            },
+          }
+        : {}),
+    }
     const res = await this.fetchJsonFromMirrors<any>(`/chats/${upChatId}/messages`, 8_000, {
       method: 'POST',
-      body: { is_bot: msg.role === 'assistant', is_main: true, message: msg.content },
+      body,
     }).catch(() => null)
 
     const upMsgId = Number(res?.data?.id ?? res?.data?.message?.id ?? 0) || undefined
@@ -4096,21 +4303,11 @@ export class OrbitClient {
     const upChatId = nextSession.upstreamChatId ?? (nextSession.id.startsWith('jani_') ? Number(nextSession.id.slice(5)) : 0)
     if (!upChatId) return
 
-    const status = await this.getFreshAccountStatus().catch(() => null)
-    if (this.authGeneration !== gen || !status?.connected || status.expired) return
-
-    const prevSummary = prevSession?.settings?.memorySummary ?? ''
-    const nextSummary = nextSession.settings?.memorySummary ?? ''
-    if (prevSummary !== nextSummary) {
-      if (this.authGeneration !== gen) return
-      await this.fetchJsonFromMirrors(`/chats/${upChatId}`, 6_000, {
-        method: 'PATCH',
-        body: { summary: nextSummary },
-      }).catch(() => null)
-    }
-
+    const sessionKey = nextSession.id
+    // Compute deleted upstream IDs synchronously and persist tombstones immediately so reopening
+    // or sending right away can never resurrect them even if the network request lags or fails.
+    const deleteIds = new Set<number>()
     if (Array.isArray(nextMessages)) {
-      const prevById = new Map(prevMessages.map((m) => [m.id, m]))
       const keptUpstreamIds = new Set<number>()
       for (const m of nextMessages) {
         if (m.upstreamMessageId) keptUpstreamIds.add(m.upstreamMessageId)
@@ -4118,42 +4315,105 @@ export class OrbitClient {
           if (s.upstreamMessageId) keptUpstreamIds.add(s.upstreamMessageId)
         }
       }
-
-      // Sync cascade-deleted upstream messages (including any swipes on deleted turns)
-      const deleteIds = new Set<number>()
       for (const pm of prevMessages) {
         if (pm.upstreamMessageId && !keptUpstreamIds.has(pm.upstreamMessageId)) deleteIds.add(pm.upstreamMessageId)
         for (const s of pm.swipes ?? []) {
           if (s.upstreamMessageId && !keptUpstreamIds.has(s.upstreamMessageId)) deleteIds.add(s.upstreamMessageId)
         }
       }
-      for (const delId of deleteIds) {
-        await this.fetchJsonFromMirrors(`/chats/${upChatId}/messages/${delId}`, 6_000, {
-          method: 'DELETE',
+      if (deleteIds.size > 0) {
+        const curLocal = this.deps.store.getSession(sessionKey)
+        if (curLocal) {
+          const mergedTombstones = new Set<number>([...(curLocal.session.deletedUpstreamIds ?? []), ...deleteIds])
+          this.deps.store.saveSession({ ...curLocal.session, deletedUpstreamIds: [...mergedTombstones] }, undefined, { preserveTimestamp: true })
+        }
+      }
+    }
+
+    const prevPending = this.pendingSessionSyncs.get(sessionKey) ?? Promise.resolve()
+    const run = prevPending.catch(() => {}).then(async () => {
+      const status = await this.getFreshAccountStatus().catch(() => null)
+      if (this.authGeneration !== gen || !status?.connected || status.expired) return
+
+      const prevSummary = prevSession?.settings?.memorySummary ?? ''
+      const nextSummary = nextSession.settings?.memorySummary ?? ''
+      const prevPersonaId = String(prevSession?.personaId ?? '').trim()
+      const nextPersonaId = String(nextSession.personaId ?? '').trim()
+      const personaChanged = Boolean(prevSession && prevPersonaId !== nextPersonaId)
+      if (prevSummary !== nextSummary || personaChanged) {
+        if (this.authGeneration !== gen) return
+        const patchBody: Record<string, unknown> = {}
+        if (prevSummary !== nextSummary) patchBody.summary = nextSummary
+        if (personaChanged) {
+          patchBody.persona_id = /^[0-9a-f-]{36}$/i.test(nextPersonaId) ? nextPersonaId : null
+        }
+        await this.fetchJsonFromMirrors(`/chats/${upChatId}`, 6_000, {
+          method: 'PATCH',
+          body: patchBody,
         }).catch(() => null)
       }
 
-      // Sync active swipe switch (is_main) and text edits
-      for (const m of nextMessages) {
-        const before = prevById.get(m.id)
-        if (before && before.upstreamMessageId !== m.upstreamMessageId && m.upstreamMessageId) {
-          if (before.upstreamMessageId) {
-            await this.fetchJsonFromMirrors(`/chats/${upChatId}/messages/${before.upstreamMessageId}`, 6_000, {
+      if (deleteIds.size > 0) {
+        const confirmed = new Set<number>()
+        for (const delId of deleteIds) {
+          if (this.authGeneration !== gen) return
+          if (await this.deleteUpstreamMessage(upChatId, delId)) {
+            confirmed.add(delId)
+          }
+        }
+        if (confirmed.size > 0) {
+          const curLocal = this.deps.store.getSession(sessionKey)
+          if (curLocal?.session.deletedUpstreamIds?.length) {
+            const remaining = curLocal.session.deletedUpstreamIds.filter((id) => !confirmed.has(id))
+            this.deps.store.saveSession(
+              { ...curLocal.session, deletedUpstreamIds: remaining.length ? remaining : undefined },
+              undefined,
+              { preserveTimestamp: true },
+            )
+          }
+        }
+      }
+
+      if (Array.isArray(nextMessages)) {
+        const prevById = new Map(prevMessages.map((m) => [m.id, m]))
+        // Sync active swipe switch (is_main) and text edits
+        for (const m of nextMessages) {
+          const before = prevById.get(m.id)
+          if (before && before.upstreamMessageId !== m.upstreamMessageId && m.upstreamMessageId) {
+            const demoteIds = new Set<number>()
+            if (before.upstreamMessageId) demoteIds.add(before.upstreamMessageId)
+            for (const sw of m.swipes ?? []) {
+              if (sw.upstreamMessageId && sw.upstreamMessageId !== m.upstreamMessageId) {
+                demoteIds.add(sw.upstreamMessageId)
+              }
+            }
+            for (const oldId of demoteIds) {
+              if (this.authGeneration !== gen) return
+              await this.fetchJsonFromMirrors(`/chats/${upChatId}/messages/${oldId}`, 6_000, {
+                method: 'PATCH',
+                body: { is_main: false },
+              }).catch(() => null)
+            }
+            await this.fetchJsonFromMirrors(`/chats/${upChatId}/messages/${m.upstreamMessageId}`, 6_000, {
               method: 'PATCH',
-              body: { is_main: false },
+              body: { is_main: true },
             }).catch(() => null)
           }
-          await this.fetchJsonFromMirrors(`/chats/${upChatId}/messages/${m.upstreamMessageId}`, 6_000, {
-            method: 'PATCH',
-            body: { is_main: true },
-          }).catch(() => null)
+          if (m.upstreamMessageId && before && before.content !== m.content && before.upstreamMessageId === m.upstreamMessageId) {
+            await this.fetchJsonFromMirrors(`/chats/${upChatId}/messages/${m.upstreamMessageId}`, 6_000, {
+              method: 'PATCH',
+              body: { message: m.content },
+            }).catch(() => null)
+          }
         }
-        if (m.upstreamMessageId && before && before.content !== m.content && before.upstreamMessageId === m.upstreamMessageId) {
-          await this.fetchJsonFromMirrors(`/chats/${upChatId}/messages/${m.upstreamMessageId}`, 6_000, {
-            method: 'PATCH',
-            body: { message: m.content },
-          }).catch(() => null)
-        }
+      }
+    })
+    this.pendingSessionSyncs.set(sessionKey, run)
+    try {
+      await run
+    } finally {
+      if (this.pendingSessionSyncs.get(sessionKey) === run) {
+        this.pendingSessionSyncs.delete(sessionKey)
       }
     }
   }
@@ -4770,7 +5030,7 @@ export class OrbitClient {
     return { chat, seedMessage: msgs[0] ?? null, tempChatId }
   }
 
-  async triggerUnmask(botId: string, opts?: { proxyEndpointUrl?: string }): Promise<OrbitUnmaskResult> {
+  async triggerUnmask(botId: string, opts?: { proxyEndpointUrl?: string; proxyApiKey?: string }): Promise<OrbitUnmaskResult> {
     const cleanId = extractBotId(botId) ?? botId.trim().toLowerCase()
     if (!cleanId) return { ok: false, isUnmasked: false, progress: 0, status: 'Invalid character ID', error: 'Invalid character ID' }
 
@@ -4888,7 +5148,7 @@ export class OrbitClient {
             api: 'openai',
             open_ai_mode: 'proxy',
             open_ai_reverse_proxy: proxyUrl,
-            reverseProxyKey: 'sunless-unmask-key',
+            reverseProxyKey: opts?.proxyApiKey?.trim() || 'sunless-unmask-key',
             openAiModel: 'orbit-proxy',
             text_streaming: false,
             generation_settings: { temperature: 0.1, max_new_token: 64 },
@@ -5565,10 +5825,31 @@ export class OrbitClient {
     if (patch.isPublic !== undefined) body.is_public = Boolean(patch.isPublic)
     if (patch.isCodePublic !== undefined) body.is_code_public = Boolean(patch.isCodePublic)
     if (patch.isCommentAllowed !== undefined) body.is_comment_allowed = Boolean(patch.isCommentAllowed)
-    if (patch.depth !== undefined) {
-      const d = Math.max(1, Math.min(10, Math.round(Number(patch.depth) || 3)))
-      body.depth = d
-      body.settings = JSON.stringify({ depth: d })
+    const hasSettingsPatch =
+      patch.depth !== undefined ||
+      patch.stateEnabled !== undefined ||
+      patch.saveEnabled !== undefined ||
+      patch.boardEnabled !== undefined ||
+      patch.arriveEnabled !== undefined ||
+      patch.director !== undefined ||
+      patch.moments !== undefined
+    if (hasSettingsPatch) {
+      const mergedDepth = Math.max(1, Math.min(10, Math.round(Number(patch.depth ?? prev?.depth ?? 3) || 3)))
+      const settingsPayload: Record<string, unknown> = { depth: mergedDepth }
+      const stateVal = patch.stateEnabled ?? prev?.stateEnabled
+      const saveVal = patch.saveEnabled ?? prev?.saveEnabled
+      const boardVal = patch.boardEnabled ?? prev?.boardEnabled
+      const arriveVal = patch.arriveEnabled ?? prev?.arriveEnabled
+      const directorVal = patch.director ?? prev?.director
+      const momentsVal = patch.moments ?? prev?.moments
+      if (stateVal === true) settingsPayload.state = true
+      if (saveVal === true) settingsPayload.save = true
+      if (boardVal === true) settingsPayload.board = true
+      if (arriveVal === true) settingsPayload.arrive = true
+      if (directorVal) settingsPayload.director = directorVal
+      if (Array.isArray(momentsVal) && momentsVal.length) settingsPayload.moments = momentsVal
+      body.depth = mergedDepth
+      body.settings = JSON.stringify(settingsPayload)
     }
     if (patch.entries !== undefined) {
       const serialized = serializeLorebookEntriesForJanitor(patch.entries)

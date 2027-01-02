@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { build as esbuild } from 'esbuild'
 import { build as vite } from 'vite'
 
-const node = { bundle: true, platform: 'node', format: 'cjs', external: ['electron'], logLevel: 'warning' }
+const node = { bundle: true, platform: 'node', format: 'cjs', external: ['electron', '@aws-sdk/client-s3'], logLevel: 'warning' }
 
 export function copyOrtWasm() {
   const srcDir = join(process.cwd(), 'node_modules', 'onnxruntime-web', 'dist')

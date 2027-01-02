@@ -237,11 +237,15 @@ export function OrbitCreatorView({
     }
   }, [useCustom, srcDoc])
 
-  // Reset height when switching creators or profiles so stale tall frames don't linger
+  // Reset height only when switching to a different creator (not when live metadata refreshes the same profile)
+  const lastHeightCreatorRef = useRef<string>('')
   useEffect(() => {
     if (!useCustom || !srcDoc) return
-    setFrameHeight(520)
-  }, [useCustom, srcDoc])
+    if (lastHeightCreatorRef.current !== creatorId) {
+      lastHeightCreatorRef.current = creatorId
+      setFrameHeight(520)
+    }
+  }, [useCustom, srcDoc, creatorId])
 
   // Sync Follow & Block button state into the live iframe without reloading it
   useEffect(() => {

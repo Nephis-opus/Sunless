@@ -248,6 +248,8 @@ export function OrbitBotDetail({
   const [settingError, setSettingError] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [scriptsModalOpen, setScriptsModalOpen] = useState(false)
+  const [shareOpen, setShareOpen] = useState(false)
+  const shareRef = useRef<HTMLDivElement>(null)
 
   // Attached Scripts & Lorebooks
   const [botScripts, setBotScripts] = useState<OrbitScript[]>([])
@@ -273,6 +275,22 @@ export function OrbitBotDetail({
   const [replyDraft, setReplyDraft] = useState('')
   const [postingReply, setPostingReply] = useState(false)
 
+  useEffect(() => {
+    if (!shareOpen) return
+    const onDown = (e: MouseEvent) => {
+      if (shareRef.current && !shareRef.current.contains(e.target as Node)) setShareOpen(false)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShareOpen(false)
+    }
+    window.addEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [shareOpen])
+
   const isDatacatCard = botId.toLowerCase().startsWith('datacat:') || bot?.source === 'datacat'
   const resolvedIsOwner = Boolean(!isDatacatCard && (isOwned || (currentUserId && bot?.creatorId && currentUserId === bot.creatorId)))
 
@@ -293,6 +311,7 @@ export function OrbitBotDetail({
     setReplyingToId(null)
     setReplyDraft('')
     setSettingsOpen(false)
+    setShareOpen(false)
     setSettingError('')
     setLoadError('')
     ;(desk
@@ -961,11 +980,70 @@ export function OrbitBotDetail({
 
             <div className="orbit-action-pair">
               <button type="button" className="btn quiet small" onClick={() => handleExport('png')}>
-                <IconShare /> ST PNG
+                <IconDownload /> ST PNG
               </button>
               <button type="button" className="btn quiet small" disabled={unmasking} onClick={handleUnmask}>
                 {unmasking ? <Loader size={12} /> : isDatacatCard ? (bot.personality?.trim() ? 'Re-pull' : 'Pull Card') : 'Unmask'}
               </button>
+            </div>
+            <div ref={shareRef} style={{ position: 'relative', width: '100%' }}>
+              <button
+                type="button"
+                className="btn quiet small"
+                style={{ width: '100%', justifyContent: 'center' }}
+                aria-haspopup="menu"
+                aria-expanded={shareOpen}
+                onClick={() => setShareOpen((v) => !v)}
+              >
+                <IconShare /> Share
+              </button>
+              {shareOpen && (() => {
+                const rawCharId = bot.id.replace(/^datacat:/i, '').trim()
+                const janitorUrl = `https://janitorai.com/characters/${encodeURIComponent(rawCharId)}`
+                const sunlessUrl = `sunless://bot/${encodeURIComponent(bot.id)}`
+                const copyShare = (url: string, label: string) => {
+                  setShareOpen(false)
+                  void navigator.clipboard?.writeText(url).then(
+                    () => say(`${label} copied`),
+                    () => say('Could not copy link'),
+                  )
+                }
+                return (
+                  <div
+                    className="my-chats-select-menu"
+                    role="menu"
+                    style={{ left: 0, right: 0, top: 'calc(100% + 6px)', zIndex: 40 }}
+                  >
+                    <button
+                      type="button"
+                      className="my-chats-select-opt"
+                      role="menuitem"
+                      onClick={() => copyShare(janitorUrl, 'JanitorAI link')}
+                    >
+                      <span>Copy JanitorAI link</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="my-chats-select-opt"
+                      role="menuitem"
+                      onClick={() => copyShare(sunlessUrl, 'Sunless link')}
+                    >
+                      <span>Copy Sunless link</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="my-chats-select-opt"
+                      role="menuitem"
+                      onClick={() => {
+                        setShareOpen(false)
+                        window.open(janitorUrl, '_blank', 'noopener,noreferrer')
+                      }}
+                    >
+                      <span>Open on JanitorAI ↗</span>
+                    </button>
+                  </div>
+                )
+              })()}
             </div>
             {(loadingBotScripts || botScripts.length > 0 || isOwner) && (
               <button type="button" className="btn quiet small" onClick={() => setScriptsModalOpen(true)}>

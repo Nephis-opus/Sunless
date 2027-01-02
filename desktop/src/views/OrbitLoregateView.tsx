@@ -231,13 +231,28 @@ function AmbilightSvg() {
 
 const TERM_RUN_ID = 'loregate-main'
 
-export function OrbitLoregateView({ active = true }: { active?: boolean }) {
-  const [leftSection, setLeftSection] = useState<LeftSection>('workspace')
+export function OrbitLoregateView({
+  active = true,
+  forcedSection,
+}: {
+  active?: boolean
+  forcedSection?: 'workspace' | 'exports'
+}) {
+  const [leftSection, setLeftSection] = useState<LeftSection>(forcedSection ?? 'workspace')
   useEffect(() => {
-    const onHome = () => setLeftSection('workspace')
+    if (!forcedSection) return
+    setLeftSection((cur) => {
+      if (forcedSection === 'workspace' && cur === 'sources') return cur
+      return forcedSection
+    })
+  }, [forcedSection])
+  useEffect(() => {
+    const onHome = () => setLeftSection(forcedSection ?? 'workspace')
     const onSection = (e: Event) => {
       const detail = (e as CustomEvent<string>).detail
       if (detail === 'workspace' || detail === 'exports' || detail === 'sources') {
+        if (forcedSection === 'exports' && detail !== 'exports') return
+        if (forcedSection === 'workspace' && detail === 'exports') return
         setLeftSection(detail)
       }
     }
@@ -247,7 +262,7 @@ export function OrbitLoregateView({ active = true }: { active?: boolean }) {
       window.removeEventListener('loregate:home', onHome)
       window.removeEventListener('loregate:section', onSection)
     }
-  }, [])
+  }, [forcedSection])
   useEffect(() => {
     window.dispatchEvent(new CustomEvent('loregate:section-changed', { detail: leftSection }))
   }, [leftSection])
